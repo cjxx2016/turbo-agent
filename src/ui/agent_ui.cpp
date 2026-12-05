@@ -983,9 +983,9 @@ void AgentUi::refresh_menu() {
             const char * label;
             const char * desc;
         } modes[] = {
-            {"fast",    "急速",     "单槽 64K，最快首 token；重启服务器"},
-            {"daily",   "日常",     "单槽 128K + vision；重启服务器"},
-            {"redblue", "红黑对抗", "双槽 128K + vision；重启服务器"},
+            {"fast",    "低占用", "单槽 64K，关闭 vision；重启服务器"},
+            {"daily",   "日常",   "单槽 128K + vision；重启服务器"},
+            {"redblue", "双路",   "双槽 128K + vision；重启服务器"},
         };
         const std::string rest = u8.size() > 6 ? trim_ascii(u8.substr(6)) : std::string();
         int selected = 0;

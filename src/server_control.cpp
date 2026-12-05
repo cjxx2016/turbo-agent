@@ -33,9 +33,9 @@ bool valid_mode(const std::string & mode) {
 }
 
 const char * mode_label(const std::string & mode) {
-    if (mode == "fast") return "急速";
+    if (mode == "fast") return "低占用";
     if (mode == "daily") return "日常";
-    if (mode == "redblue") return "红黑对抗";
+    if (mode == "redblue") return "双路";
     return "unknown";
 }
 

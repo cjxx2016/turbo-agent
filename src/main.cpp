@@ -273,11 +273,11 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
         const std::string current = agent.power_mode();
         const bool current_vision = agent.vision_enabled();
         if (vision < 0 && mode == current) {
-            return std::string("already in ") + mode + " mode";
+            return std::string("already in ") + server_control::mode_label(mode) + " mode";
         }
         if (vision >= 0 && mode == current && (vision != 0) == current_vision) {
-            return std::string("already in ") + mode + " mode with vision " +
-                   (current_vision ? "on" : "off");
+            return std::string("already in ") + server_control::mode_label(mode) +
+                   " mode with vision " + (current_vision ? "on" : "off");
         }
         std::string err;
         if (!server_control::switch_mode(mode, vision, agent.cfg.host, agent.cfg.port, err)) {
@@ -287,8 +287,8 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
         if (!agent.refresh_caps(cap_err)) {
             return std::string("server switched but caps refresh failed: ") + cap_err;
         }
-        return "power = " + agent.power_mode() +
-               " · ctx " + std::to_string(agent.cfg.n_ctx) +
+        return "power = " + std::string(server_control::mode_label(agent.power_mode())) +
+               " (" + agent.power_mode() + ") · ctx " + std::to_string(agent.cfg.n_ctx) +
                " · vision " + (agent.vision_enabled() ? "on" : "off");
     };
     svc.copy_transcript = []() {
@@ -346,7 +346,7 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     svc.server_log = [&ui](const std::string & arg) { return ui.server_log_tail(arg); };
     svc.status = [&ui, &agent]() {
         return ui.status_text() + "\neffort: " + agent.cfg.reasoning_effort +
-               "\npower: " + agent.power_mode() + " · vision " +
+               "\npower: " + std::string(server_control::mode_label(agent.power_mode())) + " (" + agent.power_mode() + ") · vision " +
                (agent.vision_enabled() ? "on" : "off") +
                "\napproval: " + agent.cfg.approval_mode;
     };
@@ -355,13 +355,13 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         const std::string current = agent.power_mode();
         const bool current_vision = agent.vision_enabled();
         if (vision < 0 && mode == current) {
-            return std::string("already in ") + mode + " mode";
+            return std::string("already in ") + server_control::mode_label(mode) + " mode";
         }
         if (vision >= 0 && mode == current && (vision != 0) == current_vision) {
-            return std::string("already in ") + mode + " mode with vision " +
-                   (current_vision ? "on" : "off");
+            return std::string("already in ") + server_control::mode_label(mode) +
+                   " mode with vision " + (current_vision ? "on" : "off");
         }
-        ui.show_system("正在切换服务器模式: " + mode +
+        ui.show_system("正在切换服务器模式: " + std::string(server_control::mode_label(mode)) +
                            (vision >= 0 ? (vision ? " · vision on" : " · vision off") : "") +
                            "（模型重新加载，请稍候）", false);
         std::string err;
@@ -374,8 +374,8 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         }
         ui.set_power(agent.power_mode());
         ui.set_context(agent.cfg.n_ctx);
-        return "power = " + agent.power_mode() +
-               " · ctx " + std::to_string(agent.cfg.n_ctx) +
+        return "power = " + std::string(server_control::mode_label(agent.power_mode())) +
+               " (" + agent.power_mode() + ") · ctx " + std::to_string(agent.cfg.n_ctx) +
                " · vision " + (agent.vision_enabled() ? "on" : "off");
     };
     svc.copy_transcript = [&ui]() { return ui.copy_transcript(); };

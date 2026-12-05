@@ -11,7 +11,9 @@ namespace server_control {
 bool switch_mode(const std::string & mode, int vision_override,
                  const std::string & host, int port, std::string & err);
 
+// Human-readable label for a mode ("fast" -> "fast").
 const char * mode_label(const std::string & mode);
+// True when mode is one of fast/daily/redblue.
 bool valid_mode(const std::string & mode);
 
 } // namespace server_control

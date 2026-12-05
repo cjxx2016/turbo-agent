@@ -1,6 +1,7 @@
 #include "repl.h"
 
 #include "agent.h"
+#include "server_control.h"
 
 #include <cctype>
 #include <sstream>
@@ -72,7 +73,7 @@ const std::vector<ReplCommandInfo> & repl_commands() {
         {"/effort",    "[level]",  "set thinking effort: off|low|high|xhigh"},
         {"/approval",  "[mode]",   "show/set safety mode: auto|ask|yolo"},
         {"/image",     "[path]",   "attach image to next task (vision model)"},
-        {"/power",     "[mode]",   "switch server: fast|daily|redblue (急速/日常/红黑对抗)"},
+        {"/power",     "[mode]",   "switch server: fast|daily|redblue (低占用/日常/双路)"},
         {"/vision",    "[on|off]", "restart server with vision on/off"},
         {"/undo",      "",         "restore files changed by the last task"},
         {"/copy",      "",         "copy the console transcript to clipboard"},
@@ -200,20 +201,37 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
         }
     } else if (cmd == "/power") {
         if (arg.empty()) {
-            r.output = "power = " + agent.power_mode() + " · vision " +
+            r.output = "power = " + std::string(server_control::mode_label(agent.power_mode())) +
+                       " (" + agent.power_mode() + ") · vision " +
                        (agent.vision_enabled() ? "on" : "off") +
-                       " (available: fast/daily/redblue · 急速/日常/红黑对抗)";
+                       " (available: fast/daily/redblue · 低占用/日常/双路)";
         } else {
             std::string v = lower_copy(arg);
-            if (v == "急速" || v == "fast") v = "fast";
+            if (v == "低占用" || v == "低占用模式" || v == "fast") v = "fast";
             else if (v == "日常" || v == "daily") v = "daily";
-            else if (v == "红黑对抗" || v == "红黑" || v == "redblue") v = "redblue";
+            else if (v == "双路" || v == "双路模式" || v == "redblue") v = "redblue";
+            // keep the previous aliases working for existing scripts
+            else if (v == "急速") v = "fast";
+            else if (v == "红黑对抗" || v == "红黑") v = "redblue";
             if (v != "fast" && v != "daily" && v != "redblue") {
-                r.output = "invalid power '" + arg + "' (fast/daily/redblue)";
+                r.output = "invalid power '" + arg + "' (fast/daily/redblue · 低占用/日常/双路)";
             } else if (!services.restart_server) {
                 r.output = "server control unavailable";
             } else {
-                r.output = services.restart_server(v, -1);
+                // /power is a mode switch, not a forced restart: keep the
+                // running server when it already has the requested mode and
+                // the mode's default vision setting.
+                const bool same_mode = v == agent.power_mode();
+                const bool want_vision = v != "fast";
+                if (same_mode && agent.vision_enabled() == want_vision) {
+                    r.output = "power = " + std::string(server_control::mode_label(v)) +
+                               " (" + v + ") · ctx " +
+                               std::to_string(agent.cfg.n_ctx) +
+                               (want_vision ? " · vision on" : " · vision off") +
+                               " (already)";
+                } else {
+                    r.output = services.restart_server(v, -1);
+                }
             }
         }
     } else if (cmd == "/vision") {
@@ -226,6 +244,8 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
                 r.output = "invalid vision '" + arg + "' (on|off)";
             } else if (!services.restart_server) {
                 r.output = "server control unavailable";
+            } else if (agent.vision_enabled() == (v == "on")) {
+                r.output = std::string("vision = ") + v + " (already)";
             } else {
                 r.output = services.restart_server(agent.power_mode(), v == "on" ? 1 : 0);
             }

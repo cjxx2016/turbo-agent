@@ -19,7 +19,9 @@ struct Attachment {
     }
 };
 
+// Load a local image file (png/jpg/webp/gif, <=8 MB); base64-encode it.
 bool load(const std::string & path, Attachment & out, std::string & err);
+// Download an http(s) image through the system proxy and attach it.
 bool load_url(const std::string & url, Attachment & out, std::string & err);
 
 } // namespace image

@@ -55,16 +55,25 @@ public:
     void request_exit();
 
     // echo a task shown in one-shot mode (REPL submissions echo themselves)
+    // Echo a submitted task into the transcript (one-shot mode).
     void echo_user(const std::string & text);
+    // Print a client-side message; error selects the error colour.
     void show_system(const std::string & text, bool error = false);
 
     // helpers for slash commands
+    // Update the displayed reasoning-effort level.
     void set_effort(const std::string & level);
+    // Update the displayed server mode after /power.
     void set_power(const std::string & mode);
+    // Update the context size shown in the status line.
     void set_context(int n_ctx);
+    // Ask the render thread for visible text and put it on the clipboard.
     std::string copy_transcript();
+    // Return the last N lines of the server log (arg optional).
     std::string server_log_tail(const std::string & arg) const;
+    // Multi-line server/session summary for /status.
     std::string status_text() const;
+    // Expand/collapse the current reasoning block; returns a short notice.
     std::string toggle_thinking();
 
     // wait until queued display events have been processed

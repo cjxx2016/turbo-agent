@@ -1336,7 +1336,7 @@ Agent::FastResult Agent::fast_reply_structured(const std::string & text) {
     try {
         const std::string fallback =
             "快速分流器：本机可读文件、执行命令、截图、上网。\n"
-            "只输出JSON: {\"mode\":\"answer|ack|wait|step\",\"final\":true|false,"
+            "只输出一行紧凑JSON，不要代码块、解释或工具调用；JSON后立即停止: {\"mode\":\"answer|ack|wait|step\",\"final\":true|false,"
             "\"text\":\"≤40字\"}\n"
             "answer=确定且无需工具; ack=需查询/操作,说明会去做,不要下结论,不要说无法; "
             "wait=复杂请等; step=第一步。\n";
@@ -1362,9 +1362,13 @@ Agent::FastResult Agent::fast_reply_structured(const std::string & text) {
                 {"model", cfg.model},
                 {"stream", true},
                 {"temperature", 0.2},
-                {"max_tokens", 128},
+                {"max_tokens", 160},
                 {"cache_prompt", true},
                 {"reasoning_effort", "off"},
+                // JSON mode keeps the one-line decision parseable and stops
+                // the model from appending a tool/code block after the JSON.
+                {"response_format", {{"type", "json_object"}}},
+                {"stop", nlohmann::json::array({"\n\n", "```"})},
                 {"messages", nlohmann::json::array({
                     {{"role", "system"}, {"content", sys}},
                     {{"role", "user"}, {"content", text}},

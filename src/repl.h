@@ -36,8 +36,10 @@ struct ReplResult {
     std::string output;   // text to print (may contain newlines)
 };
 
+// Slash-command table used by help and the TUI completion menu.
 const std::vector<ReplCommandInfo> & repl_commands();
 
+// Execute one slash command; handled=false means it is a normal task.
 ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServices & services);
 
 // help text for the REPL, shared by --help and /help

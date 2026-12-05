@@ -24,15 +24,19 @@ bool restore_last_checkpoint(const std::string & workspace, int & restored,
 // read UTF-8 text file, return line-numbered slice; offset/limit are 1-based line units
 std::string read_file(const std::string & path, int offset, int limit, std::string & err);
 
+// Create or replace a file atomically (same-directory temp + rename).
 bool write_file(const std::string & path, const std::string & content, std::string & err);
 
 // create the file when missing, then append content at the end
+// Append to a file, creating it (and parents) when missing.
 bool append_file(const std::string & path, const std::string & content, std::string & err);
 
 // exact-match search & replace; returns status message
+// Exact-match replace with CRLF tolerance; returns a display summary.
 std::string edit_file(const std::string & path, const std::string & old_text,
                       const std::string & new_text, bool replace_all, std::string & err);
 
+// List directory entries (dirs end with "/"); empty on error.
 std::string list_dir(const std::string & path);
 
 // recursive case-insensitive text search, skips VCS/build dirs and binary files

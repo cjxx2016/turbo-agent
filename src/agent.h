@@ -64,8 +64,10 @@ struct Agent {
     // Safety approval (auto mode). The handler is supplied by the front end
     // (TUI or plain REPL) and runs on the agent thread.
     std::function<policy::Decision(const policy::Request &)> approval_handler;
+    // Request cancellation of the current stream/child process.
     void cancel();
     bool cancelled() const { return cancel_flag_.load(); }
+    // Restore files changed by the previous task; returns a human summary.
     bool undo_last(std::string & message);
 
     // Attach an image to the next task. Requires server-reported vision.
@@ -93,21 +95,29 @@ struct Agent {
     };
     FastResult fast_reply_structured(const std::string & text);
 
+    // Create an agent bound to cfg; loads prompts/skills/git context.
     explicit Agent(AgentConfig c);
 
-    // full agent loop for one user task; returns final assistant text
+    // Run one user task to completion and return the final assistant text.
     std::string run_task(const std::string & user_text);
+    // Run the recursive harness-refinement workflow for one task.
     std::string run_harness2_task(const std::string & user_text);
 
+    // Reset conversation history, todos and pending images.
     void clear();
+    // Persist/restore session JSON (history + todos).
     bool save(const std::string & path, std::string & err) const;
     bool load(const std::string & path, std::string & err);
 
+    // Byte-based token estimate used for compaction decisions.
     int estimate_tokens() const;
+    // Summarize older history when it exceeds the context budget.
     void compact();
 
+    // Low-level API client (health/caps/models).
     ApiClient & api() { return *api_; }
-    std::string todo_render() const; // "[x] task" lines, empty when no todos
+    // Render the current todo list as "[x] task" lines.
+    std::string todo_render() const;
 
 private:
     std::unique_ptr<ApiClient> api_;

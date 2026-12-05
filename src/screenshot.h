@@ -9,7 +9,10 @@
 
 namespace screenshot {
 
+// Capture the full screen or a window title (empty = full screen) as PNG;
+// the temporary file is deleted immediately after encoding.
 bool capture(const std::string & target, image::Attachment & out, std::string & err);
+// Visible top-level windows as "title | title" lines for screenshot targeting.
 std::string list_windows();
 
 } // namespace screenshot
