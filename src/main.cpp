@@ -1,0 +1,791 @@
+#include "agent.h"
+#include "repl.h"
+#include "server_control.h"
+#include "tools.h"
+#include "ui/agent_ui.h"
+#include "ui/log_tail.h"
+#include "ui/terminal.h"
+
+#include <windows.h>
+#include <shellapi.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+// Windows argv arrives in the ANSI codepage; rebuild it as UTF-8 from the
+// wide command line so non-ASCII tasks/options survive JSON serialization
+std::vector<std::string> utf8_argv() {
+    std::vector<std::string> out;
+    int argc_w = 0;
+    LPWSTR * argv_w = CommandLineToArgvW(GetCommandLineW(), &argc_w);
+    if (!argv_w) {
+        for (int i = 0; i < __argc; ++i) {
+            out.push_back(__argv[i]);
+        }
+        return out;
+    }
+    for (int i = 0; i < argc_w; ++i) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, argv_w[i], -1, nullptr, 0, nullptr, nullptr);
+        std::string s((size_t) (n > 0 ? n - 1 : 0), '\0');
+        if (n > 1) {
+            WideCharToMultiByte(CP_UTF8, 0, argv_w[i], -1, &s[0], n, nullptr, nullptr);
+        }
+        out.push_back(std::move(s));
+    }
+    LocalFree(argv_w);
+    return out;
+}
+
+std::string wu8(const std::wstring & w) {
+    if (w.empty()) {
+        return {};
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int) w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s((size_t) n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int) w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+}
+
+LONG WINAPI crash_logger(EXCEPTION_POINTERS * info) {
+    // last-resort breadcrumb; the TUI's threads catch and report exceptions
+    // themselves, so reaching this filter means something truly unexpected
+    if (info && info->ExceptionRecord) {
+        FILE * f = fopen("turbo-agent-crash.log", "a");
+        if (f) {
+            fprintf(f, "crash code=0x%08lX address=%p\n",
+                    (unsigned long) info->ExceptionRecord->ExceptionCode,
+                    info->ExceptionRecord->ExceptionAddress);
+            fclose(f);
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void terminate_logger() {
+    FILE * f = fopen("turbo-agent-crash.log", "a");
+    if (f) {
+        fputs("std::terminate\n", f);
+        fclose(f);
+    }
+    abort();
+}
+
+void enable_vt_console() {
+    SetConsoleOutputCP(CP_UTF8);
+    for (DWORD which : { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE }) {
+        HANDLE h = GetStdHandle(which);
+        DWORD mode = 0;
+        if (GetConsoleMode(h, &mode)) {
+            SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        }
+    }
+}
+
+bool read_line_utf8(std::string & out);
+
+std::string trim_ascii_copy(const std::string & s) {
+    size_t b = 0;
+    while (b < s.size() && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) {
+        ++b;
+    }
+    size_t e = s.size();
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) {
+        --e;
+    }
+    return s.substr(b, e - b);
+}
+
+policy::Decision plain_approval(const policy::Request & req) {
+    fprintf(stderr, "\n[安全确认] %s\n  %s\n  %s\n",
+            policy::risk_label(req.risk), req.reason.c_str(), req.summary.c_str());
+    fprintf(stderr, "  [y] 允许一次  [a] 本次会话始终允许  [n] 拒绝 > ");
+    fflush(stderr);
+    std::string line;
+    if (!read_line_utf8(line)) {
+        return policy::Decision::Deny;
+    }
+    const std::string s = trim_ascii_copy(line);
+    if (!s.empty() && (s[0] == 'y' || s[0] == 'Y')) {
+        return policy::Decision::AllowOnce;
+    }
+    if (!s.empty() && (s[0] == 'a' || s[0] == 'A')) {
+        return policy::Decision::Always;
+    }
+    return policy::Decision::Deny;
+}
+
+void install_plain_approval(Agent & agent) {
+    agent.approval_handler = [](const policy::Request & req) {
+        return plain_approval(req);
+    };
+}
+
+bool read_line_utf8(std::string & out) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    if (GetFileType(in) == FILE_TYPE_CHAR) {
+        std::wstring w;
+        wchar_t buf[256];
+        while (true) {
+            DWORD got = 0;
+            if (!ReadConsoleW(in, buf, 256, &got, nullptr) || got == 0) {
+                out = wu8(w);
+                return !out.empty();
+            }
+            w.append(buf, got);
+            if (w.find(L'\n') != std::wstring::npos) {
+                break;
+            }
+        }
+        size_t nl = w.find(L'\n');
+        if (nl != std::wstring::npos) {
+            w = w.substr(0, nl);
+        }
+        if (!w.empty() && w.back() == L'\r') {
+            w.pop_back();
+        }
+        out = wu8(w);
+        return true;
+    }
+    // piped stdin
+    std::string line;
+    int c;
+    while ((c = getchar()) != EOF && c != '\n') {
+        line += (char) c;
+    }
+    out = line;
+    return c != EOF || !line.empty();
+}
+
+void print_help() {
+    printf(
+        "turbo-agent - fast local coding agent for llama-server\n"
+        "\n"
+        "usage: turbo-agent [options] [--task \"one-shot task\"]\n"
+        "  --url HOST:PORT   server address        (default 127.0.0.1:9001)\n"
+        "  --protocol NAME   API protocol          (openai or anthropic; default openai)\n"
+        "  --skills DIR      on-demand skills dir  (default .turbo-agent/skills)\n"
+        "  --model NAME      model alias           (default qwen3-coder)\n"
+        "  --temp T          temperature           (default 0.2)\n"
+        "  --effort LEVEL    thinking effort       (off|low|high|xhigh; default: high)\n"
+        "  --max-tokens N    completion cap        (default: n_ctx/2, min 4096)\n"
+        "  --budget N        context token budget  (default: n_ctx - max_tokens - 1024)\n"
+        "  --keep N          recent msgs kept on compact (default 6)\n"
+        "  --max-iters N     tool loop cap         (default 32)\n"
+        "  --harness2        recursive harness refinement for one-shot tasks\n"
+        "  --harness-k N     task-level recursion budget (default 1, max 5)\n"
+        "  --harness-mode M  parallel or sequential (default parallel)\n"
+        "  --harness-domain D  experience-library group (default default)\n"
+        "  --harness-task-id ID  evidence dir name under .turbo-agent/h2\n"
+        "  --task-file F    one-shot task read from a UTF-8 file\n"
+        "  --image PATH      attach an image to the next task (vision model)\n"
+        "  --fast-url H:P    dedicated fast-reply server (default: same server)\n"
+        "  --warmup          enable background prompt-cache warmup\n"
+        "  --no-warmup       disable background prompt-cache warmup\n"
+        "  --warmup-only     warm the prompt cache and exit\n"
+        "  --no-fast         disable the fast first reply\n"
+        "  --fast-parallel   start formal task immediately (fast reply may slow)\n"
+        "  --timeout N       command timeout sec   (default 120)\n"
+        "  --cwd DIR         working directory     (default current)\n"
+        "  --env-script F    apply env script (e.g. vcvars64.bat) to all commands\n"
+        "  --no-env          skip MSVC environment auto-detection\n"
+        "  --approval MODE   auto|ask|yolo (default auto)\n"
+        "                    auto: static risk check, prompt for sensitive ops\n"
+        "                    ask:  prompt for every file write / command\n"
+        "                    yolo: no approval checks\n"
+        "  --plain           force line-oriented output (no interactive TUI)\n"
+        "  --no-color        disable ANSI colours in the TUI (NO_COLOR also works)\n"
+        "\n"
+        "REPL commands: /help lists them all (also /status /serverlog /thinking)\n");
+}
+
+std::string default_server_log_path() {
+    wchar_t buf[4096];
+    const DWORD n = GetModuleFileNameW(nullptr, buf, 4096);
+    const std::filesystem::path exe(std::wstring(buf, n));
+    const std::filesystem::path exe_dir = exe.parent_path();
+
+    // package layout: <root>\client\turbo-agent.exe -> <root>\server\server.log
+    // walk a few levels up so development builds can also find the file
+    std::filesystem::path dir = exe_dir;
+    for (int i = 0; i < 4 && !dir.empty(); ++i) {
+        const std::filesystem::path candidate = dir / "server" / "server.log";
+        if (std::filesystem::exists(candidate)) {
+            return candidate.u8string();
+        }
+        dir = dir.parent_path();
+    }
+    return (exe_dir.parent_path() / "server" / "server.log").u8string();
+}
+
+std::string tail_arg(const std::string & path, const std::string & arg) {
+    int n = arg.empty() ? 40 : atoi(arg.c_str());
+    if (n <= 0) {
+        n = 40;
+    }
+    return ui::tail_file(path, n);
+}
+
+std::string plain_status(Agent & agent, const std::string & host, int port,
+                         const std::string & log_path) {
+    std::ostringstream out;
+    const bool ok = agent.api().health();
+    out << "server: " << host << ":" << port << (ok ? " (ready)" : " (down)") << "\n";
+    out << "model: " << agent.cfg.model;
+    if (agent.cfg.n_ctx > 0) {
+        out << " · ctx " << agent.cfg.n_ctx;
+    }
+    out << "\n";
+    out << "effort: " << agent.cfg.reasoning_effort << "\n";
+    out << "approval: " << agent.cfg.approval_mode << "\n";
+    out << "session: " << agent.history.size() << " messages · ~"
+        << agent.estimate_tokens() << " tokens\n";
+    if (agent.prompt_tokens_measured >= 0) {
+        out << "last chat: prompt " << agent.prompt_tokens_measured
+            << " · completion " << agent.completion_tokens_measured << "\n";
+    }
+    out << "server log: " << log_path;
+    return out.str();
+}
+
+int run_plain_repl(Agent & agent, const std::string & host, int port,
+                   const std::string & log_path) {
+    install_plain_approval(agent);
+    ReplServices svc;
+    svc.server_log = [log_path](const std::string & arg) {
+        return tail_arg(log_path, arg);
+    };
+    svc.status = [&agent, host, port, log_path]() {
+        return plain_status(agent, host, port, log_path);
+    };
+    svc.toggle_thinking = []() {
+        return std::string("reasoning view is only available in the interactive TUI");
+    };
+    svc.restart_server = [&agent](const std::string & mode, int vision) {
+        const std::string current = agent.power_mode();
+        const bool current_vision = agent.vision_enabled();
+        if (vision < 0 && mode == current) {
+            return std::string("already in ") + mode + " mode";
+        }
+        if (vision >= 0 && mode == current && (vision != 0) == current_vision) {
+            return std::string("already in ") + mode + " mode with vision " +
+                   (current_vision ? "on" : "off");
+        }
+        std::string err;
+        if (!server_control::switch_mode(mode, vision, agent.cfg.host, agent.cfg.port, err)) {
+            return "server switch failed: " + err;
+        }
+        std::string cap_err;
+        if (!agent.refresh_caps(cap_err)) {
+            return std::string("server switched but caps refresh failed: ") + cap_err;
+        }
+        return "power = " + agent.power_mode() +
+               " · ctx " + std::to_string(agent.cfg.n_ctx) +
+               " · vision " + (agent.vision_enabled() ? "on" : "off");
+    };
+    svc.copy_transcript = []() {
+        return std::string("clipboard copy is only available in the interactive TUI");
+    };
+
+    printf("type a task, or /help\n\n");
+    std::string line;
+    while (true) {
+        fputs("\x1b[1mturbo>\x1b[0m ", stdout);
+        fflush(stdout);
+        if (!read_line_utf8(line)) {
+            break;
+        }
+        if (line.empty()) {
+            continue;
+        }
+        ReplResult r = repl_execute(agent, line, svc);
+        if (r.exit) {
+            break;
+        }
+        if (r.handled) {
+            if (!r.output.empty()) {
+                printf("%s\n", r.output.c_str());
+            }
+            continue;
+        }
+        try {
+            agent.run_task(line);
+        } catch (const std::exception & e) {
+            fprintf(stderr, "[error] %s\n", e.what());
+        }
+        printf("\n\n");
+    }
+    printf("bye\n");
+    return 0;
+}
+
+int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
+            const std::string & one_shot_task, bool one_shot) {
+    ui::AgentUi ui(std::move(opts));
+    std::string err;
+    if (!ui.start(err)) {
+        fprintf(stderr, "[warn] TUI unavailable: %s; using plain mode\n", err.c_str());
+        return -1;
+    }
+    agent.set_observer(&ui);
+    agent.approval_handler = [&ui](const policy::Request & req) {
+        return ui.request_approval(req);
+    };
+    ui.set_cancel_handler([&agent]() { agent.cancel(); });
+    ui.show_system(banner, false);
+
+    ReplServices svc;
+    svc.server_log = [&ui](const std::string & arg) { return ui.server_log_tail(arg); };
+    svc.status = [&ui, &agent]() {
+        return ui.status_text() + "\neffort: " + agent.cfg.reasoning_effort +
+               "\npower: " + agent.power_mode() + " · vision " +
+               (agent.vision_enabled() ? "on" : "off") +
+               "\napproval: " + agent.cfg.approval_mode;
+    };
+    svc.toggle_thinking = [&ui]() { return ui.toggle_thinking(); };
+    svc.restart_server = [&ui, &agent](const std::string & mode, int vision) {
+        const std::string current = agent.power_mode();
+        const bool current_vision = agent.vision_enabled();
+        if (vision < 0 && mode == current) {
+            return std::string("already in ") + mode + " mode";
+        }
+        if (vision >= 0 && mode == current && (vision != 0) == current_vision) {
+            return std::string("already in ") + mode + " mode with vision " +
+                   (current_vision ? "on" : "off");
+        }
+        ui.show_system("正在切换服务器模式: " + mode +
+                           (vision >= 0 ? (vision ? " · vision on" : " · vision off") : "") +
+                           "（模型重新加载，请稍候）", false);
+        std::string err;
+        if (!server_control::switch_mode(mode, vision, agent.cfg.host, agent.cfg.port, err)) {
+            return "server switch failed: " + err;
+        }
+        std::string cap_err;
+        if (!agent.refresh_caps(cap_err)) {
+            return std::string("server switched but caps refresh failed: ") + cap_err;
+        }
+        ui.set_power(agent.power_mode());
+        ui.set_context(agent.cfg.n_ctx);
+        return "power = " + agent.power_mode() +
+               " · ctx " + std::to_string(agent.cfg.n_ctx) +
+               " · vision " + (agent.vision_enabled() ? "on" : "off");
+    };
+    svc.copy_transcript = [&ui]() { return ui.copy_transcript(); };
+
+    if (one_shot) {
+        ui.echo_user(one_shot_task);
+        try {
+            agent.run_task(one_shot_task);
+        } catch (const std::exception & e) {
+            ui.show_system(std::string("[error] ") + e.what(), true);
+        }
+        ui.wait_drained(3000);
+        ui.stop();
+        agent.set_observer(nullptr);
+        return 0;
+    }
+
+    while (!ui.exit_requested()) {
+        std::string line;
+        if (!ui.read_line(line)) {
+            break;
+        }
+        ReplResult r = repl_execute(agent, line, svc);
+        if (r.exit) {
+            break;
+        }
+        if (r.handled) {
+            ui.set_effort(agent.cfg.reasoning_effort);
+            ui.set_power(agent.power_mode());
+            ui.set_context(agent.cfg.n_ctx);
+            if (!r.output.empty()) {
+                ui.show_system(r.output);
+            }
+            continue;
+        }
+        try {
+            agent.run_task(line);
+        } catch (const std::exception & e) {
+            ui.show_system(std::string("[error] ") + e.what(), true);
+        }
+    }
+    ui.wait_drained(1200);
+    ui.stop();
+    agent.set_observer(nullptr);
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char ** argv) {
+    enable_vt_console();
+    SetUnhandledExceptionFilter(crash_logger);
+    std::set_terminate(terminate_logger);
+
+    // UTF-8 command line (see utf8_argv)
+    std::vector<std::string> args = utf8_argv();
+    argc = (int) args.size();
+
+    AgentConfig cfg;
+    std::string task;
+    std::vector<std::string> images;
+    std::string cwd_opt;
+    std::string env_script_opt;
+    bool no_env = false;
+    bool harness2 = false;
+    bool plain_flag = false;
+    bool no_color = false;
+    bool no_warmup = false;
+    bool warmup_enabled = false;
+    bool warmup_only = false;
+    bool no_fast = false;
+    bool max_tokens_set = false;
+    bool budget_set = false;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string & a = args[i];
+        auto next = [&](const char * name) -> std::string {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "missing value for %s\n", name);
+                exit(2);
+            }
+            return args[++i];
+        };
+        if (a == "-h" || a == "--help") {
+            print_help();
+            return 0;
+        } else if (a == "--url") {
+            std::string u = next("--url");
+            size_t colon = u.find(':');
+            if (colon != std::string::npos) {
+                cfg.host = u.substr(0, colon);
+                cfg.port = atoi(u.c_str() + colon + 1);
+            } else {
+                cfg.host = u;
+            }
+        } else if (a == "--fast-url") {
+            std::string u = next("--fast-url");
+            size_t colon = u.find(':');
+            if (colon != std::string::npos) {
+                cfg.fast_host = u.substr(0, colon);
+                cfg.fast_port = atoi(u.c_str() + colon + 1);
+            } else {
+                cfg.fast_host = u;
+                cfg.fast_port = cfg.port;
+            }
+        } else if (a == "--protocol") {
+            cfg.protocol = next("--protocol");
+            if (cfg.protocol != "openai" && cfg.protocol != "anthropic") {
+                fprintf(stderr, "invalid protocol: %s (expected openai or anthropic)\n", cfg.protocol.c_str());
+                return 2;
+            }
+        } else if (a == "--skills") {
+            cfg.skills_dir = next("--skills");
+        } else if (a == "--model") {
+            cfg.model = next("--model");
+        } else if (a == "--temp") {
+            cfg.temperature = atof(next("--temp").c_str());
+        } else if (a == "--effort") {
+            std::string v = next("--effort");
+            for (char & c : v) {
+                c = (char) std::tolower((unsigned char) c);
+            }
+            if (v != "off" && v != "low" && v != "high" && v != "xhigh") {
+                fprintf(stderr, "invalid --effort '%s' (expected off, low, high or xhigh)\n", v.c_str());
+                return 2;
+            }
+            cfg.reasoning_effort = v;
+        } else if (a == "--max-tokens") {
+            cfg.max_tokens = atoi(next("--max-tokens").c_str());
+            max_tokens_set = true;
+        } else if (a == "--budget") {
+            cfg.token_budget = atoi(next("--budget").c_str());
+            budget_set = true;
+        } else if (a == "--keep") {
+            cfg.keep_recent = atoi(next("--keep").c_str());
+        } else if (a == "--max-iters") {
+            cfg.max_iters = atoi(next("--max-iters").c_str());
+        } else if (a == "--harness2") {
+            harness2 = true;
+        } else if (a == "--harness-k") {
+            cfg.harness_k = atoi(next("--harness-k").c_str());
+            if (cfg.harness_k < 1 || cfg.harness_k > 5) {
+                fprintf(stderr, "--harness-k must be between 1 and 5\n");
+                return 2;
+            }
+        } else if (a == "--harness-mode") {
+            cfg.h2_mode = next("--harness-mode");
+            if (cfg.h2_mode != "parallel" && cfg.h2_mode != "sequential") {
+                fprintf(stderr, "invalid --harness-mode (expected parallel or sequential)\n");
+                return 2;
+            }
+        } else if (a == "--harness-domain") {
+            cfg.h2_domain = next("--harness-domain");
+        } else if (a == "--harness-task-id") {
+            cfg.h2_task_id = next("--harness-task-id");
+        } else if (a == "--timeout") {
+            cfg.cmd_timeout_s = atoi(next("--timeout").c_str());
+        } else if (a == "--cwd") {
+            cwd_opt = next("--cwd");
+        } else if (a == "--env-script") {
+            env_script_opt = next("--env-script");
+        } else if (a == "--no-env") {
+            no_env = true;
+        } else if (a == "--plain" || a == "--no-ui") {
+            plain_flag = true;
+        } else if (a == "--no-color") {
+            no_color = true;
+        } else if (a == "--no-warmup") {
+            no_warmup = true;
+            warmup_enabled = false;
+        } else if (a == "--warmup") {
+            warmup_enabled = true;
+        } else if (a == "--warmup-only") {
+            warmup_only = true;
+        } else if (a == "--no-fast") {
+            no_fast = true;
+        } else if (a == "--fast-parallel") {
+            cfg.fast_wait_ms = 0;
+        } else if (a == "--approval") {
+            const std::string mode = next("--approval");
+            if (mode != "auto" && mode != "ask" && mode != "yolo") {
+                fprintf(stderr, "invalid --approval '%s' (expected auto, ask or yolo)\n",
+                        mode.c_str());
+                return 2;
+            }
+            cfg.approval_mode = mode;
+        } else if (a == "--verbose" || a == "-v") {
+            cfg.verbose = true;
+        } else if (a == "--task") {
+            task = next("--task");
+        } else if (a == "--image") {
+            images.push_back(next("--image"));
+        } else if (a == "--task-file") {
+            const std::string path = next("--task-file");
+            FILE * f = fopen(path.c_str(), "rb");
+            if (!f) {
+                fprintf(stderr, "cannot open task file %s\n", path.c_str());
+                return 2;
+            }
+            fseek(f, 0, SEEK_END);
+            long sz = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            task.resize(sz > 0 ? sz : 0);
+            if (sz > 0) {
+                size_t got = fread(&task[0], 1, task.size(), f);
+                task.resize(got);
+            }
+            fclose(f);
+        } else {
+            fprintf(stderr, "unknown option: %s\n", a.c_str());
+            print_help();
+            return 2;
+        }
+    }
+
+    if (!cwd_opt.empty()) {
+        std::wstring w((size_t) MultiByteToWideChar(CP_UTF8, 0, cwd_opt.data(), (int) cwd_opt.size(), nullptr, 0), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, cwd_opt.data(), (int) cwd_opt.size(), &w[0], (int) w.size());
+        if (!SetCurrentDirectoryW(w.c_str())) {
+            fprintf(stderr, "cannot chdir to %s\n", cwd_opt.c_str());
+        }
+    }
+    wchar_t wdir[4096];
+    GetCurrentDirectoryW(4096, wdir);
+    tools::cwd = wu8(wdir);
+
+    // TUI mode folds startup diagnostics into the welcome panel instead of
+    // printing raw log lines above the interactive screen.
+    const bool tui_candidate = !plain_flag && ui::Terminal::is_console() && !harness2;
+
+    // bring MSVC tools (cl/ninja/cmake) into this process env so every
+    // run_command child inherits them; one-time cost, no per-command overhead
+    bool env_applied = false;
+    if (!no_env) {
+        std::string vcvars = env_script_opt.empty() ? tools::detect_msvc_env() : env_script_opt;
+        if (!vcvars.empty() && tools::apply_env_script(vcvars)) {
+            env_applied = true;
+            if (!tui_candidate) {
+                fprintf(stderr, "[env] applied %s\n", vcvars.c_str());
+            }
+        }
+    }
+
+    Agent agent(cfg);
+    if (env_applied) {
+        agent.sys_prompt += "\n构建环境:cl.exe/ninja/cmake 已在 PATH,C++ 项目用 cmake -B build -G Ninja 构建与验证。\n";
+    }
+
+    const bool server_healthy = agent.api().health();
+    if (!server_healthy) {
+        if (!tui_candidate) {
+            fprintf(stderr, "[warn] llama-server not healthy at %s:%d, start it first\n",
+                    cfg.host.c_str(), cfg.port);
+        }
+    } else {
+        std::vector<std::string> models = agent.api().get_models();
+        if (!models.empty()) {
+            bool found = false;
+            for (auto & m : models) {
+                if (m == cfg.model) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                if (!tui_candidate) {
+                    fprintf(stderr, "[warn] model '%s' not on server, using '%s'\n",
+                            cfg.model.c_str(), models[0].c_str());
+                }
+                agent.cfg.model = models[0];
+                cfg.model = models[0];
+            }
+        }
+
+        // adapt to what the server reports: context size, completion cap, tool support
+        ServerCaps caps = agent.api().get_caps();
+        if (caps.n_ctx > 0) {
+            agent.cfg.n_ctx = caps.n_ctx;
+            agent.cfg.caps = caps;
+            if (!max_tokens_set) {
+                int out = caps.n_ctx / 8; // a completion larger than this rarely helps
+                if (caps.n_predict > 0 && caps.n_predict < out) {
+                    out = caps.n_predict;
+                }
+                if (out > 32768) {
+                    out = 32768;
+                }
+                if (out < 8192) {
+                    out = caps.n_ctx / 4 < 8192 ? caps.n_ctx / 4 : 8192;
+                }
+                agent.cfg.max_tokens = out;
+            }
+            if (!budget_set) {
+                int b = caps.n_ctx - agent.cfg.max_tokens - 1024;
+                agent.cfg.token_budget = b > caps.n_ctx / 4 ? b : caps.n_ctx / 4;
+            }
+            cfg = agent.cfg;
+            agent.sys_prompt += "\n服务器能力: 上下文 " + std::to_string(caps.n_ctx) +
+                " tokens,单次回复上限 " + std::to_string(agent.cfg.max_tokens) + " tokens" +
+                (caps.parallel_tool_calls ? ",支持并行工具调用" : "") +
+                "。超出上限的内容会被截断,大文件必须分块写入。\n";
+            if (!tui_candidate) {
+                fprintf(stderr, "[caps] n_ctx=%d n_predict=%d slots=%d tools=%d parallel_tools=%d "
+                                "-> max_tokens=%d budget=%d\n",
+                        caps.n_ctx, caps.n_predict, caps.total_slots, (int) caps.tools,
+                        (int) caps.parallel_tool_calls, agent.cfg.max_tokens, agent.cfg.token_budget);
+            }
+        }
+    }
+
+    agent.cfg.fast_first_reply = !no_fast && task.empty();
+    bool image_failed = false;
+    for (const auto & path : images) {
+        std::string image_err;
+        if (!agent.attach_image(path, image_err)) {
+            fprintf(stderr, "[image] %s\n", image_err.c_str());
+            image_failed = true;
+        }
+    }
+    if (image_failed && !task.empty()) {
+        return 2;
+    }
+
+    if (warmup_only) {
+        const bool ok = agent.warmup();
+        fprintf(stderr, "[warmup] %s\n", ok ? "prompt cache ready" : "warmup failed");
+        return ok ? 0 : 1;
+    }
+    // Interactive startup: prefill system prompt + 14 tool schemas in the
+    // background. The server has one slot, so a task submitted immediately
+    // waits for this request, but the task's own prompt is then mostly cached.
+    if (warmup_enabled && !no_warmup && task.empty() && server_healthy) {
+        AgentConfig wcfg = agent.cfg;
+        wcfg.quiet = true;
+        const std::string wsys = agent.sys_prompt;
+        std::thread([wcfg, wsys]() mutable {
+            try {
+                Agent warm(wcfg);
+                warm.sys_prompt = wsys;
+                warm.warmup();
+            } catch (...) {
+            }
+        }).detach();
+    }
+
+    const std::string server_log = default_server_log_path();
+    bool use_tui = tui_candidate;
+    const bool color = !no_color && getenv("NO_COLOR") == nullptr;
+
+    std::ostringstream banner;
+    banner << "turbo-agent · " << cfg.model << "\n";
+    banner << "server " << cfg.host << ":" << cfg.port;
+    if (agent.cfg.n_ctx > 0) {
+        banner << " · ctx " << agent.cfg.n_ctx;
+    }
+    banner << " · " << (server_healthy ? "ready" : "not ready")
+           << " · effort " << cfg.reasoning_effort
+           << " · approval " << cfg.approval_mode << "\n";
+    if (env_applied) {
+        banner << "env MSVC build tools applied\n";
+    }
+    if (agent.cfg.caps.tools) {
+        banner << "tool calling enabled · slots " << agent.cfg.caps.total_slots << "\n";
+    }
+    banner << "cwd " << tools::cwd << "\n";
+    if (warmup_enabled && task.empty() && server_healthy) {
+        banner << "prompt cache: warming system+tools in background\n";
+    }
+    banner << "输入任务；输入 / 查看命令；Ctrl+O 展开思考；Shift+Enter 换行；Ctrl+D 退出";
+
+    if (use_tui) {
+        ui::AgentUiOptions uo;
+        uo.host = cfg.host;
+        uo.port = cfg.port;
+        uo.model = cfg.model;
+        uo.cwd = tools::cwd;
+        uo.server_log = server_log;
+        uo.history_file = (std::filesystem::path(tools::cwd) /
+                           ".turbo-agent" / "history.txt").u8string();
+        uo.n_ctx = agent.cfg.n_ctx;
+        uo.initial_effort = agent.cfg.reasoning_effort;
+        uo.initial_power = agent.power_mode();
+        uo.color = color;
+        uo.initial_server_health = server_healthy ? 3 : 1;
+
+        const bool one_shot = !task.empty();
+        const int rc = run_tui(agent, uo, banner.str(), task, one_shot);
+        if (rc >= 0) {
+            return rc;
+        }
+        use_tui = false; // terminal setup failed; fall through to plain mode
+    }
+
+    printf("\x1b[1mturbo-agent\x1b[0m  %s:%d  model=%s  cwd=%s\n", cfg.host.c_str(), cfg.port,
+           cfg.model.c_str(), tools::cwd.c_str());
+
+    if (!task.empty()) {
+        install_plain_approval(agent);
+        try {
+            if (harness2) {
+                agent.run_harness2_task(task);
+            } else {
+                agent.run_task(task);
+            }
+        } catch (const std::exception & e) {
+            fprintf(stderr, "[error] %s\n", e.what());
+        }
+        printf("\n");
+        return 0;
+    }
+
+    return run_plain_repl(agent, cfg.host, cfg.port, server_log);
+}

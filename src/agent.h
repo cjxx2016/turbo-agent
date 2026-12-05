@@ -1,0 +1,143 @@
+#pragma once
+
+// agent core: OpenAI-compatible tool-calling loop against llama-server,
+// with token-budget aware context management
+
+#include "http.h"
+#include "image.h"
+#include "json.hpp"
+#include "observer.h"
+#include "policy.h"
+
+#include <atomic>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+
+struct AgentConfig {
+    std::string host = "127.0.0.1";
+    int port = 9001;
+    std::string protocol = "openai";
+    std::string skills_dir = ".turbo-agent/skills";
+    std::string model = "qwen3-coder";
+    double temperature = 0.2;
+    std::string reasoning_effort = "high"; // off|low|high|xhigh, sent per request
+    int max_tokens = 8192;
+    int max_iters = 32;       // tool-call loop safety cap per task
+    int max_resumes = 4;      // auto-continue rounds after a max_tokens truncation
+    int token_budget = 16000; // compress history above this estimate
+    int keep_recent = 6;      // messages kept intact during compression
+    int n_ctx = 0;            // per-slot context from /props, 0 = unknown
+    ServerCaps caps;          // model/template capabilities from /props
+    int cmd_timeout_s = 120;
+    int harness_k = 1;
+    std::string h2_mode = "parallel";  // "parallel" | "sequential"
+    std::string h2_domain = "default";  // experience-library group
+    std::string h2_task_id;             // evidence dir name, default timestamp
+    bool verbose = false;
+    bool tools_enabled = true; // selector sessions run without tools
+    bool quiet = false;
+    std::string approval_mode = "auto"; // auto | ask | yolo
+    bool fast_first_reply = true; // low-cost quick acknowledgement on first task
+    int fast_wait_ms = 12000;      // let the fast lane use CPU before formal prefill
+    std::string fast_host; // optional dedicated fast/coordination server
+    int fast_port = 0;
+};
+
+struct Agent {
+    AgentConfig cfg;
+    std::vector<nlohmann::json> history; // excludes the system prompt
+    std::string sys_prompt;
+    nlohmann::json todos = nlohmann::json::array(); // [{status, content}]
+    std::string last_finish_reason;      // "length" means output was truncated
+    int prompt_tokens_measured = -1;     // server-reported prompt size of the last request
+    int completion_tokens_measured = -1; // server-reported completion size of the last request
+
+    // display-only observer; defaults to the historical plain output
+    AgentObserver * observer = nullptr;
+    void set_observer(AgentObserver * o) { observer = o ? o : default_observer_.get(); }
+
+    // Safety approval (auto mode). The handler is supplied by the front end
+    // (TUI or plain REPL) and runs on the agent thread.
+    std::function<policy::Decision(const policy::Request &)> approval_handler;
+    void cancel();
+    bool cancelled() const { return cancel_flag_.load(); }
+    bool undo_last(std::string & message);
+
+    // Attach an image to the next task. Requires server-reported vision.
+    bool attach_image(const std::string & path, std::string & err);
+    size_t pending_image_count() const { return pending_images_.size(); }
+    void clear_pending_images() { pending_images_.clear(); }
+
+    // Current server lane inferred from n_ctx and slot count.
+    std::string power_mode() const;
+    bool vision_enabled() const;
+    bool refresh_caps(std::string & err);
+
+    // Prefill system prompt + tool schema into llama-server's prompt cache.
+    // Runs in the background at interactive startup so the first user task
+    // only pays for its own tokens.
+    bool warmup();
+
+    // Fast, tool-free structured first response. It runs concurrently with the
+    // formal task; answer+final can stop the long path.
+    struct FastResult {
+        std::string text;
+        std::string mode; // answer | ack | wait | step
+        bool final = false;
+        std::set<std::string> capabilities;
+    };
+    FastResult fast_reply_structured(const std::string & text);
+
+    explicit Agent(AgentConfig c);
+
+    // full agent loop for one user task; returns final assistant text
+    std::string run_task(const std::string & user_text);
+    std::string run_harness2_task(const std::string & user_text);
+
+    void clear();
+    bool save(const std::string & path, std::string & err) const;
+    bool load(const std::string & path, std::string & err);
+
+    int estimate_tokens() const;
+    void compact();
+
+    ApiClient & api() { return *api_; }
+    std::string todo_render() const; // "[x] task" lines, empty when no todos
+
+private:
+    std::unique_ptr<ApiClient> api_;
+    std::unique_ptr<AgentObserver> default_observer_;
+
+    // one streaming chat completion; returns assistant message,
+    // or discarded json on failure with err set; quiet hides streamed content
+    nlohmann::json chat(bool with_tools, std::string & err, bool quiet = false);
+    std::string execute_tool(const std::string & name, const nlohmann::json & args);
+
+    // empty when allowed; otherwise the tool result text explaining the block
+    std::string approval_gate(const std::string & name, const nlohmann::json & args);
+    void log_approval(const policy::Request & req, const std::string & decision,
+                      const std::string & detail);
+    std::string budget_wrapup(std::string last_text);
+
+    std::set<std::string> always_allowed_;
+    std::atomic<bool> cancel_flag_{false};
+    std::vector<image::Attachment> pending_images_;
+    std::vector<image::Attachment> tool_images_; // screenshots for the current round
+    bool fast_first_used_ = false;
+    std::atomic<bool> fast_stop_{false};
+    std::mutex fast_text_mu_;
+    std::string fast_text_;
+    std::mutex tools_mu_;
+    std::set<std::string> active_tools_;
+    std::set<std::string> fast_caps_;
+};
+
+std::string tool_call_summary(const nlohmann::json & msg);
+
+// the base system prompt (template + cwd), without harness or skills additions
+std::string base_system_prompt();

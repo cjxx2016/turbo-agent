@@ -1,0 +1,84 @@
+#pragma once
+
+// agent tool implementations (Windows)
+
+#include <atomic>
+#include <string>
+#include <vector>
+
+namespace tools {
+
+// The agent installs its cancellation flag here; run_command polls it and
+// terminates the whole process tree instead of leaving children behind.
+void set_cancel_flag(std::atomic<bool> * flag);
+bool cancel_requested();
+
+// Lightweight task checkpoint for files changed through the file tools.
+// run_command side effects are not captured; this covers the common
+// write_file/append_file/edit_file path without copying an entire repository.
+bool begin_checkpoint(const std::string & workspace, std::string & err);
+void end_checkpoint();
+bool restore_last_checkpoint(const std::string & workspace, int & restored,
+                             int & removed, std::string & err);
+
+// read UTF-8 text file, return line-numbered slice; offset/limit are 1-based line units
+std::string read_file(const std::string & path, int offset, int limit, std::string & err);
+
+bool write_file(const std::string & path, const std::string & content, std::string & err);
+
+// create the file when missing, then append content at the end
+bool append_file(const std::string & path, const std::string & content, std::string & err);
+
+// exact-match search & replace; returns status message
+std::string edit_file(const std::string & path, const std::string & old_text,
+                      const std::string & new_text, bool replace_all, std::string & err);
+
+std::string list_dir(const std::string & path);
+
+// recursive case-insensitive text search, skips VCS/build dirs and binary files
+std::string search_text(const std::string & root, const std::string & pattern, int max_results);
+
+// recursive file name search with * and ? wildcards (case-insensitive)
+std::string find_files(const std::string & root, const std::string & pattern, int max_results);
+
+// run a shell command (cmd.exe /c), capture merged stdout+stderr with exit code
+std::string run_command(const std::string & cmd, int timeout_ms);
+
+// same, but caller controls the output cap (bytes)
+std::string run_command_cap(const std::string & cmd, int timeout_ms, size_t cap);
+
+// locate MSVC vcvars64.bat via vswhere; empty when not found
+std::string detect_msvc_env();
+
+// run "<script> && set" once and overlay the resulting variables onto this
+// process, so every later run_command child inherits that environment
+bool apply_env_script(const std::string & script);
+
+// Read a text file for a console diff preview. Returns false for missing,
+// binary or oversized files.
+bool read_text_for_diff(const std::string & path, size_t max_bytes,
+                        std::string & out);
+
+// fetch URL; HTML is converted to plain text
+std::string web_fetch(const std::string & url);
+
+// Bing HTML search; returns numbered title/url/snippet blocks
+std::string web_search(const std::string & query, int max_results);
+
+// Git repository inspection/commit helpers. `paths` are repository-relative
+// or absolute paths inside the work tree; commit requires an explicit list.
+std::string git_run(const std::string & action, const std::string & path,
+                    bool staged, const std::string & message,
+                    const std::vector<std::string> & paths);
+std::string git_root(const std::string & cwd);
+std::string git_branch(const std::string & cwd);
+
+std::string html_to_text(const std::string & html);
+
+// keep head + tail when over limit, insert a skip marker in the middle
+std::string truncate_middle(const std::string & s, size_t max_bytes);
+
+// current working directory used by run_command / relative paths
+extern std::string cwd;
+
+} // namespace tools

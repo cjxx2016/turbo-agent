@@ -1,0 +1,6 @@
+test/
+tests/
+build/
+bench/
+.xmake
+
