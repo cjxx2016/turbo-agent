@@ -14,6 +14,7 @@
 namespace prompts {
 
 // Load a UTF-8 template; returns fallback when the file is missing/empty.
+// agent.md supports {{CWD}}; compact.md supports {{TRANSCRIPT}}.
 std::string load(const std::string & name, const std::string & fallback);
 
 // Replace every occurrence of {{KEY}} with value.

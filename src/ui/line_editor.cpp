@@ -12,6 +12,19 @@ bool low_surrogate(wchar_t c) {
     return c >= 0xDC00 && c <= 0xDFFF;
 }
 
+size_t offset_at_column(const std::wstring & line, int wanted) {
+    size_t i = 0;
+    int cells = 0;
+    while (i < line.size() && cells < wanted) {
+        const int width = codepoint_width(next_codepoint(line, i));
+        if (cells + width > wanted) {
+            break;
+        }
+        cells += width;
+    }
+    return i;
+}
+
 } // namespace
 
 namespace ui {
@@ -35,8 +48,20 @@ void LineEditor::insert_text(const std::wstring & text) {
     if (text.empty()) {
         return;
     }
-    text_.insert(caret_, text);
-    caret_ += text.size();
+    std::wstring normalized;
+    normalized.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\r') {
+            if (i + 1 < text.size() && text[i + 1] == L'\n') {
+                ++i;
+            }
+            normalized.push_back(L'\n');
+        } else {
+            normalized.push_back(text[i]);
+        }
+    }
+    text_.insert(caret_, normalized);
+    caret_ += normalized.size();
     reset_history_nav();
 }
 
@@ -101,6 +126,37 @@ void LineEditor::move_home() {
 void LineEditor::move_end() {
     const size_t nl = text_.find(L'\n', caret_);
     caret_ = nl == std::wstring::npos ? text_.size() : nl;
+}
+
+bool LineEditor::move_up() {
+    if (caret_ == 0) {
+        return false;
+    }
+    const size_t current_nl = text_.rfind(L'\n', caret_ - 1);
+    const size_t current_start = current_nl == std::wstring::npos ? 0 : current_nl + 1;
+    if (current_start == 0) {
+        return false;
+    }
+    const size_t previous_end = current_start - 1;
+    const size_t previous_nl = previous_end == 0
+        ? std::wstring::npos : text_.rfind(L'\n', previous_end - 1);
+    const size_t previous_start = previous_nl == std::wstring::npos ? 0 : previous_nl + 1;
+    const std::wstring previous = text_.substr(previous_start, previous_end - previous_start);
+    caret_ = previous_start + offset_at_column(previous, caret_column());
+    return true;
+}
+
+bool LineEditor::move_down() {
+    const size_t current_end = text_.find(L'\n', caret_);
+    if (current_end == std::wstring::npos) {
+        return false;
+    }
+    const size_t next_start = current_end + 1;
+    const size_t next_end = text_.find(L'\n', next_start);
+    const size_t end = next_end == std::wstring::npos ? text_.size() : next_end;
+    const std::wstring next = text_.substr(next_start, end - next_start);
+    caret_ = next_start + offset_at_column(next, caret_column());
+    return true;
 }
 
 void LineEditor::kill_to_start() {

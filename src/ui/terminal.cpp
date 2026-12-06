@@ -49,7 +49,8 @@ bool Terminal::init(std::string & err) {
     im &= ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_QUICK_EDIT_MODE);
     // Capture the wheel for the TUI transcript. Left-drag selection is still
     // available with Shift in Windows Terminal, and F2 /copy always works.
-    im |= ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT;
+    im |= ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT |
+          ENABLE_VIRTUAL_TERMINAL_INPUT;
     if (!SetConsoleMode(hin_, im)) {
         err = "cannot switch the console to raw input";
         return false;
@@ -64,10 +65,16 @@ bool Terminal::init(std::string & err) {
         cursor_hidden_ = true;
     }
     ready_ = true;
+    write("\x1b[?2004h"); // ask supporting terminals to bracket pasted text
+    flush();
     return true;
 }
 
 void Terminal::shutdown() {
+    if (ready_) {
+        write("\x1b[?2004l");
+        flush();
+    }
     if (cursor_hidden_) {
         CONSOLE_CURSOR_INFO ci{};
         ci.dwSize = 25;

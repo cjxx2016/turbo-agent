@@ -76,6 +76,36 @@ std::string trim_ascii(const std::string & s) {
     return s.substr(b, e - b);
 }
 
+std::string history_encode(const std::wstring & text) {
+    std::wstring out;
+    for (const wchar_t ch : text) {
+        if (ch == L'\\') out += L"\\\\";
+        else if (ch == L'\n') out += L"\\n";
+        else if (ch == L'\r') out += L"\\r";
+        else out.push_back(ch);
+    }
+    return wstring_to_utf8(out);
+}
+
+std::wstring history_decode(const std::string & text) {
+    std::string out;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\\' && i + 1 < text.size()) {
+            const char next = text[++i];
+            if (next == 'n') out.push_back('\n');
+            else if (next == 'r') out.push_back('\r');
+            else if (next == '\\') out.push_back('\\');
+            else {
+                out.push_back('\\');
+                out.push_back(next);
+            }
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return utf8_w(out);
+}
+
 std::vector<std::string> split_lines(const std::string & s) {
     std::vector<std::string> out;
     size_t start = 0;
@@ -423,11 +453,27 @@ void AgentUi::post(Event ev) {
 void AgentUi::input_loop() {
     HANDLE input = term_.input();
     HANDLE handles[2] = {input, stop_event_};
+    InputDecoder decoder;
+    auto post_events = [](AgentUi * self, std::vector<KeyEvent> & events) {
+        for (const auto & ev : events) {
+            Event out;
+            out.type = Event::Type::Key;
+            out.key = ev;
+            self->post(std::move(out));
+        }
+        events.clear();
+    };
     while (running_.load()) {
         try {
             const DWORD wait = WaitForMultipleObjects(2, handles, FALSE, 200);
             if (wait == WAIT_OBJECT_0 + 1) {
                 break;
+            }
+            if (wait == WAIT_TIMEOUT) {
+                std::vector<KeyEvent> events;
+                decoder.flush(events);
+                post_events(this, events);
+                continue;
             }
             if (wait != WAIT_OBJECT_0) {
                 continue;
@@ -443,13 +489,9 @@ void AgentUi::input_loop() {
             if (got == 0) {
                 continue;
             }
-            KeyEvent key;
-            if (translate_record(rec, key)) {
-                Event ev;
-                ev.type = Event::Type::Key;
-                ev.key = key;
-                post(std::move(ev));
-            }
+            std::vector<KeyEvent> events;
+            decoder.feed(rec, events);
+            post_events(this, events);
         } catch (...) {
             break;
         }
@@ -795,6 +837,10 @@ void AgentUi::handle_key(const KeyEvent & key) {
         editor_.insert(L'\n');
         after_edit();
         break;
+    case Key::Paste:
+        editor_.insert_text(key.text);
+        after_edit();
+        break;
     case Key::Backspace:
         editor_.backspace();
         after_edit();
@@ -853,6 +899,8 @@ void AgentUi::handle_key(const KeyEvent & key) {
         if (menu_.visible && !menu_.labels.empty()) {
             menu_.selected = std::max(0, menu_.selected - 1);
             screen_.set_menu(menu_);
+        } else if (editor_.move_up()) {
+            sync_input();
         } else if (editor_.history_prev()) {
             on_text_changed();
         }
@@ -861,6 +909,8 @@ void AgentUi::handle_key(const KeyEvent & key) {
         if (menu_.visible && !menu_.labels.empty()) {
             menu_.selected = std::min((int) menu_.labels.size() - 1, menu_.selected + 1);
             screen_.set_menu(menu_);
+        } else if (editor_.move_down()) {
+            sync_input();
         } else if (editor_.history_next()) {
             on_text_changed();
         }
@@ -1141,8 +1191,8 @@ void AgentUi::sync_input() {
     m.caret_line = editor_.caret_line();
     m.caret_col = editor_.caret_column();
     m.busy = busy_;
-    m.placeholder = busy_ ? "任务执行中，输入将排队…"
-                          : "输入任务，/ 查看命令，Ctrl+D 退出";
+    m.placeholder = busy_ ? "任务执行中，输入将排队；Ctrl+J 换行…"
+                          : "输入任务，Ctrl+J/Shift+Enter 换行，/ 查看命令";
     screen_.set_input(m);
 }
 
@@ -1287,12 +1337,21 @@ void AgentUi::load_history() {
         return;
     }
     std::string line;
+    bool encoded = false;
+    bool first = true;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
         }
+        if (first) {
+            encoded = line == "# turbo-agent-history-v2";
+            first = false;
+            if (encoded) {
+                continue;
+            }
+        }
         if (!line.empty()) {
-            editor_.add_history(utf8_w(line));
+            editor_.add_history(encoded ? history_decode(line) : utf8_w(line));
         }
     }
 }
@@ -1310,8 +1369,9 @@ void AgentUi::save_history() const {
     if (!out) {
         return;
     }
+    out << "# turbo-agent-history-v2\n";
     for (const auto & line : editor_.history()) {
-        out << wstring_to_utf8(line) << '\n';
+        out << history_encode(line) << '\n';
     }
 }
 

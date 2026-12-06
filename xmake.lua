@@ -19,7 +19,7 @@ target("ui-tests")
     set_kind("binary")
     set_default(false)
     add_files("tests/ui_tests.cpp")
-    add_files("src/ui/text.cpp", "src/ui/line_editor.cpp", "src/ui/log_tail.cpp")
+    add_files("src/ui/text.cpp", "src/ui/line_editor.cpp", "src/ui/keys.cpp", "src/ui/log_tail.cpp")
     add_includedirs("src")
 
 -- deterministic safety policy tests (xmake build policy-tests)
@@ -44,6 +44,20 @@ target("diff-tests")
     set_default(false)
     add_files("tests/diff_tests.cpp", "src/diff.cpp")
     add_includedirs("src")
+
+-- local mock-server integration tests for display-only fast previews
+target("fast-preview-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/fast_preview_tests.cpp")
+    add_files("src/agent.cpp", "src/harness2.cpp", "src/context.cpp",
+              "src/http.cpp", "src/tools.cpp", "src/diff.cpp", "src/policy.cpp",
+              "src/prompts.cpp", "src/screenshot.cpp", "src/image.cpp",
+              "src/plain_observer.cpp")
+    add_includedirs("src")
+    if is_plat("windows") then
+        add_syslinks("winhttp", "gdiplus", "gdi32", "user32")
+    end
 
 -- independent context/session store tests (xmake build context-tests)
 target("context-tests")

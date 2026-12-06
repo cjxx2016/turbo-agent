@@ -63,8 +63,13 @@ bool apply_env_script(const std::string & script);
 bool read_text_for_diff(const std::string & path, size_t max_bytes,
                         std::string & out);
 
-// fetch URL; HTML is converted to plain text
-std::string web_fetch(const std::string & url);
+// Exposed for deterministic pagination tests; offsets are UTF-8 byte positions.
+std::string web_text_window(const std::string & text, size_t offset, size_t max_bytes);
+
+// Fetch URL and convert HTML to plain text. Return a UTF-8-safe byte window;
+// next_offset in the result continues the same page when more detail is needed.
+std::string web_fetch(const std::string & url, size_t offset = 0,
+                      size_t max_bytes = 16384);
 
 // Bing HTML search; returns numbered title/url/snippet blocks
 std::string web_search(const std::string & query, int max_results);

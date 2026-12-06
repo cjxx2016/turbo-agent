@@ -7,9 +7,10 @@
 // output, while the TUI observer drives the interactive screen. Agent logic,
 // tool execution and protocol handling never depend on a particular observer.
 //
-// All callbacks run on the thread that drives the agent loop. Implementations
-// must either render synchronously (plain) or enqueue events for their own
-// renderer (TUI). Callbacks must not throw.
+// Task/chat/tool callbacks run on the agent thread; on_fast_reply may run on the
+// preview thread. Implementations must either render synchronously with suitable
+// standard-I/O locking or enqueue events for their own renderer. Callbacks must
+// not throw.
 
 #include "diff.h"
 
@@ -31,6 +32,7 @@ public:
     // task lifecycle -----------------------------------------------------
     virtual void on_task_start(const std::string & /*user_text*/) {}
     virtual void on_task_end() {}
+    // Ephemeral preview for the current input; never persisted as agent history.
     virtual void on_fast_reply(const std::string & /*text*/) {}
 
     // one streaming chat completion --------------------------------------

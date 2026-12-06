@@ -45,7 +45,8 @@ std::string get_str(const nlohmann::json & j, const char * key,
 std::string clip_utf8(const std::string & text, size_t max_chars) {
     std::string out;
     size_t chars = 0;
-    for (size_t i = 0; i < text.size() && chars < max_chars; ) {
+    size_t i = 0;
+    while (i < text.size() && chars < max_chars) {
         const unsigned char c = (unsigned char) text[i];
         size_t len = 1;
         if ((c & 0xE0) == 0xC0) len = 2;
@@ -61,6 +62,9 @@ std::string clip_utf8(const std::string & text, size_t max_chars) {
         }
         i += len;
         ++chars;
+    }
+    if (i < text.size()) {
+        out += "...";
     }
     return out;
 }
@@ -155,6 +159,74 @@ std::string tool_call_summary(const nlohmann::json & msg) {
     for (const auto & tc : msg["tool_calls"]) {
         const auto fn = tc.contains("function") ? tc["function"] : nlohmann::json::object();
         out += get_str(fn, "name", "?") + "(" + brief(get_str(fn, "arguments"), 80) + ") ";
+    }
+    return out;
+}
+
+// Raw history remains untouched. Once a task has produced an answer and a new
+// user input arrives, large source reads from that completed task need not keep
+// consuming prefill: retain the tool/source reference and let the model re-read
+// or refetch if the prior answer is insufficient.
+std::vector<nlohmann::json> prune_stale_source_results(
+    const std::vector<nlohmann::json> & input) {
+    std::vector<nlohmann::json> out = input;
+    for (size_t i = 0; i < input.size(); ++i) {
+        const auto & msg = input[i];
+        if (get_str(msg, "role") != "tool" || !msg.contains("content") ||
+            !msg["content"].is_string()) {
+            continue;
+        }
+        const std::string content = msg["content"].get<std::string>();
+        if (content.size() <= 4096) {
+            continue;
+        }
+        const std::string id = get_str(msg, "tool_call_id");
+        std::string name;
+        std::string source;
+        for (size_t j = i; j-- > 0;) {
+            const auto & prev = input[j];
+            if (!prev.contains("tool_calls") || !prev["tool_calls"].is_array()) {
+                continue;
+            }
+            for (const auto & tc : prev["tool_calls"]) {
+                if (get_str(tc, "id") != id) {
+                    continue;
+                }
+                const auto fn = tc.contains("function")
+                    ? tc["function"] : nlohmann::json::object();
+                name = get_str(fn, "name");
+                const auto args = nlohmann::json::parse(
+                    get_str(fn, "arguments"), nullptr, false);
+                if (!args.is_discarded()) {
+                    source = get_str(args, name == "web_fetch" ? "url" : "path");
+                }
+            }
+        }
+        if (name != "web_fetch" && name != "read_file") {
+            continue;
+        }
+        bool answered = false;
+        bool stale = false;
+        for (size_t j = i + 1; j < input.size(); ++j) {
+            const std::string role = get_str(input[j], "role");
+            if (role == "assistant" &&
+                (!input[j].contains("tool_calls") || input[j]["tool_calls"].empty()) &&
+                !message_text(input[j]).empty()) {
+                answered = true;
+            } else if (role == "user" && answered) {
+                stale = true;
+                break;
+            }
+        }
+        if (!stale) {
+            continue;
+        }
+        if (source.empty()) {
+            source = "unknown";
+        }
+        out[i]["content"] = "[stale " + name + " output elided after task answer; " +
+            "original_bytes=" + std::to_string(content.size()) + "; source=" +
+            clip_utf8(source, 300) + ". Re-read/refetch if the prior answer lacks detail.]";
     }
     return out;
 }
@@ -546,21 +618,62 @@ CompactionPlan Manager::plan_compaction(int budget, int keep_recent,
     plan.cut = (size_t) cut;
     plan.before_messages = n;
     plan.before_tokens = estimate_tokens(extra_text);
-    for (int i = 0; i < cut && plan.transcript.size() < 12000; ++i) {
+    std::vector<std::string> rendered;
+    rendered.reserve((size_t) cut);
+    size_t total = 0;
+    for (int i = 0; i < cut; ++i) {
         const auto & m = history_[(size_t) i];
         const std::string role = get_str(m, "role");
-        plan.transcript += "[" + role + "] ";
-        const std::string c = get_str(m, "content");
-        if (role == "tool") {
-            plan.transcript += brief(c, 300);
-        } else {
-            plan.transcript += brief(c, 800);
+        std::string line = "[" + role + "] " +
+            clip_utf8(message_text(m), role == "tool" ? 500 : 1200);
+        if (role != "tool") {
             const std::string calls = tool_call_summary(m);
             if (!calls.empty()) {
-                plan.transcript += " tools: " + calls;
+                line += " tools: " + calls;
             }
         }
-        plan.transcript += "\n";
+        line += "\n";
+        total += line.size();
+        rendered.push_back(std::move(line));
+    }
+
+    // Use the available history budget rather than a fixed 12KB prefix. When
+    // the rendered evidence still exceeds it, retain whole messages from both
+    // ends so the original goal and latest pre-tail state survive explicitly.
+    const int effective_budget = budget > 0 ? budget : 16000;
+    const size_t max_transcript = std::min<size_t>(96000,
+        std::max<size_t>(12000, (size_t) effective_budget * 3));
+    if (total <= max_transcript) {
+        for (const auto & line : rendered) plan.transcript += line;
+    } else {
+        const size_t marker_reserve = 160;
+        const size_t head_budget = (max_transcript - marker_reserve) / 3;
+        const size_t tail_budget = max_transcript - marker_reserve - head_budget;
+        size_t head_end = 0;
+        size_t head_bytes = 0;
+        while (head_end < rendered.size()) {
+            const size_t bytes = rendered[head_end].size();
+            if (head_end > 0 && head_bytes + bytes > head_budget) break;
+            plan.transcript += rendered[head_end];
+            head_bytes += bytes;
+            ++head_end;
+            if (head_bytes >= head_budget) break;
+        }
+        size_t tail_begin = rendered.size();
+        size_t tail_bytes = 0;
+        while (tail_begin > head_end) {
+            const size_t next = tail_begin - 1;
+            const size_t bytes = rendered[next].size();
+            if (tail_begin < rendered.size() && tail_bytes + bytes > tail_budget) break;
+            tail_bytes += bytes;
+            tail_begin = next;
+            if (tail_bytes >= tail_budget) break;
+        }
+        plan.transcript += "[... " + std::to_string(tail_begin - head_end) +
+                           " middle messages omitted ...]\n";
+        for (size_t i = tail_begin; i < rendered.size(); ++i) {
+            plan.transcript += rendered[i];
+        }
     }
     plan.valid = true;
     return plan;
@@ -569,9 +682,11 @@ CompactionPlan Manager::plan_compaction(int budget, int keep_recent,
 ContextView Manager::view(const std::string & extra_text, int budget) const {
     ContextView v;
     v.raw_tokens = estimate_tokens(extra_text);
-    if (budget <= 0 || v.raw_tokens <= budget) {
-        v.messages = history_;
-        v.tokens = v.raw_tokens;
+    std::vector<nlohmann::json> raw_view = prune_stale_source_results(history_);
+    const int raw_view_tokens = (int) (extra_text.size() / 3) + messages_tokens(raw_view);
+    if (budget <= 0 || raw_view_tokens <= budget) {
+        v.messages = std::move(raw_view);
+        v.tokens = raw_view_tokens;
         v.fitted = true;
         return v;
     }
@@ -583,6 +698,7 @@ ContextView Manager::view(const std::string & extra_text, int budget) const {
         for (int i = begin; i < (int) history_.size(); ++i) {
             messages.push_back(history_[(size_t) i]);
         }
+        messages = prune_stale_source_results(messages);
         const int tokens = (int) (extra_text.size() / 3) + messages_tokens(messages);
         if (tokens <= budget) {
             v.messages = std::move(messages);

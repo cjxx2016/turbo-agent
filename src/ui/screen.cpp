@@ -153,7 +153,6 @@ void Screen::finalize_thinking(double seconds) {
     commit_line("▸ 思考 " + fmt_seconds(seconds) + " | Ctrl+O 展开", Style::Dim);
     reasoning_.clear();
     thinking_active_ = false;
-    thinking_expanded_ = false;
     dirty_ = true;
 }
 
@@ -177,7 +176,7 @@ void Screen::clear_turn() {
     in_code_ = false;
     reasoning_.clear();
     thinking_active_ = false;
-    thinking_expanded_ = false;
+    thinking_expanded_ = true;
     thinking_blocks_.clear();
     dirty_ = true;
 }
@@ -211,7 +210,7 @@ void Screen::clear_transcript() {
     reasoning_.clear();
     thinking_blocks_.clear();
     thinking_active_ = false;
-    thinking_expanded_ = false;
+    thinking_expanded_ = true;
     in_code_ = false;
     view_offset_ = 0;
     pending_from_ = 0;
@@ -642,7 +641,7 @@ std::string Screen::build_status_line() const {
             add(Style::Status, " | ctx " + std::to_string(status_.n_ctx / 1024) + "K");
         }
     } else if (status_.phase == StatusModel::Phase::Waiting) {
-        add(Style::StatusBusy, spinner + " 等待模型响应");
+        add(Style::StatusBusy, spinner + " 酝酿中");
         add(Style::Status, " | " + fmt_seconds(status_.phase_seconds));
         if (status_.iteration > 0) {
             add(Style::Status, " | iter " + std::to_string(status_.iteration));
@@ -708,7 +707,7 @@ std::vector<std::string> Screen::build_input_box() const {
     const int W = std::max(16, cols_ - 2);
     const int cw = std::max(4, W - 6);
     const int tw = std::max(1, cw - 2); // two spare cells absorb width quirks
-    const int max_rows = std::min(6, std::max(1, rows_ - 8));
+    const int max_rows = std::min(4, std::max(1, rows_ - 8));
     const int n_lines = std::max(1, (int) input_.lines.size());
     const int visible = std::min(max_rows, n_lines);
     int first = 0;

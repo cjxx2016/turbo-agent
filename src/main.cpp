@@ -192,8 +192,8 @@ void print_help() {
         "  --warmup          enable background prompt-cache warmup\n"
         "  --no-warmup       disable background prompt-cache warmup\n"
         "  --warmup-only     warm the prompt cache and exit\n"
-        "  --no-fast         disable the fast first reply\n"
-        "  --fast-parallel   start formal task immediately (fast reply may slow)\n"
+        "  --no-fast         disable context-aware fast previews\n"
+        "  --fast-parallel   start formal task immediately (preview may run slower)\n"
         "  --timeout N       command timeout sec   (default 120)\n"
         "  --cwd DIR         working directory     (default current)\n"
         "  --sessions-dir D  saved conversation dir (default .turbo-agent/sessions)\n"
@@ -746,10 +746,6 @@ int main(int argc, char ** argv) {
                 agent.cfg.token_budget = b > caps.n_ctx / 4 ? b : caps.n_ctx / 4;
             }
             cfg = agent.cfg;
-            agent.sys_prompt += "\n服务器能力: 上下文 " + std::to_string(caps.n_ctx) +
-                " tokens,单次回复上限 " + std::to_string(agent.cfg.max_tokens) + " tokens" +
-                (caps.parallel_tool_calls ? ",支持并行工具调用" : "") +
-                "。超出上限的内容会被截断,大文件必须分块写入。\n";
             if (!tui_candidate) {
                 fprintf(stderr, "[caps] n_ctx=%d n_predict=%d slots=%d tools=%d parallel_tools=%d "
                                 "-> max_tokens=%d budget=%d\n",
@@ -759,7 +755,7 @@ int main(int argc, char ** argv) {
         }
     }
 
-    agent.cfg.fast_first_reply = !no_fast && task.empty();
+    agent.cfg.fast_reply_enabled = !no_fast;
     bool image_failed = false;
     for (const auto & path : images) {
         std::string image_err;
@@ -777,8 +773,8 @@ int main(int argc, char ** argv) {
         fprintf(stderr, "[warmup] %s\n", ok ? "prompt cache ready" : "warmup failed");
         return ok ? 0 : 1;
     }
-    // Interactive startup: prefill system prompt + 14 tool schemas in the
-    // background. The server has one slot, so a task submitted immediately
+    // Interactive startup: prefill the stable system prompt + available tool
+    // schemas in the background. The server may have one slot, so a task submitted
     // waits for this request, but the task's own prompt is then mostly cached.
     if (warmup_enabled && !no_warmup && task.empty() && server_healthy) {
         AgentConfig wcfg = agent.cfg;
@@ -819,7 +815,8 @@ int main(int argc, char ** argv) {
     if (warmup_enabled && task.empty() && server_healthy) {
         banner << "prompt cache: warming system+tools in background\n";
     }
-    banner << "输入任务；/ 命令；Ctrl+O 展开思考；滚轮/PageUp 回滚；Shift+拖动选择；Ctrl+Y/F2 复制全文；Ctrl+D 退出";
+    banner << "输入任务；Ctrl+J/Shift+Enter 换行；/ 命令；Ctrl+O 收起思考；滚轮/PageUp 回滚；"
+              "Shift+拖动选择；Ctrl+Y/F2 复制全文；Ctrl+D 退出";
 
     if (use_tui) {
         ui::AgentUiOptions uo;

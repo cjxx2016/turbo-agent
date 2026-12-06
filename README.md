@@ -46,8 +46,8 @@ turbo-agent [options] [--task "one-shot task"]
   --env-script F    env script for all commands (default: auto-detect vcvars64)
   --no-env          skip MSVC environment auto-detection
   --approval MODE   auto|ask|yolo (default auto)
-  --no-fast         disable the fast first reply
-  --fast-parallel   start formal task immediately (fast reply may slow)
+  --no-fast         disable context-aware fast previews
+  --fast-parallel   start formal task immediately (preview may run slower)
   --warmup          enable background prompt-cache warmup
   --warmup-only     warm prompt cache and exit
   --image PATH      attach image to next task (vision model)
@@ -69,7 +69,7 @@ REPL 命令:`/help /new /compact /tokens /history /save [f] /load [f] /model NAM
 用 Job Object 结束进程树；HTTP 429/5xx 短退避重试；预算耗尽强制收尾；
 自动加载 `AGENTS.md`/`CLAUDE.md`。
 
-## 内置工具(17 个)
+## 内置工具(17 个；视觉不可用时仅提供其余 14 个)
 
 | 工具 | 说明 |
 |---|---|
@@ -81,26 +81,42 @@ REPL 命令:`/help /new /compact /tokens /history /save [f] /load [f] /model NAM
 | find_files | 按 `*`/`?` 通配符递归找文件 |
 | search_text | 递归全文搜索(跳过 .git/build 等) |
 | run_command | cmd.exe 执行命令,捕获输出与退出码(GBK 自动转 UTF-8) |
-| web_fetch | 抓取网页转纯文本(https 走系统 TLS) |
+| web_fetch | 网页转纯文本，默认 16KB 窗口；用 next_offset/offset 继续读取，单次最大 32KB |
 | web_search | Bing 搜索，返回标题/URL/摘要 |
 | git | status/diff/log；显式 paths + message 的 commit |
 | list_windows | 列出可见顶层窗口标题，供截图定位 |
 | screenshot | 捕获全屏/指定窗口并附加给视觉模型；临时 PNG 自动删除 |
 | view_image | 按路径或 http(s) URL 加载图片并附加 |
 | load_skill | 按需读取项目工作流程技能 |
-| todo_write | 任务计划,清单会注入后续请求的 system 提示 |
+| todo_write | 任务计划,完整结果保留在对话历史并同步到 UI；不改写 system 前缀 |
 | todo_read | 读取当前任务计划 |
 
 文件工具成功后显示带旧/新行号的 diff（删除红底、新增绿底，3 行上下文，
 最多 120 行）。`--image` / `/image` / `@image:path` / `view_image` 支持视觉模型附件；
 服务端加载 mmproj 后 `/props` 为 vision=true。`list_windows` + `screenshot`
-支持模型自主截图迭代，截图编码后临时文件立即删除。交互首条消息默认 fast first reply（结构化 answer/ack/wait/step；短招呼 1–2 s
-直接结束，真实任务先快速确认再执行）；`--no-fast` 关闭，`--fast-parallel` 强制
-正式请求同时发出。`--warmup` 可选预热 prompt cache，`--warmup-only` 手动。
+支持模型自主截图迭代，截图编码后临时文件立即删除。每次正式用户输入默认运行
+上下文感知的快速预览（结构化 answer/ack/wait/step），使用近期对话与当前 todo 的
+轻量快照，避免为快速回答预先读取完整正式 prompt。正式上下文通过分页、来源裁剪和
+压缩单独控制；`fast-url` 可使用独立服务器。
+临时预览不写入历史或会话、不裁剪正式工具。
+当 `answer + final=true` 表示短回答已完整解决问题时，直接结束，省略冗余正式请求，
+并把该回答作为 assistant 消息写入历史，供后续追问使用；其余情况继续正式流程。
+`--no-fast` 关闭，`--fast-parallel` 让正式请求立即并行启动；Harness² 内部 rollout
+不启用预览。`--warmup` 可选预热 prompt cache，`--no-warmup` 关闭；`--warmup-only` 手动。
+
+## TUI 输入与思考
+
+- 思考内容默认多行展开，`Ctrl+O` 收起/展开。
+- `Enter` 提交；`Ctrl+J`、`Shift+Enter` 或 `Alt+Enter` 插入换行。
+- 输入框最多显示四行，超出后随光标滚动；上下键优先在多行内容中移动。
+- 支持 bracketed paste：外部多行文本在同一个输入缓冲区中保留，不会按行拆成多个任务。
+- 等待首个模型响应时状态显示“酝酿中”。
 
 ## Harness 技能
 
 项目可在 `.turbo-agent/skills/<name>/SKILL.md` 放置按需工作流程。启动时只注入技能名称；任务匹配时 agent 调用 `load_skill` 读取内容，避免每轮都把完整技能占用上下文。也可用 `--skills DIR` 指定目录。`.turbo-agent/skills/windows-cpp-validation/SKILL.md` 提供 Windows C++ 建置和退出码验证范例。
+
+提示词可通过 `%TURBO_PROMPTS_DIR%` 或 exe 旁 `prompts/` 覆盖：`agent.md`（主提示词，支持 `{{CWD}}`）、`fast.md`（每次输入的展示预览）、`compact.md`（续作摘要，支持 `{{TRANSCRIPT}}`）和 `wrapup.md`（轮次预算收尾）。缺失文件使用内置版本。
 
 ## 递归 Harness 引擎(harness2)
 
@@ -154,11 +170,13 @@ turbo-agent --url 192.168.1.5:8080 --protocol anthropic --model qwen3.8-flash-ne
 
 ## 性能要点
 
-- 首请求 prompt 约 1.2–1.8K token（system + 12 个工具 schema + task），IQ3 CPU
-  实测约 113 token/s，首轮 12–17 s；后续轮次借助 prompt cache 通常 0.4–1.9 s。
+- system 前缀在任务中保持稳定；工具 schema 按视觉能力提供。实际 prompt/completion
+  token 可通过 `/status` 查看，IQ3 CPU 历史实测 prompt 处理约 113 token/s。
 - 生成速度约 **16.2–16.7 token/s**（IQ3_XXS 纯 CPU）；agent 自身开销约 1–2 s，
   占任务墙钟 0.8–4.4%，不是瓶颈。
 - `cache_prompt: true`；HTTP 不使用 keep-alive，避免半开连接导致流式中断。
+- 已完成任务中的大段 `web_fetch`/`read_file` 结果，在下一次用户输入后仅从模型视图
+  省略并保留可重读来源；raw 历史不变。工具 schema 也计入上下文预算。
 - 启动时自动探测 MSVC(vswhere -> vcvars64)并应用到本进程环境,后续 run_command
   子进程天然继承 cl/ninja/cmake,零每命令开销;无 VS 时静默跳过。
 - 实测：IQ3 hello.py 30.3 s；IQ3 calc 11/11 218.2 s（8 次工具调用）；

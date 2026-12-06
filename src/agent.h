@@ -43,8 +43,8 @@ struct AgentConfig {
     bool tools_enabled = true; // selector sessions run without tools
     bool quiet = false;
     std::string approval_mode = "auto"; // auto | ask | yolo
-    bool fast_first_reply = true; // low-cost quick acknowledgement on first task
-    int fast_wait_ms = 12000;      // let the fast lane use CPU before formal prefill
+    bool fast_reply_enabled = true; // context-aware, display-only preview on every user task
+    int fast_wait_ms = 12000;       // let the preview use CPU before formal prefill
     std::string fast_host; // optional dedicated fast/coordination server
     int fast_port = 0;
     std::string sessions_dir; // empty = <cwd>/.turbo-agent/sessions
@@ -90,15 +90,15 @@ struct Agent {
     // only pays for its own tokens.
     bool warmup();
 
-    // Fast, tool-free structured first response. It runs concurrently with the
-    // formal task; answer+final can stop the long path.
+    // Fast, tool-free structured preview for every visible user task. A direct
+    // answer marked final may skip a redundant formal request and is persisted
+    // as the assistant answer; transient previews never enter formal history.
     struct FastResult {
         std::string text;
         std::string mode; // answer | ack | wait | step
         bool final = false;
-        std::set<std::string> capabilities;
+        std::string error;
     };
-    FastResult fast_reply_structured(const std::string & text);
 
     // Create an agent bound to cfg; loads prompts/skills/git context.
     explicit Agent(AgentConfig c);
@@ -162,13 +162,19 @@ private:
     std::atomic<bool> cancel_flag_{false};
     std::vector<image::Attachment> pending_images_;
     std::vector<image::Attachment> tool_images_; // screenshots for the current round
-    bool fast_first_used_ = false;
     std::atomic<bool> fast_stop_{false};
     std::mutex fast_text_mu_;
     std::string fast_text_;
-    std::mutex tools_mu_;
-    std::set<std::string> active_tools_;
-    std::set<std::string> fast_caps_;
+
+    struct FastPreview;
+    std::unique_ptr<FastPreview> start_fast_preview(const std::string & text,
+                                                     bool current_in_history);
+    FastResult fast_reply_structured(const std::string & text, const std::string & context,
+                                     const std::shared_ptr<std::atomic<bool>> & stop);
+    std::string fast_context_snapshot(bool current_in_history) const;
+    std::string fast_final_text();
+    int tool_token_estimate() const;
+    int model_context_budget() const;
 };
 
 std::string tool_call_summary(const nlohmann::json & msg);

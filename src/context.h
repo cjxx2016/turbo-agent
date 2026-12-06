@@ -93,8 +93,8 @@ public:
     bool begin_session(const std::string & title, const std::string & extra_text,
                        std::string & err);
 
-    // Save the current session under its id/path. extra_text is the system
-    // prompt (and todo plan) used only for the stored token estimate.
+    // Save the current session under its id/path. extra_text is the stable
+    // system prompt used only for the stored token estimate.
     bool save(const std::string & extra_text, std::string & err);
     // Save a copy to an explicit path without changing the current session.
     bool save_as(const std::string & path, const std::string & extra_text,
@@ -115,7 +115,7 @@ public:
     void note_user_message(const std::string & text);
     void set_title(const std::string & title);
 
-    // Rough byte-based estimate; extra_text covers system prompt + todos.
+    // Rough byte-based estimate; extra_text covers the stable system prompt.
     int estimate_tokens(const std::string & extra_text) const;
     bool should_compact(int budget, int keep_recent,
                         const std::string & extra_text) const;
@@ -123,8 +123,9 @@ public:
                                    const std::string & extra_text) const;
 
     const std::vector<Compression> & compressions() const { return compressions_; }
-    // Select raw history if it fits; otherwise the newest compression that fits
-    // plus any raw messages appended after that compression's source_end.
+    // Select a source-pruned raw view when it fits; otherwise the newest
+    // compression plus later raw messages. Large completed web/file reads are
+    // elided only in the derived view; raw history remains unchanged.
     ContextView view(const std::string & extra_text, int budget) const;
     // Append a derived compression; raw history is left untouched.
     void add_compression(CompressionKind kind, int max_tokens, int source_end,

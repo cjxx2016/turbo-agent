@@ -22,6 +22,8 @@ public:
     void move_right();
     void move_home();
     void move_end();
+    bool move_up();
+    bool move_down();
     void kill_to_start();
     void kill_to_end();
     void delete_word_back();

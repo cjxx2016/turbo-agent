@@ -975,7 +975,37 @@ std::string html_to_text(const std::string & html) {
     return r;
 }
 
-std::string web_fetch(const std::string & url) {
+std::string web_text_window(const std::string & text, size_t offset, size_t max_bytes) {
+    if (max_bytes == 0) max_bytes = 16384;
+    size_t begin = std::min(offset, text.size());
+    while (begin < text.size() &&
+           (((unsigned char) text[begin] & 0xC0) == 0x80)) {
+        ++begin;
+    }
+    size_t end = begin + std::min(max_bytes, text.size() - begin);
+    while (end < text.size() &&
+           (((unsigned char) text[end] & 0xC0) == 0x80)) {
+        ++end;
+    }
+    if (begin == 0 && end == text.size()) {
+        return text;
+    }
+    if (begin >= text.size()) {
+        return "no more text: offset " + std::to_string(offset) +
+               " exceeds total " + std::to_string(text.size()) + " bytes";
+    }
+    std::string header = "[text bytes " + std::to_string(begin) + "-" +
+        std::to_string(end) + " of " + std::to_string(text.size());
+    if (end < text.size()) {
+        header += "; next_offset=" + std::to_string(end);
+    } else {
+        header += "; end reached";
+    }
+    header += "]\n";
+    return header + text.substr(begin, end - begin);
+}
+
+std::string web_fetch(const std::string & url, size_t offset, size_t max_bytes) {
     HttpResponse res = http_get_url(url, 512 * 1024);
     if (!res.error.empty()) {
         return "error: " + res.error;
@@ -983,14 +1013,14 @@ std::string web_fetch(const std::string & url) {
     if (res.status < 200 || res.status >= 300) {
         return "error: HTTP " + std::to_string(res.status);
     }
+    if (max_bytes == 0) max_bytes = 16384;
+    max_bytes = std::min<size_t>(32768, std::max<size_t>(1024, max_bytes));
     // crude html detection: html tags near the start of the body
-    std::string head = res.body.substr(0, std::min<size_t>(res.body.size(), 1024));
-    std::string low = to_lower(head);
-    bool is_html = low.find("<!doctype html") != std::string::npos || low.find("<html") != std::string::npos;
-    if (is_html) {
-        return truncate_middle(html_to_text(res.body), 32768);
-    }
-    return truncate_middle(res.body, 32768);
+    const std::string head = res.body.substr(0, std::min<size_t>(res.body.size(), 1024));
+    const std::string low = to_lower(head);
+    const bool is_html = low.find("<!doctype html") != std::string::npos || low.find("<html") != std::string::npos;
+    const std::string text = is_html ? html_to_text(res.body) : res.body;
+    return web_text_window(text, offset, max_bytes);
 }
 
 std::string git_root(const std::string & cwd) {

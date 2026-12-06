@@ -164,7 +164,7 @@ private:
 
     std::string reasoning_;
     bool thinking_active_ = false;
-    bool thinking_expanded_ = false;
+    bool thinking_expanded_ = true;
     std::vector<ThinkingBlock> thinking_blocks_;
     static constexpr size_t kMaxThinkingBlocks = 64;
 };

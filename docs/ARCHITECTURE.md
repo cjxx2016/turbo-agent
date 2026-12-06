@@ -84,7 +84,7 @@ enum class CompressionKind {
 view(extra_system_and_todo, budget):
     raw_tokens = estimate(raw + extra)
     if budget <= 0 or raw_tokens <= budget:
-        return raw                      # 完整上下文优先
+        return source_pruned(raw)       # 原始消息优先；已完成任务的大段来源读取仅保留引用
     for compression in compressions (newest first):
         messages = compression.history + raw[compression.source_end ..]
         if estimate(messages + extra) <= budget:
@@ -98,6 +98,8 @@ view(extra_system_and_todo, budget):
 - 只有接近/超过当前预算才使用压缩；
 - raw 和所有 compression 同时存在；
 - 具体哪一份被使用由 budget 和绑定策略决定。
+- `source_pruned` 只影响模型视图：任务已回答且出现后续用户输入时，大段网页/文件读取
+  结果可替换为可重读的来源引用；raw 永不修改，当前任务仍看到完整工具结果。
 
 ### 2.4 会话文件 v2
 
@@ -146,6 +148,7 @@ UI /resume 1|ID|标题片段
 
 ```text
 task text
+  → 可选快速预览（轻量近期上下文；最终答案入史，临时预览不入史）
   → 选择 slot/binding（当前：本地服务器；未来：API/process）
   → ContextStore.view(budget=slot.context_limit / agent budget)
   → Agent.run_task(view, slot)

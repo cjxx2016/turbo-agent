@@ -1,5 +1,7 @@
 #include "keys.h"
 
+#include <algorithm>
+
 namespace ui {
 
 bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
@@ -93,6 +95,7 @@ bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
         case 'K': out.key = Key::CtrlK; return true;
         case 'A': out.key = Key::CtrlA; return true;
         case 'E': out.key = Key::CtrlE; return true;
+        case 'J': out.key = Key::Newline; return true;
         default: break;
         }
     }
@@ -104,6 +107,99 @@ bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
         return true;
     }
     return false;
+}
+
+void InputDecoder::flush_probe(std::vector<KeyEvent> & out) {
+    for (const auto & key : probe_keys_) {
+        INPUT_RECORD rec{};
+        rec.EventType = KEY_EVENT;
+        rec.Event.KeyEvent = key;
+        KeyEvent ev;
+        if (translate_record(rec, ev)) {
+            out.push_back(std::move(ev));
+        }
+    }
+    probe_keys_.clear();
+    probe_text_.clear();
+}
+
+void InputDecoder::flush(std::vector<KeyEvent> & out) {
+    flush_probe(out);
+}
+
+void InputDecoder::feed(const INPUT_RECORD & rec, std::vector<KeyEvent> & out) {
+    static const std::wstring start = L"\x1b[200~";
+    static const std::wstring finish = L"\x1b[201~";
+    if (rec.EventType != KEY_EVENT) {
+        if (!probe_keys_.empty()) {
+            flush_probe(out);
+        }
+        KeyEvent ev;
+        if (translate_record(rec, ev)) {
+            out.push_back(std::move(ev));
+        }
+        return;
+    }
+    const KEY_EVENT_RECORD & key = rec.Event.KeyEvent;
+    if (!key.bKeyDown) {
+        return;
+    }
+    const wchar_t ch = key.uChar.UnicodeChar;
+
+    if (paste_active_) {
+        if (ch == 0) {
+            return;
+        }
+        paste_raw_.push_back(ch);
+        if (paste_raw_.size() >= finish.size() &&
+            paste_raw_.compare(paste_raw_.size() - finish.size(), finish.size(), finish) == 0) {
+            paste_raw_.resize(paste_raw_.size() - finish.size());
+            std::wstring normalized;
+            normalized.reserve(paste_raw_.size());
+            for (size_t i = 0; i < paste_raw_.size(); ++i) {
+                if (paste_raw_[i] == L'\r') {
+                    if (i + 1 < paste_raw_.size() && paste_raw_[i + 1] == L'\n') {
+                        ++i;
+                    }
+                    normalized.push_back(L'\n');
+                } else {
+                    normalized.push_back(paste_raw_[i]);
+                }
+            }
+            KeyEvent ev;
+            ev.key = Key::Paste;
+            ev.text = std::move(normalized);
+            out.push_back(std::move(ev));
+            paste_raw_.clear();
+            paste_active_ = false;
+        }
+        return;
+    }
+
+    if (ch == 0x1b || !probe_text_.empty()) {
+        if (ch != 0) {
+            probe_text_.push_back(ch);
+            probe_keys_.push_back(key);
+        }
+        const bool prefix = probe_text_.size() <= start.size() &&
+            std::equal(probe_text_.begin(), probe_text_.end(), start.begin());
+        if (prefix) {
+            if (probe_text_ == start) {
+                probe_text_.clear();
+                probe_keys_.clear();
+                paste_raw_.clear();
+                paste_active_ = true;
+            }
+            return;
+        }
+        flush_probe(out);
+        return;
+    }
+
+    KeyEvent ev;
+    if (translate_record(rec, ev)) {
+        out.push_back(std::move(ev));
+    }
 }
 
 } // namespace ui
