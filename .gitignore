@@ -3,4 +3,4 @@ tests/
 build/
 bench/
 .xmake
-
+.claude/

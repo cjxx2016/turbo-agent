@@ -94,11 +94,18 @@ public:
     bool has_last_reasoning() const { return !thinking_blocks_.empty(); }
     bool expand_last_reasoning(); // append the next unexpanded reasoning block
 
+    void clear_transcript();
     void commit_line(const std::string & utf8, Style style);
     void commit_text(const std::string & utf8, Style style);
     void commit_diff(const diff::FileDiff & diff);
     void show_system(const std::string & utf8, bool error);
     std::string export_text() const;
+
+    // Scroll the committed transcript inside the fixed viewport. Positive
+    // lines go back in history; 0 returns to the live tail.
+    void scroll_by(int lines);
+    void scroll_to_bottom();
+    bool scrolled() const { return view_offset_ > 0; }
 
     void mark_dirty() { dirty_ = true; }
     void resize();
@@ -136,6 +143,7 @@ private:
 
     int cols_ = 80;
     int rows_ = 25;
+    int view_offset_ = 0; // display rows above the live tail
     int tail_height_ = 0;
     bool dirty_ = true;
     bool full_ = true;

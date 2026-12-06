@@ -121,6 +121,46 @@ std::wstring utf8_w(const std::string & s) {
     return utf8_to_wstring(s);
 }
 
+std::string copy_text_to_clipboard(const std::string & text) {
+    if (text.empty()) {
+        return "transcript is empty";
+    }
+    const std::wstring w = utf8_w(text);
+    if (w.empty()) {
+        return "transcript is empty";
+    }
+    // Another process may own the clipboard briefly (browser, editor).
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        if (!OpenClipboard(nullptr)) {
+            Sleep(20);
+            continue;
+        }
+        EmptyClipboard();
+        const SIZE_T bytes = (w.size() + 1) * sizeof(wchar_t);
+        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (!mem) {
+            CloseClipboard();
+            return "clipboard allocation failed";
+        }
+        void * dst = GlobalLock(mem);
+        if (!dst) {
+            GlobalFree(mem);
+            CloseClipboard();
+            return "clipboard lock failed";
+        }
+        memcpy(dst, w.c_str(), bytes);
+        GlobalUnlock(mem);
+        if (!SetClipboardData(CF_UNICODETEXT, mem)) {
+            GlobalFree(mem);
+            CloseClipboard();
+            return "SetClipboardData failed";
+        }
+        CloseClipboard();
+        return "已复制 " + std::to_string(text.size()) + " 字符到剪贴板（F2 可再次复制）";
+    }
+    return "cannot open clipboard";
+}
+
 } // namespace
 
 AgentUi::AgentUi(AgentUiOptions options) : opt_(std::move(options)) {}
@@ -260,6 +300,12 @@ void AgentUi::set_context(int n_ctx) {
     post(std::move(ev));
 }
 
+void AgentUi::clear_transcript() {
+    Event ev;
+    ev.type = Event::Type::ClearTranscript;
+    post(std::move(ev));
+}
+
 std::string AgentUi::copy_transcript() {
     {
         std::lock_guard<std::mutex> lock(copy_mu_);
@@ -276,38 +322,7 @@ std::string AgentUi::copy_transcript() {
     }
     const std::string text = copy_text_;
     copy_ready_ = false;
-    if (text.empty()) {
-        return "transcript is empty";
-    }
-    const std::wstring w = utf8_w(text);
-    if (w.empty()) {
-        return "transcript is empty";
-    }
-    if (!OpenClipboard(nullptr)) {
-        return "cannot open clipboard";
-    }
-    EmptyClipboard();
-    const SIZE_T bytes = (w.size() + 1) * sizeof(wchar_t);
-    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!mem) {
-        CloseClipboard();
-        return "clipboard allocation failed";
-    }
-    void * dst = GlobalLock(mem);
-    if (!dst) {
-        GlobalFree(mem);
-        CloseClipboard();
-        return "clipboard lock failed";
-    }
-    memcpy(dst, w.c_str(), bytes);
-    GlobalUnlock(mem);
-    if (!SetClipboardData(CF_UNICODETEXT, mem)) {
-        GlobalFree(mem);
-        CloseClipboard();
-        return "SetClipboardData failed";
-    }
-    CloseClipboard();
-    return "copied " + std::to_string(text.size()) + " chars to clipboard";
+    return copy_text_to_clipboard(text);
 }
 
 std::string AgentUi::server_log_tail(const std::string & arg) const {
@@ -446,8 +461,13 @@ void AgentUi::health_loop() {
         try {
             const ServerHealth h = probe_server(opt_.host, opt_.port, 900);
             health_ = (int) h;
+            // /slots is a reliable "is the model actually working" signal;
+            // the log file can be silent for many seconds during prefill.
+            server_busy_ = (h == ServerHealth::Ready) &&
+                           probe_slot_busy(opt_.host, opt_.port, 900);
         } catch (...) {
             health_ = (int) ServerHealth::Unknown;
+            server_busy_ = false;
         }
         std::unique_lock<std::mutex> lock(health_mu_);
         health_cv_.wait_for(lock, std::chrono::seconds(2),
@@ -697,6 +717,10 @@ void AgentUi::handle_event(const Event & ev) {
         screen_.set_status(build_status());
         update_snapshot();
         break;
+    case Event::Type::ClearTranscript:
+        screen_.clear_transcript();
+        update_snapshot();
+        break;
     case Event::Type::Copy: {
         std::string text = screen_.export_text();
         {
@@ -747,6 +771,11 @@ void AgentUi::handle_key(const KeyEvent & key) {
             }
             return; // approval modal owns the keyboard
         }
+    }
+    if (key.key != Key::PageUp && key.key != Key::PageDown &&
+        key.key != Key::WheelUp && key.key != Key::WheelDown &&
+        key.key != Key::CtrlL) {
+        screen_.scroll_to_bottom();
     }
     switch (key.key) {
     case Key::Char:
@@ -870,6 +899,11 @@ void AgentUi::handle_key(const KeyEvent & key) {
     case Key::CtrlO:
         toggle_thinking_impl();
         break;
+    case Key::CtrlY: {
+        const std::string msg = copy_text_to_clipboard(screen_.export_text());
+        screen_.commit_line(msg, Style::System);
+        break;
+    }
     case Key::CtrlC: {
         if (!editor_.empty()) {
             editor_.clear();
@@ -910,6 +944,23 @@ void AgentUi::handle_key(const KeyEvent & key) {
             after_edit();
         }
         break;
+    case Key::PageUp:
+        screen_.scroll_by(std::max(1, screen_.rows() - 6));
+        break;
+    case Key::PageDown:
+        screen_.scroll_by(-std::max(1, screen_.rows() - 6));
+        break;
+    case Key::WheelUp:
+        screen_.scroll_by(3 * std::max(1, key.wheel));
+        break;
+    case Key::WheelDown:
+        screen_.scroll_by(-3 * std::max(1, -key.wheel));
+        break;
+    case Key::F2: {
+        const std::string msg = copy_text_to_clipboard(screen_.export_text());
+        screen_.commit_line(msg, Style::System);
+        break;
+    }
     case Key::Resize:
         screen_.resize();
         sync_input();
@@ -1132,7 +1183,7 @@ void AgentUi::tick() {
         !hint_waiting_shown_ && secs_since(phase_started_) >= 10.0) {
         // If the server log is still being written, the server is actively
         // working; a "no first token" warning would be misleading.
-        if (server_log_active(8)) {
+        if (server_log_active(8) || server_busy_.load()) {
             hint_waiting_shown_ = true;
         } else {
             hint_waiting_shown_ = true;

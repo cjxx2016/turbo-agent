@@ -67,6 +67,8 @@ public:
     void set_power(const std::string & mode);
     // Update the context size shown in the status line.
     void set_context(int n_ctx);
+    // Clear the visible transcript when switching conversations.
+    void clear_transcript();
     // Ask the render thread for visible text and put it on the clipboard.
     std::string copy_transcript();
     // Return the last N lines of the server log (arg optional).
@@ -109,7 +111,8 @@ private:
         enum class Type {
             TaskStart, TaskEnd, FastReply, ChatStart, FirstToken, Reasoning, Content, ChatEnd,
             ToolCall, ToolResult, FileDiff, Notice, Todos, System, EchoUser, Key,
-            ToggleThinking, EffortChanged, PowerChanged, ContextChanged, Approval, ApprovalDone, Copy, Exit, Flush
+            ToggleThinking, EffortChanged, PowerChanged, ContextChanged, ClearTranscript,
+            Approval, ApprovalDone, Copy, Exit, Flush
         };
         Type type = Type::Flush;
         std::string a;
@@ -160,6 +163,7 @@ private:
     std::atomic<bool> started_{false};
     std::atomic<bool> exit_{false};
     std::atomic<int> health_{0};
+    std::atomic<bool> server_busy_{false};
     HANDLE stop_event_ = nullptr;
 
     std::mutex q_mu_;

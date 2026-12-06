@@ -47,7 +47,9 @@ bool Terminal::init(std::string & err) {
 
     DWORD im = in_mode_;
     im &= ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_QUICK_EDIT_MODE);
-    im |= ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT;
+    // Capture the wheel for the TUI transcript. Left-drag selection is still
+    // available with Shift in Windows Terminal, and F2 /copy always works.
+    im |= ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT;
     if (!SetConsoleMode(hin_, im)) {
         err = "cannot switch the console to raw input";
         return false;

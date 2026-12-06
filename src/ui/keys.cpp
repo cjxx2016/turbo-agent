@@ -7,6 +7,20 @@ bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
         out.key = Key::Resize;
         return true;
     }
+    if (rec.EventType == MOUSE_EVENT) {
+        const MOUSE_EVENT_RECORD & m = rec.Event.MouseEvent;
+        if ((m.dwEventFlags & MOUSE_WHEELED) == 0) {
+            return false; // clicks/drags belong to Windows Terminal selection
+        }
+        const SHORT delta = (SHORT) HIWORD(m.dwButtonState);
+        if (delta == 0) {
+            return false;
+        }
+        out = KeyEvent{};
+        out.key = delta > 0 ? Key::WheelUp : Key::WheelDown;
+        out.wheel = delta > 0 ? 1 : -1;
+        return true;
+    }
     if (rec.EventType != KEY_EVENT || !rec.Event.KeyEvent.bKeyDown) {
         return false;
     }
@@ -58,6 +72,9 @@ bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
     case VK_ESCAPE:
         out.key = Key::Esc;
         return true;
+    case VK_F2:
+        out.key = Key::F2;
+        return true;
     default:
         break;
     }
@@ -69,6 +86,7 @@ bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
         case 'C': out.key = Key::CtrlC; return true;
         case 'D': out.key = Key::CtrlD; return true;
         case 'O': out.key = Key::CtrlO; return true;
+        case 'Y': out.key = Key::CtrlY; return true;
         case 'L': out.key = Key::CtrlL; return true;
         case 'U': out.key = Key::CtrlU; return true;
         case 'W': out.key = Key::CtrlW; return true;

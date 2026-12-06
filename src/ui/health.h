@@ -16,4 +16,8 @@ enum class ServerHealth {
 
 ServerHealth probe_server(const std::string & host, int port, int timeout_ms = 900);
 
+// True when any llama-server slot reports is_processing. Used to suppress the
+// "no first token" hint while a long prompt is still being prefilled.
+bool probe_slot_busy(const std::string & host, int port, int timeout_ms = 900);
+
 } // namespace ui

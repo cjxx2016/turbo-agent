@@ -53,7 +53,7 @@ bool switch_mode(const std::string & mode, int vision_override,
         return false;
     }
 
-    std::wstring cmd = L"\"C:\\Windows\\System32\\cmd.exe\" /d /c call \"" +
+    std::wstring cmd = L"\"C:/Windows/System32/cmd.exe\" /d /c call \"" +
                        batch.wstring() + L"\" " + u8w(mode);
     if (vision_override >= 0) {
         cmd += L" " + std::to_wstring(vision_override);
@@ -84,6 +84,54 @@ bool switch_mode(const std::string & mode, int vision_override,
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
     err = "server did not become healthy after mode switch";
+    return false;
+}
+
+
+bool stop_server(const std::string & host, int port, std::string & err) {
+    err.clear();
+    const std::filesystem::path root = package_root();
+    const std::filesystem::path batch = root / "server" / "stop-server.bat";
+    if (root.empty() || !std::filesystem::exists(batch)) {
+        err = "stop-server.bat not found";
+        return false;
+    }
+
+    ApiClient probe(host, port, "openai");
+    const bool was_up = probe.health();
+
+    wchar_t sysdir[MAX_PATH]{};
+    GetSystemDirectoryW(sysdir, MAX_PATH);
+    const std::wstring cmd_exe = std::wstring(sysdir) + L"\\cmd.exe";
+    std::wstring cmd = L"cmd.exe /d /c call \"" +
+                       batch.wstring() + L"\" " + std::to_wstring(port);
+    std::vector<wchar_t> mutable_cmd(cmd.begin(), cmd.end());
+    mutable_cmd.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    std::wstring cwd = (root / "server").wstring();
+    if (!CreateProcessW(cmd_exe.c_str(), mutable_cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, cwd.c_str(), &si, &pi)) {
+        err = "cannot launch stop-server.bat (err " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 30000);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+
+    if (!was_up) {
+        return true; // already stopped
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!probe.health()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    err = "server still responding after shutdown";
     return false;
 }
 

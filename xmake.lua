@@ -44,3 +44,13 @@ target("diff-tests")
     set_default(false)
     add_files("tests/diff_tests.cpp", "src/diff.cpp")
     add_includedirs("src")
+
+-- independent context/session store tests (xmake build context-tests)
+target("context-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/context_tests.cpp", "src/context.cpp", "src/tools.cpp", "src/http.cpp")
+    add_includedirs("src")
+    if is_plat("windows") then
+        add_syslinks("winhttp")
+    end

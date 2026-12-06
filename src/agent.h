@@ -3,6 +3,7 @@
 // agent core: OpenAI-compatible tool-calling loop against llama-server,
 // with token-budget aware context management
 
+#include "context.h"
 #include "http.h"
 #include "image.h"
 #include "json.hpp"
@@ -46,13 +47,17 @@ struct AgentConfig {
     int fast_wait_ms = 12000;      // let the fast lane use CPU before formal prefill
     std::string fast_host; // optional dedicated fast/coordination server
     int fast_port = 0;
+    std::string sessions_dir; // empty = <cwd>/.turbo-agent/sessions
 };
 
 struct Agent {
     AgentConfig cfg;
-    std::vector<nlohmann::json> history; // excludes the system prompt
+    // Modular context/session store. history/todos are stable aliases into
+    // ctx_ so existing agent code and the harness can keep using them.
+    context::Manager ctx_;
+    std::vector<nlohmann::json> & history;
     std::string sys_prompt;
-    nlohmann::json todos = nlohmann::json::array(); // [{status, content}]
+    nlohmann::json & todos;
     std::string last_finish_reason;      // "length" means output was truncated
     int prompt_tokens_measured = -1;     // server-reported prompt size of the last request
     int completion_tokens_measured = -1; // server-reported completion size of the last request
@@ -103,16 +108,34 @@ struct Agent {
     // Run the recursive harness-refinement workflow for one task.
     std::string run_harness2_task(const std::string & user_text);
 
-    // Reset conversation history, todos and pending images.
+    // Reset to a fresh empty session (history, todos, pending images).
     void clear();
-    // Persist/restore session JSON (history + todos).
+    // Persist/restore an explicit JSON session (compatibility path).
     bool save(const std::string & path, std::string & err) const;
     bool load(const std::string & path, std::string & err);
 
-    // Byte-based token estimate used for compaction decisions.
+    // Session lifecycle: /new archives the current conversation and starts
+    // a fresh one; /resume reloads a saved conversation.
+    void new_session(const std::string & title, std::string & err);
+    bool resume_session(const std::string & selector, std::string & err);
+    std::string session_list_text(std::string & err) const;
+    void persist_session();
+    const context::SessionInfo & current_session() const { return ctx_.current(); }
+    context::Manager & context() { return ctx_; }
+    const context::Manager & context() const { return ctx_; }
+
+    // Byte-based estimate of the full raw history.
     int estimate_tokens() const;
+    // Token estimate of the view that will actually be sent now.
+    int active_context_tokens() const;
+    // Human summary: raw, selected view, and number of derived contexts.
+    std::string context_summary() const;
+    // List derived context metadata (method, max length, source range).
+    std::string compression_list_text() const;
     // Summarize older history when it exceeds the context budget.
     void compact();
+
+    ~Agent();
 
     // Low-level API client (health/caps/models).
     ApiClient & api() { return *api_; }
@@ -125,7 +148,8 @@ private:
 
     // one streaming chat completion; returns assistant message,
     // or discarded json on failure with err set; quiet hides streamed content
-    nlohmann::json chat(bool with_tools, std::string & err, bool quiet = false);
+    nlohmann::json chat(bool with_tools, std::string & err, bool quiet = false,
+                        bool raw_only = false);
     std::string execute_tool(const std::string & name, const nlohmann::json & args);
 
     // empty when allowed; otherwise the tool result text explaining the block

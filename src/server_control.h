@@ -11,6 +11,10 @@ namespace server_control {
 bool switch_mode(const std::string & mode, int vision_override,
                  const std::string & host, int port, std::string & err);
 
+// Stop the packaged llama-server on host:port (via server/stop-server.bat)
+// and wait until the health endpoint is gone.
+bool stop_server(const std::string & host, int port, std::string & err);
+
 // Human-readable label for a mode ("fast" -> "fast").
 const char * mode_label(const std::string & mode);
 // True when mode is one of fast/daily/redblue.

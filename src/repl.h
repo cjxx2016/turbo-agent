@@ -28,6 +28,10 @@ struct ReplServices {
     std::function<std::string(const std::string & mode, int vision_override)> restart_server;
     // copy the TUI transcript to the clipboard (empty when unavailable)
     std::function<std::string()> copy_transcript;
+    // clear the TUI transcript when switching conversations
+    std::function<void()> clear_transcript;
+    // stop the local llama-server and return a display message
+    std::function<std::string()> shutdown_server;
 };
 
 struct ReplResult {

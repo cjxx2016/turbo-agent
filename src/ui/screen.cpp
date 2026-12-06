@@ -205,6 +205,21 @@ bool Screen::expand_last_reasoning() {
     return false;
 }
 
+void Screen::clear_transcript() {
+    transcript_.clear();
+    partial_.clear();
+    reasoning_.clear();
+    thinking_blocks_.clear();
+    thinking_active_ = false;
+    thinking_expanded_ = false;
+    in_code_ = false;
+    view_offset_ = 0;
+    pending_from_ = 0;
+    tail_height_ = 0;
+    full_ = true;
+    dirty_ = true;
+}
+
 void Screen::commit_line(const std::string & utf8, Style style) {
     Line line;
     line.text = sanitize_utf8(utf8);
@@ -214,6 +229,9 @@ void Screen::commit_line(const std::string & utf8, Style style) {
         const size_t drop = transcript_.size() - kMaxTranscript;
         transcript_.erase(transcript_.begin(), transcript_.begin() + (std::ptrdiff_t) drop);
         pending_from_ = pending_from_ > drop ? pending_from_ - drop : 0;
+    }
+    if (view_offset_ > 0) {
+        full_ = true; // keep the scrolled viewport stable as new lines arrive
     }
     dirty_ = true;
 }
@@ -369,29 +387,48 @@ void Screen::render_tail(std::string & out, const std::vector<std::string> & tai
     tail_height_ = n;
 }
 
+void Screen::scroll_by(int lines) {
+    if (lines == 0) {
+        return;
+    }
+    view_offset_ = std::max(0, view_offset_ + lines);
+    full_ = true;
+    dirty_ = true;
+}
+
+void Screen::scroll_to_bottom() {
+    if (view_offset_ != 0) {
+        view_offset_ = 0;
+        full_ = true;
+        dirty_ = true;
+    }
+}
+
 void Screen::full_render(std::string & out) {
     auto tail = build_tail();
     const int available = std::max(0, rows_ - (int) tail.size() - 1);
-    std::deque<std::string> selected;
-    if (available > 0) {
-        for (size_t i = transcript_.size(); i-- > 0 && (int) selected.size() < available; ) {
-            const auto rows = wrap_text(utf8_to_wstring(transcript_[i].text),
-                                        std::max(1, cols_ - 2));
-            for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
-                selected.push_front(theme_.paint(transcript_[i].style, wstring_to_utf8(*it)));
-                if ((int) selected.size() >= available) {
-                    break;
-                }
-            }
+
+    // Flatten the committed transcript into display rows so the wheel can
+    // scroll by visual lines, not by source lines (CJK wrapping included).
+    struct DisplayRow {
+        std::string text;
+        Style style;
+    };
+    std::vector<DisplayRow> all;
+    for (const auto & line : transcript_) {
+        const auto rows = wrap_text(utf8_to_wstring(line.text), std::max(1, cols_ - 2));
+        for (const auto & row : rows) {
+            all.push_back({wstring_to_utf8(row), line.style});
         }
     }
-    while ((int) selected.size() > available) {
-        selected.pop_front();
-    }
+    const int max_offset = std::max(0, (int) all.size() - available);
+    view_offset_ = std::min(view_offset_, max_offset);
+    const int start = std::max(0, (int) all.size() - available - view_offset_);
+    const int end = std::min((int) all.size(), start + available);
 
     out += "\x1b[2J\x1b[H";
-    for (const auto & line : selected) {
-        out += line;
+    for (int i = start; i < end; ++i) {
+        out += theme_.paint(all[(size_t) i].style, all[(size_t) i].text);
         out += "\r\n";
     }
     tail_height_ = 0;
@@ -634,6 +671,9 @@ std::string Screen::build_status_line() const {
     if (status_.queued > 0) {
         add(Style::Status, " | queue " + std::to_string(status_.queued));
     }
+    if (view_offset_ > 0) {
+        add(Style::StatusWarn, " | 上滚 " + std::to_string(view_offset_) + " 行");
+    }
 
     std::string right_plain;
     std::string right_styled;
@@ -796,6 +836,13 @@ std::vector<std::string> Screen::build_tail() const {
     auto approval = build_approval_lines();
     auto thinking = build_thinking_lines();
     auto partial = build_partial_lines();
+
+    // Keep the thinking status visually separated from the latest output.
+    // A single blank line is part of the live tail and is included in the
+    // height accounting below.
+    if (!thinking.empty() || status_.phase == StatusModel::Phase::Thinking) {
+        thinking.insert(thinking.begin(), "");
+    }
 
     const int limit = rows_ - 1;
     auto total = [&]() {

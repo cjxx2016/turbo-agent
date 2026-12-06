@@ -21,12 +21,16 @@ enum class Key {
     End,
     PageUp,
     PageDown,
+    WheelUp,
+    WheelDown,
+    F2,
     Tab,
     ShiftTab,
     Esc,
     CtrlC,
     CtrlD,
     CtrlO,
+    CtrlY,
     CtrlL,
     CtrlU,
     CtrlW,
@@ -39,6 +43,7 @@ enum class Key {
 struct KeyEvent {
     Key key = Key::Unknown;
     wchar_t ch = 0;
+    int wheel = 0; // signed wheel notches for WheelUp/WheelDown
 };
 
 // returns false when the record carries no useful input

@@ -583,7 +583,11 @@ std::string base_system_prompt() {
            tools::cwd + SYS_PROMPT_RULES;
 }
 
-Agent::Agent(AgentConfig c) : cfg(std::move(c)) {
+Agent::Agent(AgentConfig c)
+    : cfg(std::move(c)),
+      ctx_(cfg.sessions_dir),
+      history(ctx_.history()),
+      todos(ctx_.todos()) {
     api_ = std::make_unique<ApiClient>(cfg.host, cfg.port, cfg.protocol);
     default_observer_ = std::make_unique<PlainObserver>();
     observer = default_observer_.get();
@@ -632,12 +636,17 @@ Agent::Agent(AgentConfig c) : cfg(std::move(c)) {
     }
 }
 
+Agent::~Agent() {
+    persist_session();
+}
+
 void Agent::clear() {
-    history.clear();
-    todos = nlohmann::json::array();
+    ctx_.reset();
     pending_images_.clear();
     fast_first_used_ = false;
     fast_stop_.store(false);
+    prompt_tokens_measured = -1;
+    completion_tokens_measured = -1;
     std::lock_guard<std::mutex> lock(fast_text_mu_);
     fast_text_.clear();
 }
@@ -661,48 +670,112 @@ std::string Agent::todo_render() const {
 }
 
 bool Agent::save(const std::string & path, std::string & err) const {
-    nlohmann::json j = {
-        {"todos", todos},
-        {"history", history},
-    };
-    std::string data = j.dump(1, ' ', false, nlohmann::json::error_handler_t::replace);
-    return tools::write_file(path, data, err);
+    return ctx_.save_as(path, sys_prompt, err);
 }
 
 bool Agent::load(const std::string & path, std::string & err) {
-    std::string data;
-    FILE * f = fopen(path.c_str(), "rb");
-    if (!f) {
-        err = "cannot open " + path;
+    if (!ctx_.load_file(path, err)) {
         return false;
     }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    data.resize(sz > 0 ? sz : 0);
-    if (sz > 0) {
-        size_t got = fread(&data[0], 1, data.size(), f);
-        data.resize(got);
-    }
-    fclose(f);
-    nlohmann::json j = nlohmann::json::parse(data, nullptr, false);
-    if (j.is_discarded() || !j.contains("history") || !j["history"].is_array()) {
-        err = "bad session file";
-        return false;
-    }
-    history.clear();
-    for (const auto & m : j["history"]) {
-        history.push_back(m);
-    }
-    todos = j.contains("todos") && j["todos"].is_array() ? j["todos"] : nlohmann::json::array();
+    pending_images_.clear();
+    fast_first_used_ = false;
+    fast_stop_.store(false);
+    prompt_tokens_measured = -1;
+    completion_tokens_measured = -1;
     return true;
 }
 
-int Agent::estimate_tokens() const {
-    int t = (int) (sys_prompt.size() / 3) + (int) (todo_render().size() / 3);
-    for (const auto & m : history) {
-        t += msg_tokens(m);
+void Agent::persist_session() {
+    // Empty conversations are not worth a file; this also prevents a new
+    // client instance from creating clutter before the first task.
+    if (!ctx_.empty()) {
+        std::string err;
+        ctx_.save(sys_prompt, err);
     }
+}
+
+void Agent::new_session(const std::string & title, std::string & err) {
+    if (!ctx_.begin_session(title, sys_prompt, err)) {
+        return;
+    }
+    pending_images_.clear();
+    fast_first_used_ = false;
+    fast_stop_.store(false);
+    prompt_tokens_measured = -1;
+    completion_tokens_measured = -1;
+    std::lock_guard<std::mutex> lock(fast_text_mu_);
+    fast_text_.clear();
+}
+
+bool Agent::resume_session(const std::string & selector, std::string & err) {
+    // Resolve the target before saving the current session: saving updates
+    // its updated timestamp and could otherwise change a numeric selector.
+    std::string target;
+    if (!ctx_.resolve(selector, target, err)) {
+        return false;
+    }
+    if (!ctx_.empty()) {
+        std::string save_err;
+        if (!ctx_.save(sys_prompt, save_err)) {
+            err = "cannot save current session: " + save_err;
+            return false;
+        }
+    }
+    if (!ctx_.load_file(target, err)) {
+        return false;
+    }
+    pending_images_.clear();
+    fast_first_used_ = false;
+    fast_stop_.store(false);
+    prompt_tokens_measured = -1;
+    completion_tokens_measured = -1;
+    std::lock_guard<std::mutex> lock(fast_text_mu_);
+    fast_text_.clear();
+    return true;
+}
+
+std::string Agent::session_list_text(std::string & err) const {
+    const auto list = ctx_.list(err);
+    if (!err.empty()) {
+        return "cannot list sessions: " + err;
+    }
+    if (list.empty()) {
+        return "no saved sessions yet (sessions are saved after the first task)";
+    }
+    std::ostringstream out;
+    out << "saved sessions (" << ctx_.session_dir() << "):\n";
+    const size_t limit = std::min<size_t>(list.size(), 20);
+    for (size_t i = 0; i < limit; ++i) {
+        const auto & x = list[i];
+        std::string when = x.updated;
+        if (when.size() > 19) {
+            when.resize(19);
+        }
+        if (when.size() > 10 && when[10] == 'T') {
+            when[10] = ' ';
+        }
+        out << "[" << (i + 1) << "] " << (when.empty() ? "--" : when)
+            << " · " << x.messages << " msgs · ~" << x.tokens << " tok · "
+            << x.title;
+        if (x.id == ctx_.current().id) {
+            out << "  [当前]";
+        }
+        out << "\n";
+    }
+    if (list.size() > limit) {
+        out << "... " << (list.size() - limit) << " more\n";
+    }
+    out << "使用 /resume <序号|ID|标题片段> 继续；/new [标题] 新建";
+    return out.str();
+}
+
+int Agent::estimate_tokens() const {
+    std::string extra = sys_prompt;
+    const std::string td = todo_render();
+    if (!td.empty()) {
+        extra += "\nCurrent task plan:\n" + td;
+    }
+    int t = ctx_.estimate_tokens(extra);
     // the server-reported size is exact; history only grows between calls,
     // so the byte estimate still covers messages added since the last request
     if (prompt_tokens_measured > t) {
@@ -711,7 +784,59 @@ int Agent::estimate_tokens() const {
     return t;
 }
 
-nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet) {
+int Agent::active_context_tokens() const {
+    std::string extra = sys_prompt;
+    const std::string td = todo_render();
+    if (!td.empty()) {
+        extra += "\nCurrent task plan:\n" + td;
+    }
+    return ctx_.view(extra, cfg.token_budget).tokens;
+}
+
+std::string Agent::context_summary() const {
+    std::string extra = sys_prompt;
+    const std::string td = todo_render();
+    if (!td.empty()) {
+        extra += "\nCurrent task plan:\n" + td;
+    }
+    const context::ContextView v = ctx_.view(extra, cfg.token_budget);
+    std::ostringstream out;
+    out << "raw ~" << estimate_tokens() << " tok / " << history.size() << " msgs"
+        << " · view ~" << v.tokens << " tok / " << v.messages.size() << " msgs"
+        << " · compressions " << ctx_.compressions().size();
+    if (v.compressed) {
+        out << " [compressed]";
+    } else {
+        out << " [raw]";
+    }
+    return out.str();
+}
+
+std::string Agent::compression_list_text() const {
+    std::ostringstream out;
+    out << "raw: " << history.size() << " messages · ~" << estimate_tokens()
+        << " tokens · derived contexts: " << ctx_.compressions().size() << "\n";
+    const auto & list = ctx_.compressions();
+    for (size_t i = 0; i < list.size(); ++i) {
+        const auto & c = list[i];
+        std::string when = c.created;
+        if (when.size() > 19) when.resize(19);
+        if (when.size() > 10 && when[10] == 'T') when[10] = ' ';
+        out << "[" << (i + 1) << "] " << c.id
+            << " · method=" << (c.method.empty() ? context::compression_kind_name(c.kind) : c.method)
+            << " · max=" << c.max_tokens
+            << " tok · source_end=" << c.source_end
+            << " · " << c.tokens << " tok / " << c.history.size() << " msgs";
+        if (!when.empty()) out << " · " << when;
+        out << "\n";
+    }
+    if (list.empty()) {
+        out << "（暂无压缩上下文；/compact 可创建；原始历史始终保留）";
+    }
+    return out.str();
+}
+
+nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet, bool raw_only) {
     nlohmann::json msgs = nlohmann::json::array();
     std::string sys = sys_prompt;
     std::string td = todo_render();
@@ -723,13 +848,24 @@ nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet) {
         std::lock_guard<std::mutex> lock(tools_mu_);
         allowed_tools = active_tools_;
     }
+    // Select the model-visible context: raw history when it fits, otherwise
+    // the newest saved compression plus messages appended after it. The raw
+    // history is always retained for /resume and future re-compression.
+    context::ContextView view;
+    if (raw_only) {
+        view.messages = history;
+        view.tokens = estimate_tokens();
+        view.fitted = true;
+    } else {
+        view = ctx_.view(sys, cfg.token_budget);
+    }
     nlohmann::json payload;
     if (cfg.protocol == "anthropic") {
         payload = {
             {"model", cfg.model},
             {"stream", true},
             {"system", sys},
-            {"messages", build_anthropic_messages(history, sys)},
+            {"messages", build_anthropic_messages(view.messages, sys)},
             {"temperature", cfg.temperature},
             {"max_tokens", cfg.max_tokens},
         };
@@ -747,7 +883,7 @@ nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet) {
             {"cache_prompt", true},
         };
         msgs.push_back(nlohmann::json{{"role", "system"}, {"content", sys}});
-        for (const auto & m : history) {
+        for (const auto & m : view.messages) {
             msgs.push_back(m);
         }
         payload["messages"] = msgs;
@@ -759,7 +895,7 @@ nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet) {
     // server truncates mid tool call and the JSON arguments become invalid
     if (cfg.n_ctx > 0) {
         int prompt_est = (int) (sys.size() / 3) + 16;
-        for (const auto & m : history) {
+        for (const auto & m : view.messages) {
             prompt_est += msg_tokens(m);
         }
         int avail = cfg.n_ctx - prompt_est - 256;
@@ -1155,81 +1291,72 @@ std::string Agent::execute_tool(const std::string & name, const nlohmann::json &
 }
 
 void Agent::compact() {
-    int est = estimate_tokens();
-    if (est <= cfg.token_budget || (int) history.size() <= cfg.keep_recent + 1) {
+    std::string extra = sys_prompt;
+    const std::string td = todo_render();
+    if (!td.empty()) {
+        extra += "\nCurrent task plan:\n" + td;
+    }
+    // A non-forced compaction is unnecessary when raw or an existing derived
+    // view already fits the budget.
+    if (cfg.token_budget > 0) {
+        const context::ContextView current = ctx_.view(extra, cfg.token_budget);
+        if (current.fitted) {
+            return;
+        }
+    }
+    const context::CompactionPlan plan =
+        ctx_.plan_compaction(cfg.token_budget, cfg.keep_recent, extra);
+    if (!plan.valid) {
         return;
     }
     const bool show = !cfg.quiet;
     if (show) {
         observer->on_notice(NoticeLevel::Info,
-            "[context] ~" + std::to_string(est) + " tokens > budget " +
-            std::to_string(cfg.token_budget) + ", compressing history...");
+            "[context] raw ~" + std::to_string(plan.before_tokens) +
+            " tokens > budget " + std::to_string(cfg.token_budget) +
+            ", creating a compressed context (raw retained)...");
     }
 
-    int n = (int) history.size();
-    int cut = n - cfg.keep_recent;
-    while (cut < n && get_str(history[cut], "role") != "user") {
-        ++cut; // tool_call/tool messages must stay with their pair
-    }
-    if (cut <= 0) {
-        return;
-    }
-
-    // transcript of the part to be summarized
-    std::string tr;
-    for (int i = 0; i < cut && tr.size() < 12000; ++i) {
-        const auto & m = history[i];
-        std::string role = get_str(m, "role");
-        tr += "[" + role + "] ";
-        std::string c = get_str(m, "content");
-        if (role == "tool") {
-            tr += brief(c, 300);
-        } else {
-            tr += brief(c, 800);
-            std::string calls = tool_call_summary(m);
-            if (!calls.empty()) {
-                tr += " tools: " + calls;
-            }
-        }
-        tr += "\n";
-    }
-
-    // one-shot summary completion with the old part swapped out
-    std::vector<nlohmann::json> old = std::move(history);
+    // One-shot summary completion with a temporary message list. The raw
+    // history is restored immediately and never replaced by the summary.
+    const std::vector<nlohmann::json> old = history;
     const std::string compact_tpl = prompts::load(
         "compact.md",
         "请把下面的代理会话历史压缩成一份简明摘要(<=400字):保留任务目标、已做改动、文件路径、命令结果要点、未完成事项。\n\n{{TRANSCRIPT}}");
+    history.clear();
     history.push_back({
         {"role", "user"},
-        {"content", prompts::fill(compact_tpl, "TRANSCRIPT", tr)},
+        {"content", prompts::fill(compact_tpl, "TRANSCRIPT", plan.transcript)},
     });
 
     std::string err;
-    nlohmann::json sum = chat(false, err, true);
-    std::string summary = sum.is_discarded() ? "" : get_str(sum, "content");
-
-    history.clear();
-    if (!summary.empty()) {
-        history.push_back({
-            {"role", "system"},
-            {"content", "[Earlier conversation summary]\n" + summary},
-        });
-    } else if (show) {
+    nlohmann::json sum = chat(false, err, true, true);
+    const std::string summary = sum.is_discarded() ? "" : get_str(sum, "content");
+    history = old;
+    if (summary.empty() && show) {
         observer->on_notice(NoticeLevel::Warn,
-            "[context] summarize failed (" + err + "), dropping old messages");
+            "[context] summarize failed (" + err + "), keeping only the recent tail in the derived view");
     }
-    for (int i = cut; i < n; ++i) {
-        history.push_back(old[i]);
-    }
-    // The old prompt measurement belongs to the pre-compaction history.
+    const int compression_limit = cfg.token_budget > 0
+                                      ? cfg.token_budget
+                                      : std::max(1024, cfg.max_tokens);
+    ctx_.apply_compaction(plan, summary, compression_limit);
+    // The old prompt measurement belongs to the pre-compression request.
     prompt_tokens_measured = -1;
     completion_tokens_measured = -1;
     if (show) {
+        const int view_budget = cfg.token_budget > 0
+                                    ? compression_limit
+                                    : std::max(1, plan.before_tokens - 1);
+        const context::ContextView v = ctx_.view(extra, view_budget);
         observer->on_notice(NoticeLevel::Info,
-            "[context] compacted: " + std::to_string(n) + " -> " +
-            std::to_string(history.size()) + " messages, ~" +
-            std::to_string(estimate_tokens()) + " tokens");
+            "[context] derived context added: raw " +
+            std::to_string(history.size()) + " messages (~" +
+            std::to_string(estimate_tokens()) + " tok) -> view " +
+            std::to_string(v.messages.size()) + " messages (~" +
+            std::to_string(v.tokens) + " tok, raw kept)");
     }
+    persist_session();
 }
 
 void Agent::cancel() {
@@ -1673,6 +1800,10 @@ std::string Agent::run_task(const std::string & user_text) {
             tools::end_checkpoint();
         }
     } cancel_guard;
+    struct SessionPersistGuard {
+        Agent * a;
+        ~SessionPersistGuard() { a->persist_session(); }
+    } session_guard{this};
 
     cancel_flag_.store(false);
     fast_stop_.store(false);
@@ -1757,6 +1888,7 @@ std::string Agent::run_task(const std::string & user_text) {
         user_msg["content"] = task_text;
     }
     history.push_back(user_msg);
+    ctx_.note_user_message(task_text);
     if (show) {
         observer->on_task_start(task_text);
     }
@@ -2028,5 +2160,13 @@ std::string Agent::run_harness2_task(const std::string & user_text) {
     opt.mode = cfg.h2_mode;
     opt.domain = cfg.h2_domain;
     opt.task_id = cfg.h2_task_id;
-    return h2::run(*this, user_text, opt);
+    ctx_.note_user_message(user_text);
+    try {
+        const std::string result = h2::run(*this, user_text, opt);
+        persist_session();
+        return result;
+    } catch (...) {
+        persist_session();
+        throw;
+    }
 }

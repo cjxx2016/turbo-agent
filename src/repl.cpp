@@ -62,9 +62,11 @@ std::string history_text(const Agent & a) {
 const std::vector<ReplCommandInfo> & repl_commands() {
     static const std::vector<ReplCommandInfo> cmds = {
         {"/help",      "",         "show this help"},
-        {"/new",       "",         "clear conversation history (alias /clear)"},
+        {"/new",       "[title]",  "start a new conversation (saves the current one)"},
+        {"/resume",    "[n|id]",   "list saved conversations or resume one"},
         {"/compact",   "",         "compress the conversation history now"},
-        {"/tokens",    "",         "show estimated context usage"},
+        {"/tokens",    "",         "show raw and active context usage"},
+        {"/compressions", "",      "list derived context compressions"},
         {"/history",   "",         "list the conversation messages"},
         {"/save",      "[path]",   "save the session to JSON"},
         {"/load",      "[path]",   "load a session from JSON"},
@@ -80,6 +82,7 @@ const std::vector<ReplCommandInfo> & repl_commands() {
         {"/status",    "",         "show server, model and session status"},
         {"/serverlog", "[lines]",  "show the tail of the llama-server log"},
         {"/thinking",  "",         "expand/collapse the last reasoning block"},
+        {"/shutdown",  "",         "stop the local server and exit the client"},
         {"/exit",      "",         "quit the REPL (alias /quit)"},
     };
     return cmds;
@@ -119,22 +122,48 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
 
     if (cmd == "/help" || cmd == "/?") {
         r.output = repl_help_text();
+    } else if (cmd == "/shutdown") {
+        r.output = services.shutdown_server ? services.shutdown_server()
+                                            : "server shutdown unavailable";
+        r.exit = true;
     } else if (cmd == "/exit" || cmd == "/quit") {
         r.exit = true;
     } else if (cmd == "/new" || cmd == "/clear") {
-        agent.clear();
-        r.output = "history cleared";
+        std::string err;
+        agent.new_session(arg, err);
+        if (!err.empty()) {
+            r.output = "new conversation failed: " + err;
+        } else {
+            if (services.clear_transcript) {
+                services.clear_transcript();
+            }
+            r.output = "new conversation " + agent.current_session().id +
+                       " · " + agent.current_session().title +
+                       "（使用 /resume 查看之前的会话）";
+        }
+    } else if (cmd == "/resume") {
+        std::string err;
+        if (arg.empty()) {
+            r.output = agent.session_list_text(err);
+        } else if (agent.resume_session(arg, err)) {
+            if (services.clear_transcript) {
+                services.clear_transcript();
+            }
+            r.output = "resumed " + agent.current_session().id + " · " +
+                       agent.current_session().title + " · " +
+                       std::to_string(agent.history.size()) + " messages";
+        } else {
+            r.output = "resume failed: " + err;
+        }
     } else if (cmd == "/compact") {
         const int before = agent.estimate_tokens();
-        const int saved_budget = agent.cfg.token_budget;
-        agent.cfg.token_budget = 0; // force
         agent.compact();
-        agent.cfg.token_budget = saved_budget;
-        r.output = "tokens: " + std::to_string(before) + " -> " +
-                   std::to_string(agent.estimate_tokens());
+        r.output = "raw tokens: " + std::to_string(before) + "\n" +
+                   agent.context_summary();
     } else if (cmd == "/tokens") {
-        r.output = "~" + std::to_string(agent.estimate_tokens()) + " tokens, " +
-                   std::to_string(agent.history.size()) + " messages";
+        r.output = agent.context_summary();
+    } else if (cmd == "/compressions") {
+        r.output = agent.compression_list_text();
     } else if (cmd == "/history") {
         r.output = history_text(agent);
     } else if (cmd == "/save") {
@@ -144,9 +173,15 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
     } else if (cmd == "/load") {
         const std::string path = arg.empty() ? "turbo-session.json" : arg;
         std::string err;
-        r.output = agent.load(path, err)
-            ? ("loaded " + path + " (" + std::to_string(agent.history.size()) + " messages)")
-            : ("load failed: " + err);
+        if (agent.load(path, err)) {
+            if (services.clear_transcript) {
+                services.clear_transcript();
+            }
+            r.output = "loaded " + path + " (" +
+                       std::to_string(agent.history.size()) + " messages)";
+        } else {
+            r.output = "load failed: " + err;
+        }
     } else if (cmd == "/model") {
         if (!arg.empty()) {
             agent.cfg.model = arg;

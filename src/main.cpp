@@ -195,6 +195,7 @@ void print_help() {
         "  --fast-parallel   start formal task immediately (fast reply may slow)\n"
         "  --timeout N       command timeout sec   (default 120)\n"
         "  --cwd DIR         working directory     (default current)\n"
+        "  --sessions-dir D  saved conversation dir (default .turbo-agent/sessions)\n"
         "  --env-script F    apply env script (e.g. vcvars64.bat) to all commands\n"
         "  --no-env          skip MSVC environment auto-detection\n"
         "  --approval MODE   auto|ask|yolo (default auto)\n"
@@ -245,9 +246,10 @@ std::string plain_status(Agent & agent, const std::string & host, int port,
     }
     out << "\n";
     out << "effort: " << agent.cfg.reasoning_effort << "\n";
+    out << "session: " << agent.current_session().id << " · "
+        << agent.current_session().title << "\n";
     out << "approval: " << agent.cfg.approval_mode << "\n";
-    out << "session: " << agent.history.size() << " messages · ~"
-        << agent.estimate_tokens() << " tokens\n";
+    out << "context: " << agent.context_summary() << "\n";
     if (agent.prompt_tokens_measured >= 0) {
         out << "last chat: prompt " << agent.prompt_tokens_measured
             << " · completion " << agent.completion_tokens_measured << "\n";
@@ -294,6 +296,13 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
     svc.copy_transcript = []() {
         return std::string("clipboard copy is only available in the interactive TUI");
     };
+    svc.shutdown_server = [&agent]() {
+        std::string err;
+        if (server_control::stop_server(agent.cfg.host, agent.cfg.port, err)) {
+            return std::string("server stopped; exiting");
+        }
+        return "server shutdown failed: " + err;
+    };
 
     printf("type a task, or /help\n\n");
     std::string line;
@@ -307,12 +316,12 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
             continue;
         }
         ReplResult r = repl_execute(agent, line, svc);
-        if (r.exit) {
-            break;
-        }
         if (r.handled) {
             if (!r.output.empty()) {
                 printf("%s\n", r.output.c_str());
+            }
+            if (r.exit) {
+                break;
             }
             continue;
         }
@@ -346,8 +355,12 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     svc.server_log = [&ui](const std::string & arg) { return ui.server_log_tail(arg); };
     svc.status = [&ui, &agent]() {
         return ui.status_text() + "\neffort: " + agent.cfg.reasoning_effort +
-               "\npower: " + std::string(server_control::mode_label(agent.power_mode())) + " (" + agent.power_mode() + ") · vision " +
+               "\npower: " + std::string(server_control::mode_label(agent.power_mode())) +
+               " (" + agent.power_mode() + ") · vision " +
                (agent.vision_enabled() ? "on" : "off") +
+               "\nsession: " + agent.current_session().id + " · " +
+               agent.current_session().title +
+               "\ncontext: " + agent.context_summary() +
                "\napproval: " + agent.cfg.approval_mode;
     };
     svc.toggle_thinking = [&ui]() { return ui.toggle_thinking(); };
@@ -379,6 +392,14 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
                " · vision " + (agent.vision_enabled() ? "on" : "off");
     };
     svc.copy_transcript = [&ui]() { return ui.copy_transcript(); };
+    svc.clear_transcript = [&ui]() { ui.clear_transcript(); };
+    svc.shutdown_server = [&agent]() {
+        std::string err;
+        if (server_control::stop_server(agent.cfg.host, agent.cfg.port, err)) {
+            return std::string("server stopped; exiting");
+        }
+        return "server shutdown failed: " + err;
+    };
 
     if (one_shot) {
         ui.echo_user(one_shot_task);
@@ -399,9 +420,6 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             break;
         }
         ReplResult r = repl_execute(agent, line, svc);
-        if (r.exit) {
-            break;
-        }
         if (r.handled) {
             ui.set_effort(agent.cfg.reasoning_effort);
             ui.set_power(agent.power_mode());
@@ -409,7 +427,13 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             if (!r.output.empty()) {
                 ui.show_system(r.output);
             }
+            if (r.exit) {
+                break;
+            }
             continue;
+        }
+        if (r.exit) {
+            break;
         }
         try {
             agent.run_task(line);
@@ -489,6 +513,8 @@ int main(int argc, char ** argv) {
             }
         } else if (a == "--skills") {
             cfg.skills_dir = next("--skills");
+        } else if (a == "--sessions-dir") {
+            cfg.sessions_dir = next("--sessions-dir");
         } else if (a == "--model") {
             cfg.model = next("--model");
         } else if (a == "--temp") {
@@ -741,10 +767,12 @@ int main(int argc, char ** argv) {
         banner << "tool calling enabled · slots " << agent.cfg.caps.total_slots << "\n";
     }
     banner << "cwd " << tools::cwd << "\n";
+    banner << "session " << agent.current_session().id << " · "
+           << agent.current_session().title << "\n";
     if (warmup_enabled && task.empty() && server_healthy) {
         banner << "prompt cache: warming system+tools in background\n";
     }
-    banner << "输入任务；输入 / 查看命令；Ctrl+O 展开思考；Shift+Enter 换行；Ctrl+D 退出";
+    banner << "输入任务；/ 命令；Ctrl+O 展开思考；滚轮/PageUp 回滚；Shift+拖动选择；Ctrl+Y/F2 复制全文；Ctrl+D 退出";
 
     if (use_tui) {
         ui::AgentUiOptions uo;
