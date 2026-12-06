@@ -14,6 +14,7 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -206,6 +207,51 @@ void print_help() {
         "  --no-color        disable ANSI colours in the TUI (NO_COLOR also works)\n"
         "\n"
         "REPL commands: /help lists them all (also /status /serverlog /thinking)\n");
+}
+
+std::string trim_config(const std::string & v) {
+    size_t b = 0;
+    while (b < v.size() && (v[b] == ' ' || v[b] == '\t' || v[b] == '\r' || v[b] == '\n')) ++b;
+    size_t e = v.size();
+    while (e > b && (v[e - 1] == ' ' || v[e - 1] == '\t' || v[e - 1] == '\r' || v[e - 1] == '\n')) --e;
+    return v.substr(b, e - b);
+}
+
+// The client reads the same server/config/common.env as the server: HOST/PORT
+// locate the API and ALIAS selects the model. Explicit CLI flags still win.
+void apply_package_config(AgentConfig & cfg) {
+    wchar_t buf[4096]{};
+    const DWORD n = GetModuleFileNameW(nullptr, buf, 4096);
+    if (n == 0 || n >= 4096) return;
+    std::filesystem::path dir = std::filesystem::path(std::wstring(buf, n)).parent_path();
+    std::filesystem::path config;
+    for (int i = 0; i < 4 && !dir.empty(); ++i) {
+        const auto candidate = dir / "server" / "config" / "common.env";
+        if (std::filesystem::exists(candidate)) {
+            config = candidate;
+            break;
+        }
+        dir = dir.parent_path();
+    }
+    if (config.empty()) return;
+    std::ifstream in(config, std::ios::binary);
+    std::string line;
+    while (std::getline(in, line)) {
+        line = trim_config(line);
+        if (line.empty() || line[0] == '#') continue;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = trim_config(line.substr(0, eq));
+        const std::string value = trim_config(line.substr(eq + 1));
+        if (key == "HOST" && !value.empty()) {
+            cfg.host = (value == "0.0.0.0" || value == "::") ? "127.0.0.1" : value;
+        } else if (key == "PORT") {
+            const int port = atoi(value.c_str());
+            if (port > 0 && port < 65536) cfg.port = port;
+        } else if (key == "ALIAS" && !value.empty()) {
+            cfg.model = value;
+        }
+    }
 }
 
 std::string default_server_log_path() {
@@ -459,6 +505,7 @@ int main(int argc, char ** argv) {
     argc = (int) args.size();
 
     AgentConfig cfg;
+    apply_package_config(cfg);
     std::string task;
     std::vector<std::string> images;
     std::string cwd_opt;

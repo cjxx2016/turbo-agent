@@ -846,7 +846,8 @@ std::vector<std::string> Screen::build_tail() const {
 
     const int limit = rows_ - 1;
     auto total = [&]() {
-        return (int) (partial.size() + thinking.size() + 1 + menu.size() +
+        // status line + one blank line above and below it
+        return (int) (partial.size() + thinking.size() + 3 + menu.size() +
                       approval.size() + input_box.size());
     };
     // trim by priority: thinking body -> thinking header -> menu -> old partial
@@ -866,7 +867,9 @@ std::vector<std::string> Screen::build_tail() const {
 
     tail.insert(tail.end(), partial.begin(), partial.end());
     tail.insert(tail.end(), thinking.begin(), thinking.end());
+    tail.push_back("");
     tail.push_back(status);
+    tail.push_back("");
     tail.insert(tail.end(), menu.begin(), menu.end());
     tail.insert(tail.end(), approval.begin(), approval.end());
     tail.insert(tail.end(), input_box.begin(), input_box.end());

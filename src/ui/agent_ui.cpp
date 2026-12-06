@@ -644,6 +644,9 @@ void AgentUi::handle_event(const Event & ev) {
         if (screen_.thinking_active()) {
             screen_.finalize_thinking(secs_since(thinking_started_));
         }
+        if (!screen_.last_line_blank()) {
+            screen_.commit_line("", Style::Default);
+        }
         ++tool_count_;
         tool_name_ = ev.a;
         phase_ = StatusModel::Phase::Tool;
@@ -666,6 +669,9 @@ void AgentUi::handle_event(const Event & ev) {
     }
     case Event::Type::FileDiff:
         if (ev.diff) {
+            if (!screen_.last_line_blank()) {
+                screen_.commit_line("", Style::Default);
+            }
             screen_.commit_diff(*ev.diff);
         }
         break;
