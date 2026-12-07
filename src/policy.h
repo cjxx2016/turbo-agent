@@ -28,7 +28,8 @@ enum class Risk {
 enum class Decision {
     Deny,
     AllowOnce,
-    Always,
+    Always,      // this approval key for the rest of the session
+    AllowRound,  // all remaining confirmations for the current task
 };
 
 struct Request {

@@ -159,6 +159,8 @@ private:
     std::string budget_wrapup(std::string last_text);
 
     std::set<std::string> always_allowed_;
+    // user chose [r]: auto-approve all confirmations for the current task
+    bool round_auto_ = false;
     std::atomic<bool> cancel_flag_{false};
     std::vector<image::Attachment> pending_images_;
     std::vector<image::Attachment> tool_images_; // screenshots for the current round

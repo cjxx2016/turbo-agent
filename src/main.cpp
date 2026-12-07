@@ -108,20 +108,29 @@ std::string trim_ascii_copy(const std::string & s) {
 policy::Decision plain_approval(const policy::Request & req) {
     fprintf(stderr, "\n[安全确认] %s\n  %s\n  %s\n",
             policy::risk_label(req.risk), req.reason.c_str(), req.summary.c_str());
-    fprintf(stderr, "  [y] 允许一次  [a] 本次会话始终允许  [n] 拒绝 > ");
+    fprintf(stderr, "  [y] 允许一次  [a] 本次会话  [r] 本轮全自动  [n] 拒绝 > ");
     fflush(stderr);
     std::string line;
     if (!read_line_utf8(line)) {
+        fprintf(stderr, "[已选择] 拒绝（输入结束）\n");
         return policy::Decision::Deny;
     }
     const std::string s = trim_ascii_copy(line);
+    policy::Decision decision = policy::Decision::Deny;
+    const char * label = "拒绝";
     if (!s.empty() && (s[0] == 'y' || s[0] == 'Y')) {
-        return policy::Decision::AllowOnce;
+        decision = policy::Decision::AllowOnce;
+        label = "允许一次";
+    } else if (!s.empty() && (s[0] == 'a' || s[0] == 'A')) {
+        decision = policy::Decision::Always;
+        label = "本次会话始终允许";
+    } else if (!s.empty() && (s[0] == 'r' || s[0] == 'R')) {
+        decision = policy::Decision::AllowRound;
+        label = "本轮全自动（本任务后续确认自动通过）";
     }
-    if (!s.empty() && (s[0] == 'a' || s[0] == 'A')) {
-        return policy::Decision::Always;
-    }
-    return policy::Decision::Deny;
+    fprintf(stderr, "[已选择] %s\n", label);
+    fflush(stderr);
+    return decision;
 }
 
 void install_plain_approval(Agent & agent) {

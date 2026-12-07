@@ -606,6 +606,7 @@ Agent::~Agent() {
 void Agent::clear() {
     ctx_.reset();
     pending_images_.clear();
+    round_auto_ = false;
     prompt_tokens_measured = -1;
     completion_tokens_measured = -1;
 }
@@ -1800,6 +1801,12 @@ std::string Agent::budget_wrapup(std::string last_text) {
 
 std::string Agent::approval_gate(const std::string & name, const nlohmann::json & args) {
     if (cfg.approval_mode == "yolo") {
+        // YOLO never prompts or blocks, but still records non-routine operations
+        // so there is an audit trail after the fact.
+        policy::Request req = policy::classify(name, args, tools::cwd);
+        if (req.risk != policy::Risk::Safe) {
+            log_approval(req, "ALLOW_YOLO", "approval checks disabled by yolo mode");
+        }
         return {};
     }
     policy::Request req = policy::classify(name, args, tools::cwd);
@@ -1819,6 +1826,10 @@ std::string Agent::approval_gate(const std::string & name, const nlohmann::json 
         }
         return "ERROR: blocked by auto safety policy: " + req.reason +
                ". This operation was logged and must not be retried; choose a safe alternative.";
+    }
+    if (round_auto_) {
+        log_approval(req, "ALLOW_ROUND_CACHED", "user enabled automatic approval for this task");
+        return {};
     }
     if (always_allowed_.find(req.key) != always_allowed_.end()) {
         log_approval(req, "ALLOW_SESSION", "cached always-allow");
@@ -1840,6 +1851,11 @@ std::string Agent::approval_gate(const std::string & name, const nlohmann::json 
         log_approval(req, "DENY", "no interactive approval handler");
     }
 
+    if (decision == policy::Decision::AllowRound) {
+        round_auto_ = true;
+        log_approval(req, "ALLOW_ROUND", "user enabled automatic approval for this task");
+        return {};
+    }
     if (decision == policy::Decision::Always) {
         always_allowed_.insert(req.key);
         log_approval(req, "ALLOW_ALWAYS", "user chose always for this session");
@@ -1910,6 +1926,7 @@ std::string Agent::run_task(const std::string & user_text) {
 
     cancel_flag_.store(false);
     fast_stop_.store(false);
+    round_auto_ = false;
     {
         std::lock_guard<std::mutex> lock(fast_text_mu_);
         fast_text_.clear();
@@ -2191,6 +2208,7 @@ std::string Agent::run_task(const std::string & user_text) {
 
 std::string Agent::run_harness2_task(const std::string & user_text) {
     fast_stop_.store(false);
+    round_auto_ = false;
     {
         std::lock_guard<std::mutex> lock(fast_text_mu_);
         fast_text_.clear();

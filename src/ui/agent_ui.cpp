@@ -421,6 +421,7 @@ void AgentUi::set_cancel_handler(std::function<void()> handler) {
 }
 
 void AgentUi::resolve_approval(policy::Decision decision) {
+    std::string summary;
     {
         std::lock_guard<std::mutex> lock(approval_mu_);
         if (!approval_pending_) {
@@ -428,11 +429,27 @@ void AgentUi::resolve_approval(policy::Decision decision) {
         }
         approval_pending_ = false;
         approval_decision_ = decision;
+        summary = approval_req_.summary;
     }
     approval_cv_.notify_all();
     Event ev;
     ev.type = Event::Type::ApprovalDone;
     post(std::move(ev));
+
+    // Make the chosen option explicit in the transcript; otherwise the user
+    // can lose track of which key was actually applied to which request.
+    std::string label;
+    switch (decision) {
+    case policy::Decision::AllowOnce:  label = "允许一次"; break;
+    case policy::Decision::Always:     label = "本次会话始终允许"; break;
+    case policy::Decision::AllowRound: label = "本轮全自动（本任务后续确认自动通过）"; break;
+    default:                           label = "拒绝"; break;
+    }
+    std::string text = "[已选择] " + label;
+    if (!summary.empty()) {
+        text += " · " + summary;
+    }
+    show_system(text, decision == policy::Decision::Deny);
 }
 
 void AgentUi::post(Event ev) {
@@ -818,6 +835,9 @@ void AgentUi::handle_key(const KeyEvent & key) {
                        (key.ch == L'a' || key.ch == L'A')) {
                 resolve_approval(policy::Decision::Always);
             } else if (key.key == Key::Char &&
+                       (key.ch == L'r' || key.ch == L'R')) {
+                resolve_approval(policy::Decision::AllowRound);
+            } else if (key.key == Key::Char &&
                        (key.ch == L'n' || key.ch == L'N')) {
                 resolve_approval(policy::Decision::Deny);
             } else if (key.key == Key::Esc || key.key == Key::CtrlC) {
@@ -1056,6 +1076,16 @@ void AgentUi::submit() {
             const std::string name = menu_.labels[(size_t) menu_.selected];
             const std::string typed = trim_ascii(u8);
             if (typed.find_first_of(" \t\n") == std::string::npos && typed != name) {
+                // Enter on a partial command selects the highlighted command.
+                // For commands with interactive choices, expand it and keep
+                // those choices on screen; the next Enter applies the value.
+                if (name == "/power" || name == "/effort") {
+                    editor_.set_text(utf8_w(name));
+                    sync_input();
+                    menu_suppressed_ = false;
+                    refresh_menu();
+                    return;
+                }
                 u8 = name; // Enter on a partial command runs the selected one
             }
         }

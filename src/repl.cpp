@@ -215,7 +215,12 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
             const std::string v = lower_copy(arg);
             if (v == "auto" || v == "ask" || v == "yolo") {
                 agent.cfg.approval_mode = v;
-                r.output = "approval = " + v;
+                if (v == "yolo") {
+                    r.output = "approval = yolo (no confirmation, including severe-risk "
+                               "operations; decisions are logged)";
+                } else {
+                    r.output = "approval = " + v;
+                }
             } else {
                 r.output = "invalid approval mode '" + arg +
                            "' (available: auto, ask, yolo)";

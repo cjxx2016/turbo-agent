@@ -10,6 +10,7 @@ end
 target("turbo-agent")
     set_kind("binary")
     add_files("src/**.cpp")
+    remove_files("src/model_download.cpp")
     if is_plat("windows") then
         add_syslinks("winhttp", "shell32", "ole32", "gdiplus", "gdi32", "user32")
     end

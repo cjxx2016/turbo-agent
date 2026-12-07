@@ -610,7 +610,7 @@ std::vector<std::string> Screen::build_approval_lines() const {
     add_wrapped(approval_.summary, 1, Style::MenuDesc);
     out.push_back(theme_.paint(Style::MenuDesc,
         wstring_to_utf8(ellipsize(utf8_to_wstring(
-            "  [y] 允许一次   [a] 本次会话始终允许   [n] 拒绝"), W))));
+            "  [y] 允许一次  [a] 本次会话  [r] 本轮全自动  [n] 拒绝"), W))));
     return out;
 }
 

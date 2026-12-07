@@ -87,6 +87,10 @@ turbo-agent [options] [--task "one-shot task"]
 /status /serverlog [lines] /thinking /shutdown /exit
 ```
 
+输入 `/` 会弹出命令列表。列表可见时，即使命令只输入了一半，只要仍是有效前缀、
+没有按 Esc 取消，按 Enter 就执行当前高亮的命令。`/power`、`/effort` 这类带交互
+选项的命令会先展开为完整命令并显示选项，再按一次 Enter 应用当前选项。
+
 ## 上下文与会话
 
 上下文由 `context` 模块独立管理：
@@ -109,8 +113,37 @@ turbo-agent [options] [--task "one-shot task"]
 工具执行前做确定性静态检查：系统/用户目录读写、工作区外修改、文件删除需要确认：
 
 ```text
-[y] 允许一次   [a] 本次会话始终允许   [n] 拒绝
+[y] 允许一次   [a] 本次会话始终允许   [r] 本轮全自动   [n] 拒绝
 ```
+
+- `[y]`：只批准当前这一次操作；
+- `[a]`：当前会话内同一审批键不再询问；
+- `[r]`：当前任务剩余的所有确认自动通过；任务结束后恢复询问。严重风险操作
+  仍然会被拒绝并写入日志；
+- `[n]` 或 Esc：拒绝当前操作。
+
+选择后输出中会显示 `[已选择] ...`，明确本次实际生效的选项。
+
+### 完全跳过审批（YOLO）
+
+需要完全不需要命令确认时，使用 `yolo` 审批模式：
+
+```bat
+ta --approval yolo
+start-agent.bat --approval yolo
+turbo-agent.exe --approval yolo ...
+```
+
+也可以在交互界面中随时切换：
+
+```text
+/approval yolo     YOLO：不弹任何确认，严重风险操作也会执行
+/approval auto     恢复默认静态策略
+/approval ask      所有写操作都要求确认
+```
+
+YOLO 模式不提供任何拦截或沙箱，敏感操作（确认/严重风险级）仍会记录到
+`.turbo-agent/approvals.log`。请只在信任任务内容时使用。
 
 `format`、`diskpart`、`bcdedit`、注册表 HKLM/HKCR/HKU 修改、递归删除系统/用户目录、
 关机、结束关键进程等直接拒绝并写入 `.turbo-agent/approvals.log`。
