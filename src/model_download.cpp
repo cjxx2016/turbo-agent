@@ -13,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -386,9 +387,13 @@ bool download_file(const std::string & url, const fs::path & target,
     return true;
 }
 
-bool file_ok(const fs::path & p) {
+bool file_ok(const fs::path & p, unsigned long long expected = 0) {
     std::error_code ec;
-    return fs::exists(p, ec) && fs::is_regular_file(p, ec) && fs::file_size(p, ec) > 0;
+    if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec)) return false;
+    const auto size = fs::file_size(p, ec);
+    if (ec) return false;
+    if (expected > 0) return size == expected;
+    return size > 0;
 }
 
 std::string model2_value(const Config & cfg) {
@@ -444,17 +449,25 @@ int main(int argc, char ** argv) {
     struct Item {
         fs::path target;
         std::string repo_path;
+        unsigned long long expected = 0;
     };
     auto repo_path = [&](const std::string & key, const std::string & fallback) {
         return value(cfg, key, fallback);
     };
+    auto expected_size = [&](const std::string & key) -> unsigned long long {
+        const std::string v = value(cfg, key);
+        return v.empty() ? 0 : std::strtoull(v.c_str(), nullptr, 10);
+    };
     const std::vector<Item> items = {
         {local_path(cfg, model),
-         repo_path("DOWNLOAD_MODEL_PATH", dir + "/" + fs::u8path(model).filename().u8string())},
+         repo_path("DOWNLOAD_MODEL_PATH", dir + "/" + fs::u8path(model).filename().u8string()),
+         expected_size("MODEL_SIZE")},
         {local_path(cfg, model2),
-         repo_path("DOWNLOAD_MODEL2_PATH", dir + "/" + fs::u8path(model2).filename().u8string())},
+         repo_path("DOWNLOAD_MODEL2_PATH", dir + "/" + fs::u8path(model2).filename().u8string()),
+         expected_size("MODEL2_SIZE")},
         {local_path(cfg, mmproj),
-         repo_path("DOWNLOAD_MMPROJ_PATH", fs::u8path(mmproj).filename().u8string())},
+         repo_path("DOWNLOAD_MMPROJ_PATH", fs::u8path(mmproj).filename().u8string()),
+         expected_size("MMPROJ_SIZE")},
     };
     if (clean_only) {
         for (const auto & item : items) {
@@ -472,7 +485,7 @@ int main(int argc, char ** argv) {
     }
     bool missing = false;
     for (const auto & item : items) {
-        if (!file_ok(item.target)) {
+        if (!file_ok(item.target, item.expected)) {
             missing = true;
             std::printf("[model] missing: %s\n", item.target.u8string().c_str());
         }
@@ -490,7 +503,7 @@ int main(int argc, char ** argv) {
     unsigned long long needed = 0;
     std::vector<unsigned long long> totals;
     for (const auto & item : items) {
-        if (file_ok(item.target)) {
+        if (file_ok(item.target, item.expected)) {
             totals.push_back(0);
             continue;
         }
@@ -528,7 +541,7 @@ int main(int argc, char ** argv) {
             std::fprintf(stderr, "[model] download failed: %s\n", err.c_str());
             return 1;
         }
-        if (!file_ok(items[i].target)) {
+        if (!file_ok(items[i].target, items[i].expected)) {
             std::fprintf(stderr, "[model] downloaded file is missing or empty: %s\n",
                          items[i].target.u8string().c_str());
             return 1;
