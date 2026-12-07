@@ -220,6 +220,7 @@ private:
     bool down_notified_ = false;
     bool loading_notified_ = false;
     bool task_had_error_ = false;
+    bool task_cancelled_ = false;
     bool menu_suppressed_ = false;
     bool ctrl_c_pending_ = false;
 

@@ -4,6 +4,19 @@
 
 namespace ui {
 
+namespace {
+
+bool is_control_probe(const std::wstring & text) {
+    if (text.size() < 2 || text[0] != L'\x1b') {
+        return false;
+    }
+    const wchar_t kind = text[1];
+    return kind == L'[' || kind == L']' || kind == L'P' ||
+           kind == L'X' || kind == L'^' || kind == L'_';
+}
+
+} // namespace
+
 bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
     if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT) {
         out.key = Key::Resize;
@@ -101,6 +114,21 @@ bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
     }
 
     const wchar_t ch = k.uChar.UnicodeChar;
+    // With VT input enabled, Enter may arrive as a Unicode CR with no
+    // VK_RETURN. Do not drop it as an untyped control character.
+    if (ch == L'\r') {
+        out.key = (shift || alt) ? Key::Newline : Key::Enter;
+        return true;
+    }
+    if (ch == L'\n') {
+        out.key = Key::Newline;
+        return true;
+    }
+    // VT paths may encode Backspace as DEL or BS without VK_BACK.
+    if (ch == 0x7F || ch == L'\b') {
+        out.key = Key::Backspace;
+        return true;
+    }
     if (ch >= 0x20 && ch != 0x7F) {
         out.key = Key::Char;
         out.ch = ch;
@@ -110,13 +138,17 @@ bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
 }
 
 void InputDecoder::flush_probe(std::vector<KeyEvent> & out) {
-    for (const auto & key : probe_keys_) {
-        INPUT_RECORD rec{};
-        rec.EventType = KEY_EVENT;
-        rec.Event.KeyEvent = key;
-        KeyEvent ev;
-        if (translate_record(rec, ev)) {
-            out.push_back(std::move(ev));
+    // An unrecognised terminal report is not user text. Only a bare Escape or
+    // a non-control sequence is translated into ordinary input.
+    if (!is_control_probe(probe_text_)) {
+        for (const auto & key : probe_keys_) {
+            INPUT_RECORD rec{};
+            rec.EventType = KEY_EVENT;
+            rec.Event.KeyEvent = key;
+            KeyEvent ev;
+            if (translate_record(rec, ev)) {
+                out.push_back(std::move(ev));
+            }
         }
     }
     probe_keys_.clear();
@@ -145,6 +177,13 @@ void InputDecoder::feed(const INPUT_RECORD & rec, std::vector<KeyEvent> & out) {
         return;
     }
     const wchar_t ch = key.uChar.UnicodeChar;
+
+    // Enter must remain actionable even after an incomplete terminal report.
+    // Paste mode is excluded because its CR/LF characters belong to the payload.
+    if (!paste_active_ && !probe_keys_.empty() &&
+        (key.wVirtualKeyCode == VK_RETURN || ch == L'\r' || ch == L'\n')) {
+        flush_probe(out);
+    }
 
     if (paste_active_) {
         if (ch == 0) {
@@ -189,6 +228,23 @@ void InputDecoder::feed(const INPUT_RECORD & rec, std::vector<KeyEvent> & out) {
                 probe_keys_.clear();
                 paste_raw_.clear();
                 paste_active_ = true;
+            }
+            return;
+        }
+        if (is_control_probe(probe_text_)) {
+            const wchar_t kind = probe_text_[1];
+            const wchar_t last = probe_text_.back();
+            bool complete = false;
+            if (kind == L'[') {
+                complete = last >= 0x40 && last <= 0x7e;
+            } else {
+                complete = last == 0x07 ||
+                    (last == L'\\' && probe_text_.size() >= 2 &&
+                     probe_text_[probe_text_.size() - 2] == 0x1b);
+            }
+            if (complete) {
+                probe_text_.clear();
+                probe_keys_.clear();
             }
             return;
         }

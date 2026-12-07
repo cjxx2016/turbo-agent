@@ -68,3 +68,12 @@ target("context-tests")
     if is_plat("windows") then
         add_syslinks("winhttp")
     end
+
+-- native ModelScope downloader used by start-agent.bat
+target("model-download")
+    set_kind("binary")
+    add_files("src/model_download.cpp")
+    add_includedirs("src")
+    if is_plat("windows") then
+        add_syslinks("winhttp")
+    end

@@ -65,6 +65,10 @@ bool Terminal::init(std::string & err) {
         cursor_hidden_ = true;
     }
     ready_ = true;
+    // Use the conventional alternate screen for the TUI. The application owns
+    // its scrolling viewport; dragging the host's native scrollbar must not
+    // invalidate the cursor-up bookkeeping used by the in-place renderer.
+    write("\x1b[?1049h\x1b[2J\x1b[H");
     write("\x1b[?2004h"); // ask supporting terminals to bracket pasted text
     flush();
     return true;
@@ -73,6 +77,7 @@ bool Terminal::init(std::string & err) {
 void Terminal::shutdown() {
     if (ready_) {
         write("\x1b[?2004l");
+        write("\x1b[?1049l");
         flush();
     }
     if (cursor_hidden_) {

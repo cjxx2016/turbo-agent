@@ -15223,6 +15223,12 @@ inline void ClientImpl::stop() {
   if (socket_requests_in_flight_ > 0) {
     shutdown_socket(socket_);
 
+    // On Windows, shutdown alone may leave another thread blocked in read.
+    // Close and invalidate the descriptor so the request fails immediately and
+    // the normal request cleanup cannot close a recycled descriptor later.
+    detail::close_socket(socket_.sock);
+    socket_.sock = INVALID_SOCKET;
+
     // Aside from that, we set a flag for the socket to be closed when we're
     // done.
     socket_should_be_closed_when_request_is_done_ = true;

@@ -103,7 +103,7 @@ std::wstring history_decode(const std::string & text) {
             out.push_back(text[i]);
         }
     }
-    return utf8_w(out);
+    return utf8_to_wstring(out);
 }
 
 std::vector<std::string> split_lines(const std::string & s) {
@@ -582,6 +582,7 @@ void AgentUi::handle_event(const Event & ev) {
         first_token_seen_ = false;
         hint_waiting_shown_ = false;
         task_had_error_ = false;
+        task_cancelled_ = false;
         tool_name_.clear();
         screen_.clear_turn();
         screen_.set_status(build_status());
@@ -600,7 +601,9 @@ void AgentUi::handle_event(const Event & ev) {
         const double secs = secs_since(task_started_);
         busy_ = false;
         phase_ = StatusModel::Phase::Idle;
-        std::string summary = task_had_error_ ? "✗ 任务结束" : "✓ 任务完成";
+        std::string summary = task_cancelled_
+            ? "■ 任务已取消"
+            : (task_had_error_ ? "✗ 任务结束" : "✓ 任务完成");
         summary += " · " + fmt_seconds(secs);
         if (tool_count_ > 0) {
             summary += " · " + std::to_string(tool_count_) + " 次工具调用";
@@ -611,7 +614,10 @@ void AgentUi::handle_event(const Event & ev) {
         if (total_gen_seconds_ > 0.2) {
             summary += " · " + fmt_rate(total_completion_ / total_gen_seconds_);
         }
-        screen_.commit_line(summary, task_had_error_ ? Style::Error : Style::Success);
+        const Style summary_style = task_had_error_
+            ? Style::Error
+            : (task_cancelled_ ? Style::Warning : Style::Success);
+        screen_.commit_line(summary, summary_style);
         screen_.commit_line("", Style::Default);
         screen_.set_status(build_status());
         update_snapshot();
@@ -939,7 +945,12 @@ void AgentUi::handle_key(const KeyEvent & key) {
         }
         break;
     case Key::Esc:
-        if (menu_.visible) {
+        if (busy_ && cancel_handler_) {
+            task_cancelled_ = true;
+            cancel_handler_();
+            screen_.commit_line("已请求打断当前任务（Esc）；正在停止模型响应和工具进程。",
+                                Style::Warning);
+        } else if (menu_.visible) {
             menu_.visible = false;
             menu_suppressed_ = true;
             screen_.set_menu(menu_);
@@ -983,6 +994,7 @@ void AgentUi::handle_key(const KeyEvent & key) {
         ctrl_c_pending_ = true;
         last_ctrl_c_ = t;
         if (busy_ && cancel_handler_) {
+            task_cancelled_ = true;
             cancel_handler_();
             screen_.commit_line("已请求取消当前任务；再按一次 Ctrl+C 强制退出", Style::Warning);
         } else {

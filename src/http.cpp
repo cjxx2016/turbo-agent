@@ -7,6 +7,7 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <vector>
@@ -18,6 +19,7 @@
 struct ApiClient::Impl {
     httplib::Client cli;
     std::string protocol;
+    std::atomic<bool> cancel_requested{false};
 
     Impl(const std::string & host, int port, const std::string & protocol)
         : cli(host, port), protocol(protocol) {
@@ -36,6 +38,11 @@ ApiClient::ApiClient(const std::string & host, int port, const std::string & pro
     : impl_(std::make_unique<Impl>(host, port, protocol)) {}
 
 ApiClient::~ApiClient() = default;
+
+void ApiClient::cancel() {
+    impl_->cancel_requested.store(true);
+    impl_->cli.stop();
+}
 
 bool ApiClient::health() {
     auto res = impl_->cli.Get("/health");
@@ -146,6 +153,7 @@ long ApiClient::messages(const std::string & body, const ChunkFn & on_chunk,
                         std::string & err, std::string & err_body) {
     err.clear();
     err_body.clear();
+    impl_->cancel_requested.store(false);
 
     bool got_any = false;
     bool saw_sse = false;
@@ -168,6 +176,9 @@ long ApiClient::messages(const std::string & body, const ChunkFn & on_chunk,
     // not. This turns transient server restarts into a short pause rather than
     // an aborted task.
     for (int attempt = 0; attempt < 3; ++attempt) {
+        if (impl_->cancel_requested.load()) {
+            return 0;
+        }
         got_any = false;
         saw_sse = false;
         err_body.clear();
@@ -179,6 +190,10 @@ long ApiClient::messages(const std::string & body, const ChunkFn & on_chunk,
         }
         auto res = impl_->cli.Post(path, headers,
                                    body, "application/json", receiver);
+        if (impl_->cancel_requested.load()) {
+            err = "cancelled";
+            return 0;
+        }
         if (res) {
             const long status = res->status;
             const bool retryable = status == 429 || status == 500 || status == 502 ||
@@ -191,6 +206,10 @@ long ApiClient::messages(const std::string & body, const ChunkFn & on_chunk,
             return status;
         }
         err = httplib::to_string(res.error());
+        if (impl_->cancel_requested.load()) {
+            err = "cancelled";
+            return 0;
+        }
         if (got_any) {
             break; // never replay a half-streamed response
         }

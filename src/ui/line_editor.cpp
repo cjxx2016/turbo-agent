@@ -16,7 +16,7 @@ size_t offset_at_column(const std::wstring & line, int wanted) {
     size_t i = 0;
     int cells = 0;
     while (i < line.size() && cells < wanted) {
-        const int width = codepoint_width(next_codepoint(line, i));
+        const int width = ui::codepoint_width(ui::next_codepoint(line, i));
         if (cells + width > wanted) {
             break;
         }

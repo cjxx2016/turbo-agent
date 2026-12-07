@@ -110,6 +110,9 @@ REPL 命令:`/help /new /compact /tokens /history /save [f] /load [f] /model NAM
 - `Enter` 提交；`Ctrl+J`、`Shift+Enter` 或 `Alt+Enter` 插入换行。
 - 输入框最多显示四行，超出后随光标滚动；上下键优先在多行内容中移动。
 - 支持 bracketed paste：外部多行文本在同一个输入缓冲区中保留，不会按行拆成多个任务。
+- 使用独立 TUI alternate screen，滚轮回滚由应用统一管理，退出后恢复原控制台；
+  不混用宿主终端原生滚动条。
+- `Esc` 打断正在执行的任务并提示；退格支持普通、DEL 和 BS 编码。
 - 等待首个模型响应时状态显示“酝酿中”。
 
 ## Harness 技能

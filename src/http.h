@@ -48,6 +48,9 @@ public:
     // model and template capabilities from /props
     ServerCaps get_caps();
 
+    // Abort the active request and suppress cancellation-triggered retries.
+    void cancel();
+
     // POST a protocol-specific messages request and stream raw response bytes.
     // Returns HTTP status, or 0 on transport failure (err set).
     // err_body holds the response head when the server replied with an error.

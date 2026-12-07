@@ -1321,6 +1321,13 @@ void Agent::compact() {
 
 void Agent::cancel() {
     cancel_flag_.store(true);
+    if (api_) {
+        api_->cancel();
+    }
+    ApiClient * fast = active_fast_api_.load();
+    if (fast) {
+        fast->cancel();
+    }
 }
 
 std::string Agent::power_mode() const {
@@ -1448,6 +1455,15 @@ Agent::FastResult Agent::fast_reply_structured(
         const std::string host = cfg.fast_host.empty() ? cfg.host : cfg.fast_host;
         const int port = cfg.fast_port > 0 ? cfg.fast_port : cfg.port;
         ApiClient local(host, port, cfg.protocol);
+        active_fast_api_.store(&local);
+        struct FastApiGuard {
+            Agent * self;
+            ~FastApiGuard() { self->active_fast_api_.store(nullptr); }
+        } fast_api_guard{this};
+        if (cancel_flag_.load() || (stop && stop->load())) {
+            local.cancel();
+            return result;
+        }
         nlohmann::json payload;
         if (cfg.protocol == "anthropic") {
             payload = {

@@ -165,6 +165,7 @@ private:
     std::atomic<bool> fast_stop_{false};
     std::mutex fast_text_mu_;
     std::string fast_text_;
+    std::atomic<ApiClient *> active_fast_api_{nullptr};
 
     struct FastPreview;
     std::unique_ptr<FastPreview> start_fast_preview(const std::string & text,
