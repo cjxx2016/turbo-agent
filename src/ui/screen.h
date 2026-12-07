@@ -107,6 +107,10 @@ public:
     void scroll_to_bottom();
     bool scrolled() const { return view_offset_ > 0; }
 
+    // Mouse support for the app-drawn scrollbar (1-based screen cells).
+    bool scrollbar_hit(int x, int y) const;
+    void scrollbar_drag_to(int y);
+
     void mark_dirty() { dirty_ = true; }
     void resize();
     void redraw();
@@ -133,6 +137,8 @@ private:
     void render_tail(std::string & out, const std::vector<std::string> & tail);
     void erase_tail(std::string & out);
     void full_render(std::string & out);
+    int wrapped_row_count(const std::string & text) const;
+    void append_scrollbar(std::string & out) const;
 
     Terminal * term_ = nullptr;
     Theme theme_{ false };
@@ -143,6 +149,7 @@ private:
 
     int cols_ = 80;
     int rows_ = 25;
+    int display_rows_ = 0; // wrapped transcript height, kept in sync with cols_
     int view_offset_ = 0; // display rows above the live tail
     int tail_height_ = 0;
     bool dirty_ = true;

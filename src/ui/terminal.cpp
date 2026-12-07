@@ -69,6 +69,12 @@ bool Terminal::init(std::string & err) {
     // its scrolling viewport; dragging the host's native scrollbar must not
     // invalidate the cursor-up bookkeeping used by the in-place renderer.
     write("\x1b[?1049h\x1b[2J\x1b[H");
+    // In the alternate screen Windows Terminal otherwise translates the wheel
+    // into Up/Down arrow keys ("alternate scroll"). Ask for SGR mouse reports
+    // instead so the wheel keeps driving the transcript viewport.
+    write("\x1b[?1007l"); // no synthetic arrow keys for the wheel
+    write("\x1b[?1002h\x1b[?1006h"); // button/drag/wheel reports, SGR encoding
+    vt_mouse_ = true;
     write("\x1b[?2004h"); // ask supporting terminals to bracket pasted text
     flush();
     return true;
@@ -77,6 +83,11 @@ bool Terminal::init(std::string & err) {
 void Terminal::shutdown() {
     if (ready_) {
         write("\x1b[?2004l");
+        if (vt_mouse_) {
+            write("\x1b[?1006l\x1b[?1002l");
+            write("\x1b[?1007h"); // restore alternate-scroll default
+            vt_mouse_ = false;
+        }
         write("\x1b[?1049l");
         flush();
     }
@@ -112,6 +123,16 @@ Terminal::Size Terminal::size() const {
         s.rows = 6;
     }
     return s;
+}
+
+Terminal::Origin Terminal::origin() const {
+    Origin o;
+    CONSOLE_SCREEN_BUFFER_INFO info{};
+    if (hout_ != INVALID_HANDLE_VALUE && GetConsoleScreenBufferInfo(hout_, &info)) {
+        o.left = info.srWindow.Left;
+        o.top = info.srWindow.Top;
+    }
+    return o;
 }
 
 void Terminal::write(const std::string & utf8) {

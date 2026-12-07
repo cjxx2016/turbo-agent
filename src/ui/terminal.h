@@ -15,6 +15,10 @@ public:
         int cols = 80;
         int rows = 25;
     };
+    struct Origin {
+        int left = 0; // screen-buffer cell at the visible window's top-left
+        int top = 0;
+    };
 
     Terminal() = default;
     ~Terminal();
@@ -27,8 +31,11 @@ public:
 
     bool ready() const { return ready_; }
     HANDLE input() const { return hin_; }
+    // true when the terminal was asked for VT (SGR) mouse reports
+    bool vt_mouse() const { return vt_mouse_; }
 
     Size size() const;
+    Origin origin() const;
 
     // write UTF-8 text; ANSI escape sequences pass through unchanged
     void write(const std::string & utf8);
@@ -44,6 +51,7 @@ private:
     bool in_mode_saved_ = false;
     bool out_mode_saved_ = false;
     bool cursor_hidden_ = false;
+    bool vt_mouse_ = false;
     bool ready_ = false;
 };
 

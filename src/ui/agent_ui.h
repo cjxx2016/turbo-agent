@@ -36,6 +36,7 @@ struct AgentUiOptions {
     int n_ctx = 0;
     std::string initial_effort = "high";
     std::string initial_power = "daily";
+    std::string initial_approval = "auto";
     bool color = true;
     int initial_server_health = 0;
 };
@@ -65,6 +66,8 @@ public:
     void set_effort(const std::string & level);
     // Update the displayed server mode after /power.
     void set_power(const std::string & mode);
+    // Update the selected approval mode after /approval.
+    void set_approval_mode(const std::string & mode);
     // Update the context size shown in the status line.
     void set_context(int n_ctx);
     // Clear the visible transcript when switching conversations.
@@ -111,7 +114,8 @@ private:
         enum class Type {
             TaskStart, TaskEnd, FastReply, ChatStart, FirstToken, Reasoning, Content, ChatEnd,
             ToolCall, ToolResult, FileDiff, Notice, Todos, System, EchoUser, Key,
-            ToggleThinking, EffortChanged, PowerChanged, ContextChanged, ClearTranscript,
+            ToggleThinking, EffortChanged, PowerChanged, ApprovalModeChanged,
+            ContextChanged, ClearTranscript,
             Approval, ApprovalDone, Copy, Exit, Flush
         };
         Type type = Type::Flush;
@@ -133,6 +137,7 @@ private:
 
     void handle_event(const Event & ev);
     void handle_key(const KeyEvent & key);
+    void handle_mouse(const KeyEvent & key);
     void resolve_approval(policy::Decision decision);
     void submit();
     void toggle_thinking_impl();
@@ -223,10 +228,12 @@ private:
     bool task_cancelled_ = false;
     bool menu_suppressed_ = false;
     bool ctrl_c_pending_ = false;
+    bool scrollbar_drag_ = false;
 
     MenuModel menu_;
     std::string effort_ = "high";
     std::string power_ = "daily";
+    std::string approval_ = "auto";
     int last_health_ = 0;
     int last_queued_ = 0;
 };

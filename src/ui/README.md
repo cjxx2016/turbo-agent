@@ -41,7 +41,11 @@ around rendering and the in-place tail bookkeeping stays correct.
   menu, input box) is the "tail". After a frame the cursor sits on the empty
   line below the tail; the next frame moves up `tail_height` lines, clears, and
   redraws. `ENABLE_WRAP_AT_EOL_OUTPUT` is disabled and every line is wrapped to
-  `cols - 1` cells, so the cursor never desynchronises.
+  `cols - 2` cells, so the cursor never desynchronises. The reserved right
+  columns hold an app-drawn scrollbar, redrawn with absolute cursor moves that
+  are bracketed by save/restore so the relative tail bookkeeping is unaffected.
+  SGR mouse press/drag/release reports update the same `view_offset_` as the
+  wheel; Win32 `MOUSE_EVENT` records are the fallback.
 - The tail is capped to `rows - 1`; low-value pieces (thinking body, menu,
   partial history) are trimmed first.
 - All model/tool text passes through `sanitize_utf8` (control characters and

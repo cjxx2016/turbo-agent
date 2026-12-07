@@ -84,22 +84,35 @@ void Screen::set_status(const StatusModel & s) {
 }
 
 void Screen::set_input(const InputModel & i) {
+    if (i.lines.size() != input_.lines.size()) {
+        full_ = true; // the transcript viewport height changed
+    }
     input_ = i;
     dirty_ = true;
 }
 
 void Screen::set_menu(const MenuModel & m) {
+    if (m.visible != menu_.visible || m.horizontal != menu_.horizontal ||
+        m.labels.size() != menu_.labels.size()) {
+        full_ = true;
+    }
     menu_ = m;
     dirty_ = true;
 }
 
 void Screen::set_approval(const ApprovalModel & a) {
+    if (!approval_.visible) {
+        full_ = true;
+    }
     approval_ = a;
     approval_.visible = true;
     dirty_ = true;
 }
 
 void Screen::clear_approval() {
+    if (approval_.visible) {
+        full_ = true;
+    }
     approval_ = ApprovalModel{};
     dirty_ = true;
 }
@@ -135,6 +148,9 @@ void Screen::append_reasoning(const std::string & utf8) {
     if (reasoning_.size() > 512 * 1024) {
         reasoning_.erase(0, reasoning_.size() - 256 * 1024);
     }
+    if (!thinking_active_) {
+        full_ = true; // the thinking panel changes the transcript viewport
+    }
     thinking_active_ = true;
     dirty_ = true;
 }
@@ -153,6 +169,7 @@ void Screen::finalize_thinking(double seconds) {
     commit_line("▸ 思考 " + fmt_seconds(seconds) + " | Ctrl+O 展开", Style::Dim);
     reasoning_.clear();
     thinking_active_ = false;
+    full_ = true;
     dirty_ = true;
 }
 
@@ -168,6 +185,7 @@ void Screen::commit_partial() {
         in_code_ = !in_code_;
     }
     partial_.clear();
+    full_ = true;
     dirty_ = true;
 }
 
@@ -178,10 +196,14 @@ void Screen::clear_turn() {
     thinking_active_ = false;
     thinking_expanded_ = true;
     thinking_blocks_.clear();
+    full_ = true;
     dirty_ = true;
 }
 
 void Screen::set_thinking_expanded(bool expanded) {
+    if (thinking_expanded_ != expanded) {
+        full_ = true;
+    }
     thinking_expanded_ = expanded;
     dirty_ = true;
 }
@@ -213,6 +235,7 @@ void Screen::clear_transcript() {
     thinking_expanded_ = true;
     in_code_ = false;
     view_offset_ = 0;
+    display_rows_ = 0;
     pending_from_ = 0;
     tail_height_ = 0;
     full_ = true;
@@ -223,9 +246,16 @@ void Screen::commit_line(const std::string & utf8, Style style) {
     Line line;
     line.text = sanitize_utf8(utf8);
     line.style = style;
+    display_rows_ += wrapped_row_count(line.text);
     transcript_.push_back(std::move(line));
     if (transcript_.size() > kMaxTranscript) {
         const size_t drop = transcript_.size() - kMaxTranscript;
+        for (size_t i = 0; i < drop; ++i) {
+            display_rows_ -= wrapped_row_count(transcript_[i].text);
+        }
+        if (display_rows_ < 0) {
+            display_rows_ = 0;
+        }
         transcript_.erase(transcript_.begin(), transcript_.begin() + (std::ptrdiff_t) drop);
         pending_from_ = pending_from_ > drop ? pending_from_ - drop : 0;
     }
@@ -320,6 +350,10 @@ void Screen::resize() {
     const Terminal::Size s = term_->size();
     cols_ = s.cols;
     rows_ = s.rows;
+    display_rows_ = 0;
+    for (const auto & line : transcript_) {
+        display_rows_ += wrapped_row_count(line.text);
+    }
     full_ = true;
     dirty_ = true;
 }
@@ -342,6 +376,7 @@ void Screen::redraw() {
         const auto tail = build_tail();
         render_tail(out, tail);
     }
+    append_scrollbar(out);
     term_->write(out);
     dirty_ = false;
 }
@@ -403,6 +438,43 @@ void Screen::scroll_to_bottom() {
     }
 }
 
+bool Screen::scrollbar_hit(int x, int y) const {
+    if (cols_ < 8 || rows_ < 4) {
+        return false;
+    }
+    const int available = std::max(0, rows_ - 1 - tail_height_);
+    if (available <= 0 || display_rows_ <= available || y < 1 || y > available) {
+        return false;
+    }
+    const int bar_col = cols_ - 1;
+    // Accept the last two cells: the glyph may be one or two cells wide.
+    return x == bar_col || x == cols_;
+}
+
+void Screen::scrollbar_drag_to(int y) {
+    if (cols_ < 8 || rows_ < 4) {
+        return;
+    }
+    const int available = std::max(0, rows_ - 1 - tail_height_);
+    const int total = display_rows_;
+    if (available <= 0 || total <= available) {
+        return;
+    }
+    const int range = total - available;
+    int thumb_h = (int) ((long long) available * available / total);
+    thumb_h = std::max(1, std::min(available, thumb_h));
+    const int travel = available - thumb_h;
+    if (travel <= 0 || range <= 0) {
+        return;
+    }
+    const int pos = std::max(0, std::min(available - 1, y - 1));
+    const int thumb_top = std::max(0, std::min(travel, pos - thumb_h / 2));
+    const int start = (int) ((long long) thumb_top * range / travel);
+    view_offset_ = std::max(0, std::min(range, range - start));
+    full_ = true;
+    dirty_ = true;
+}
+
 void Screen::full_render(std::string & out) {
     auto tail = build_tail();
     const int available = std::max(0, rows_ - (int) tail.size() - 1);
@@ -420,6 +492,7 @@ void Screen::full_render(std::string & out) {
             all.push_back({wstring_to_utf8(row), line.style});
         }
     }
+    display_rows_ = (int) all.size();
     const int max_offset = std::max(0, (int) all.size() - available);
     view_offset_ = std::min(view_offset_, max_offset);
     const int start = std::max(0, (int) all.size() - available - view_offset_);
@@ -547,6 +620,9 @@ std::vector<std::string> Screen::build_menu_lines() const {
                     wstring_to_utf8(ellipsize(utf8_to_wstring(d), std::max(4, W - 2)))));
             }
         }
+        out.push_back(theme_.paint(Style::Dim,
+            wstring_to_utf8(ellipsize(utf8_to_wstring(
+                "  ↑/↓ 或 ←/→ 选择 · Enter 确认 · Esc 取消"), W))));
         return out;
     }
     const int max_rows = std::min(8, std::max(1, rows_ / 3));
@@ -876,6 +952,55 @@ std::vector<std::string> Screen::build_tail() const {
         tail.resize((size_t) std::max(0, limit));
     }
     return tail;
+}
+
+int Screen::wrapped_row_count(const std::string & text) const {
+    const int width = std::max(1, cols_ - 2);
+    return (int) wrap_text(utf8_to_wstring(text), width).size();
+}
+
+void Screen::append_scrollbar(std::string & out) const {
+    if (cols_ < 8 || rows_ < 4) {
+        return;
+    }
+    // The transcript occupies the rows above the live tail. Content is wrapped
+    // to cols_-2, so the second-to-last cell is free for a one-column bar.
+    const int available = std::max(0, rows_ - 1 - tail_height_);
+    const int total = display_rows_;
+    if (available <= 0 || total <= available) {
+        return;
+    }
+    const int range = total - available;
+    const int offset = std::min(std::max(0, view_offset_), range);
+    const int start = range - offset; // 0 = top of history
+    int thumb_h = (int) ((long long) available * available / total);
+    thumb_h = std::max(1, std::min(available, thumb_h));
+    int thumb_top = 0;
+    if (range > 0) {
+        thumb_top = (int) ((long long) (available - thumb_h) * start / range);
+    }
+    thumb_top = std::max(0, std::min(available - thumb_h, thumb_top));
+
+    const int bar_col = cols_ - 1;
+    int origin_x = 0;
+    int origin_y = 0;
+    if (term_) {
+        const Terminal::Origin o = term_->origin();
+        origin_x = o.left;
+        origin_y = o.top;
+    }
+    out += "\x1b" "7"; // save cursor: absolute bar positioning must not disturb
+    for (int i = 0; i < available; ++i) { // the renderer's relative cursor math
+        const bool thumb = i >= thumb_top && i < thumb_top + thumb_h;
+        out += "\x1b[";
+        out += std::to_string(i + 1 + origin_y);
+        out += ";";
+        out += std::to_string(bar_col + origin_x);
+        out += "H";
+        out += theme_.paint(thumb ? Style::Accent : Style::Border,
+                            thumb ? "\xE2\x96\x88" : "\xE2\x94\x82");
+    }
+    out += "\x1b" "8"; // restore cursor
 }
 
 } // namespace ui

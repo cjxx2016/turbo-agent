@@ -478,6 +478,7 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         if (r.handled) {
             ui.set_effort(agent.cfg.reasoning_effort);
             ui.set_power(agent.power_mode());
+            ui.set_approval_mode(agent.cfg.approval_mode);
             ui.set_context(agent.cfg.n_ctx);
             if (!r.output.empty()) {
                 ui.show_system(r.output);
@@ -839,6 +840,7 @@ int main(int argc, char ** argv) {
         uo.n_ctx = agent.cfg.n_ctx;
         uo.initial_effort = agent.cfg.reasoning_effort;
         uo.initial_power = agent.power_mode();
+        uo.initial_approval = agent.cfg.approval_mode;
         uo.color = color;
         uo.initial_server_health = server_healthy ? 3 : 1;
 

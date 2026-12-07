@@ -217,6 +217,7 @@ bool AgentUi::start(std::string & err) {
     screen_.attach(&term_, opt_.color);
     effort_ = opt_.initial_effort;
     power_ = opt_.initial_power;
+    approval_ = opt_.initial_approval;
     health_ = opt_.initial_server_health;
     last_health_ = -1;
 
@@ -319,6 +320,13 @@ void AgentUi::set_effort(const std::string & level) {
 void AgentUi::set_power(const std::string & mode) {
     Event ev;
     ev.type = Event::Type::PowerChanged;
+    ev.a = mode;
+    post(std::move(ev));
+}
+
+void AgentUi::set_approval_mode(const std::string & mode) {
+    Event ev;
+    ev.type = Event::Type::ApprovalModeChanged;
     ev.a = mode;
     post(std::move(ev));
 }
@@ -470,7 +478,7 @@ void AgentUi::post(Event ev) {
 void AgentUi::input_loop() {
     HANDLE input = term_.input();
     HANDLE handles[2] = {input, stop_event_};
-    InputDecoder decoder;
+    InputDecoder decoder(term_.vt_mouse());
     auto post_events = [](AgentUi * self, std::vector<KeyEvent> & events) {
         for (const auto & ev : events) {
             Event out;
@@ -783,6 +791,10 @@ void AgentUi::handle_event(const Event & ev) {
         screen_.set_status(build_status());
         update_snapshot();
         break;
+    case Event::Type::ApprovalModeChanged:
+        approval_ = ev.a;
+        refresh_menu();
+        break;
     case Event::Type::ContextChanged:
         opt_.n_ctx = ev.n;
         screen_.set_status(build_status());
@@ -845,6 +857,11 @@ void AgentUi::handle_key(const KeyEvent & key) {
             }
             return; // approval modal owns the keyboard
         }
+    }
+    if (key.key == Key::MouseDown || key.key == Key::MouseMove ||
+        key.key == Key::MouseUp) {
+        handle_mouse(key);
+        return;
     }
     if (key.key != Key::PageUp && key.key != Key::PageDown &&
         key.key != Key::WheelUp && key.key != Key::WheelDown &&
@@ -946,11 +963,15 @@ void AgentUi::handle_key(const KeyEvent & key) {
             const std::string u8 = wstring_to_utf8(editor_.text());
             const bool effort_ctx = (u8 == "/effort" || u8.rfind("/effort ", 0) == 0);
             const bool power_ctx = (u8 == "/power" || u8.rfind("/power ", 0) == 0);
+            const bool approval_ctx = (u8 == "/approval" || u8.rfind("/approval ", 0) == 0);
             if (effort_ctx) {
                 editor_.set_text(utf8_w("/effort " + menu_.labels[(size_t) menu_.selected]));
                 menu_suppressed_ = false;
             } else if (power_ctx) {
                 editor_.set_text(utf8_w("/power " + menu_.labels[(size_t) menu_.selected]));
+                menu_suppressed_ = false;
+            } else if (approval_ctx) {
+                editor_.set_text(utf8_w("/approval " + menu_.labels[(size_t) menu_.selected]));
                 menu_suppressed_ = false;
             } else {
                 const std::string sel = menu_.labels[(size_t) menu_.selected];
@@ -1058,6 +1079,22 @@ void AgentUi::handle_key(const KeyEvent & key) {
     }
 }
 
+void AgentUi::handle_mouse(const KeyEvent & key) {
+    if (key.key == Key::MouseDown) {
+        scrollbar_drag_ = key.mouse_button == 0 &&
+                          screen_.scrollbar_hit(key.mouse_x, key.mouse_y);
+        if (scrollbar_drag_) {
+            screen_.scrollbar_drag_to(key.mouse_y);
+        }
+    } else if (key.key == Key::MouseMove) {
+        if (scrollbar_drag_) {
+            screen_.scrollbar_drag_to(key.mouse_y);
+        }
+    } else if (key.key == Key::MouseUp) {
+        scrollbar_drag_ = false;
+    }
+}
+
 void AgentUi::submit() {
     const std::wstring text = editor_.text();
     if (text.find_first_not_of(L" \t\n") == std::wstring::npos) {
@@ -1068,10 +1105,13 @@ void AgentUi::submit() {
     if (menu_.visible && !menu_.labels.empty()) {
         const bool effort_ctx = (u8 == "/effort" || u8.rfind("/effort ", 0) == 0);
         const bool power_ctx = (u8 == "/power" || u8.rfind("/power ", 0) == 0);
+        const bool approval_ctx = (u8 == "/approval" || u8.rfind("/approval ", 0) == 0);
         if (effort_ctx) {
             u8 = "/effort " + menu_.labels[(size_t) menu_.selected];
         } else if (power_ctx) {
             u8 = "/power " + menu_.labels[(size_t) menu_.selected];
+        } else if (approval_ctx) {
+            u8 = "/approval " + menu_.labels[(size_t) menu_.selected];
         } else {
             const std::string name = menu_.labels[(size_t) menu_.selected];
             const std::string typed = trim_ascii(u8);
@@ -1079,7 +1119,7 @@ void AgentUi::submit() {
                 // Enter on a partial command selects the highlighted command.
                 // For commands with interactive choices, expand it and keep
                 // those choices on screen; the next Enter applies the value.
-                if (name == "/power" || name == "/effort") {
+                if (name == "/power" || name == "/effort" || name == "/approval") {
                     editor_.set_text(utf8_w(name));
                     sync_input();
                     menu_suppressed_ = false;
@@ -1148,6 +1188,39 @@ void AgentUi::refresh_menu() {
                 selected = (int) m.labels.size();
             }
             m.labels.push_back(label);
+            m.descriptions.push_back(md.desc);
+        }
+        if (!m.labels.empty()) {
+            m.visible = true;
+            m.horizontal = true;
+            m.selected = std::min(std::max(0, selected), (int) m.labels.size() - 1);
+        }
+        menu_ = std::move(m);
+        screen_.set_menu(menu_);
+        return;
+    }
+
+    // /approval: horizontal safety-mode chips (auto/ask/yolo)
+    if (!menu_suppressed_ && (u8 == "/approval" || u8.rfind("/approval ", 0) == 0)) {
+        static const struct {
+            const char * id;
+            const char * desc;
+        } modes[] = {
+            {"auto", "静态策略：敏感操作确认，严重风险拒绝"},
+            {"ask",  "所有文件写入和命令都确认"},
+            {"yolo", "不确认，含严重风险操作；仅记录日志"},
+        };
+        const std::string rest = u8.size() > 9 ? trim_ascii(u8.substr(9)) : std::string();
+        int selected = 0;
+        for (const auto & md : modes) {
+            const std::string id = md.id;
+            if (!rest.empty() && id.rfind(rest, 0) != 0) {
+                continue;
+            }
+            if (rest.empty() && id == approval_) {
+                selected = (int) m.labels.size();
+            }
+            m.labels.push_back(id);
             m.descriptions.push_back(md.desc);
         }
         if (!m.labels.empty()) {
