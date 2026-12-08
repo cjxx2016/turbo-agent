@@ -8,7 +8,7 @@ if not exist "%ROOT%\client\turbo-agent.exe" (
 )
 
 if /i "%~1"=="update" (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0update.ps1" -TargetDir "%~dp0" -WaitPid 0
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0update.ps1" -TargetDir "%~dp0." -WaitPid 0
     exit /b %errorlevel%
 )
 if /i "%~1"=="--help" goto direct_help
