@@ -14,8 +14,17 @@ EventLog::EventLog(std::string path)
 
 EventLog::~EventLog() = default;
 
+bool EventLog::is_transient_delta(const core::Event & event) {
+    return event.kind == core::EventKind::MessageDelta ||
+           event.kind == core::EventKind::ReasoningDelta;
+}
+
 bool EventLog::append(const core::Event & event, std::string & err) {
     std::lock_guard<std::mutex> lock(mu_);
+    if (is_transient_delta(event)) {
+        // Stage-level logging: streaming deltas are transient UI data.
+        return true;
+    }
     if (!out_) {
         err = "event log is not writable: " + path_;
         return false;

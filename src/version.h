@@ -6,7 +6,7 @@
 // turbo-agent.exe overrides it at runtime so update tests can be repeated
 // without rebuilding; delete that file to use the compiled value.
 #ifndef TURBO_AGENT_VERSION
-#define TURBO_AGENT_VERSION "0.6.0"
+#define TURBO_AGENT_VERSION "6.0.2"
 #endif
 
 #define TURBO_AGENT_REPO "cjxx2016/turbo-agent"
