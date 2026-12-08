@@ -99,7 +99,7 @@ try {
     if (-not (Test-Path -LiteralPath $curl)) {
         throw "curl.exe not found; Windows 10 1803 or newer is required for automatic updates"
     }
-    & $curl --fail --location --connect-timeout 15 --max-time 600 --output $zip $asset.browser_download_url
+    & $curl --fail --location --retry 3 --retry-delay 2 --connect-timeout 30 --max-time 300 --output $zip $asset.browser_download_url
     if ($LASTEXITCODE -ne 0) {
         throw ("download failed (curl exit {0})" -f $LASTEXITCODE)
     }
