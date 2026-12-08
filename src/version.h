@@ -1,9 +1,19 @@
 #pragma once
 
-// Release identity used by --version and the self-updater. The release asset
-// for 0.6.1 is built from the same source with this macro overridden.
+#include <string>
+
+// Release identity compiled into the executable. A VERSION file next to
+// turbo-agent.exe overrides it at runtime so update tests can be repeated
+// without rebuilding; delete that file to use the compiled value.
 #ifndef TURBO_AGENT_VERSION
 #define TURBO_AGENT_VERSION "0.6.0"
 #endif
 
 #define TURBO_AGENT_REPO "cjxx2016/turbo-agent"
+
+namespace app {
+
+// Compiled version unless a valid VERSION file sits next to the running exe.
+std::string current_version();
+
+} // namespace app

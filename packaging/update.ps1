@@ -42,12 +42,38 @@ function Get-CurrentVersion {
     return "0.0.0"
 }
 
+function Get-LatestRelease {
+    # curl.exe is bundled with Windows 10/11 and is more reliable here than
+    # Invoke-RestMethod, whose proxy discovery can block for the whole timeout.
+    $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+    if (Test-Path -LiteralPath $curl) {
+        $lines = & $curl -sS --fail --location --connect-timeout 15 --max-time 60 `
+            -H "User-Agent: turbo-agent-updater" `
+            -H "Accept: application/vnd.github+json" $ApiUrl
+        if ($LASTEXITCODE -ne 0) {
+            throw ("release lookup failed (curl exit {0})" -f $LASTEXITCODE)
+        }
+        return (($lines -join "`n") | ConvertFrom-Json)
+    }
+    return Invoke-RestMethod -Uri $ApiUrl -Headers @{
+        "User-Agent" = "turbo-agent-updater"
+        "Accept" = "application/vnd.github+json"
+    } -TimeoutSec 60
+}
+
 try {
-    Add-Type -AssemblyName System.Net.Http
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $current = Get-CurrentVersion
-    $headers = @{ "User-Agent" = "turbo-agent-updater"; "Accept" = "application/vnd.github+json" }
-    $release = Invoke-RestMethod -Uri $ApiUrl -Headers $headers -TimeoutSec 30
+    $release = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            $release = Get-LatestRelease
+            break
+        } catch {
+            if ($attempt -eq 3) { throw }
+            Write-Host ("release lookup failed, retrying ({0}/3): {1}" -f $attempt, $_.Exception.Message)
+            Start-Sleep -Seconds (2 * $attempt)
+        }
+    }
     $latest = [string]$release.tag_name
     if ($latest.StartsWith("v") -or $latest.StartsWith("V")) { $latest = $latest.Substring(1) }
     Write-Host ("current: {0}" -f $current)
@@ -69,35 +95,13 @@ try {
     New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
 
     Write-Host ("downloading {0}" -f $asset.name)
-    $client = New-Object System.Net.Http.HttpClient
-    $client.Timeout = [TimeSpan]::FromMinutes(10)
-    $response = $client.GetAsync($asset.browser_download_url, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
-    if (-not $response.IsSuccessStatusCode) {
-        throw ("download failed: HTTP {0}" -f [int]$response.StatusCode)
+    $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+    if (-not (Test-Path -LiteralPath $curl)) {
+        throw "curl.exe not found; Windows 10 1803 or newer is required for automatic updates"
     }
-    $total = $response.Content.Headers.ContentLength
-    $inStream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
-    $outStream = [IO.File]::Create($zip)
-    try {
-        $buffer = New-Object byte[] 81920
-        [long]$done = 0
-        $lastPercent = -1
-        while (($read = $inStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
-            $outStream.Write($buffer, 0, $read)
-            $done += $read
-            if ($total -and $total -gt 0) {
-                $percent = [int][Math]::Floor($done * 100 / $total)
-                if ($percent -ne $lastPercent) {
-                    Write-Host -NoNewline ("`rprogress: {0}% " -f $percent)
-                    $lastPercent = $percent
-                }
-            }
-        }
-        Write-Host ""
-    } finally {
-        $outStream.Close()
-        $inStream.Close()
-        $client.Dispose()
+    & $curl --fail --location --connect-timeout 15 --max-time 600 --output $zip $asset.browser_download_url
+    if ($LASTEXITCODE -ne 0) {
+        throw ("download failed (curl exit {0})" -f $LASTEXITCODE)
     }
 
     if ($WaitPid -gt 0) {
