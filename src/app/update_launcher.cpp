@@ -47,15 +47,19 @@ bool spawn_self_update(std::string & err) {
         quote(script.wstring()) +
         L" -TargetDir " + quote(dir.wstring()) +
         L" -CurrentVersion " + quote(widen(TURBO_AGENT_VERSION)) +
-        L" -WaitPid " + std::to_wstring(GetCurrentProcessId());
+        L" -WaitPid " + std::to_wstring(GetCurrentProcessId()) +
+        L" -Pause";
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> mutable_cmd(cmd.begin(), cmd.end());
     mutable_cmd.push_back(L'\0');
+    // A separate console keeps the updater alive after the TUI process exits
+    // and makes its version/progress output visible without alternate-screen
+    // interference.
     if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
-                        0, nullptr, dir.wstring().c_str(), &si, &pi)) {
+                        CREATE_NEW_CONSOLE, nullptr, dir.wstring().c_str(), &si, &pi)) {
         err = "cannot start update.ps1 (error " + std::to_string(GetLastError()) + ")";
         return false;
     }
