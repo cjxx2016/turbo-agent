@@ -46,7 +46,7 @@ bool spawn_self_update(std::string & err) {
     std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File " +
         quote(script.wstring()) +
         L" -TargetDir " + quote(dir.wstring()) +
-        L" -CurrentVersion " + quote(widen(TURBO_AGENT_VERSION)) +
+        L" -CurrentVersion " + quote(widen(current_version())) +
         L" -WaitPid " + std::to_wstring(GetCurrentProcessId()) +
         L" -Pause";
 

@@ -185,8 +185,9 @@ bool read_line_utf8(std::string & out) {
 }
 
 void print_help() {
+    printf("turbo-agent %s - fast local coding agent for llama-server\n",
+           app::current_version().c_str());
     printf(
-        "turbo-agent " TURBO_AGENT_VERSION " - fast local coding agent for llama-server\n"
         "\n"
         "usage: turbo-agent [options] [--task \"one-shot task\"]\n"
         "  --url HOST:PORT   server address        (default 127.0.0.1:9001)\n"
@@ -592,7 +593,7 @@ int main(int argc, char ** argv) {
             return args[++i];
         };
         if (a == "--version" || a == "-V") {
-            printf("%s\n", TURBO_AGENT_VERSION);
+            printf("%s\n", app::current_version().c_str());
             return 0;
         } else if (a == "-h" || a == "--help") {
             print_help();
@@ -877,7 +878,7 @@ int main(int argc, char ** argv) {
     const bool color = !no_color && getenv("NO_COLOR") == nullptr;
 
     std::ostringstream banner;
-    banner << "turbo-agent " << TURBO_AGENT_VERSION << " · " << cfg.model << "\n";
+    banner << "turbo-agent " << app::current_version() << " · " << cfg.model << "\n";
     banner << "server " << cfg.host << ":" << cfg.port;
     if (agent.cfg.n_ctx > 0) {
         banner << " · ctx " << agent.cfg.n_ctx;
@@ -925,7 +926,8 @@ int main(int argc, char ** argv) {
         use_tui = false; // terminal setup failed; fall through to plain mode
     }
 
-    printf("\x1b[1mturbo-agent " TURBO_AGENT_VERSION "\x1b[0m  %s:%d  model=%s  cwd=%s\n", cfg.host.c_str(), cfg.port,
+    printf("\x1b[1mturbo-agent %s\x1b[0m  %s:%d  model=%s  cwd=%s\n",
+           app::current_version().c_str(), cfg.host.c_str(), cfg.port,
            cfg.model.c_str(), tools::cwd.c_str());
 
     if (!task.empty()) {
