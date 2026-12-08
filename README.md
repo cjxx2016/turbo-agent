@@ -76,7 +76,8 @@ turbo-agent --flow single --task "解释这个项目" --plain
 `turbo-agent.exe` 同目录的 `VERSION` 文件首行，文件不存在或内容无效时使用编译时
 内置版本。发布包会附带匹配的 `VERSION`；把它改成较低版本（例如 `0.6.0`）即可
 反复测试 `ta update` / `/update`，无需重新编译，更新器会再用 release 中的版本
-文件覆盖它。删除 `VERSION` 可回退到内置版本。
+文件覆盖它。删除 `VERSION` 可回退到内置版本。更新器默认复用 Windows 的
+Internet 代理设置；如果已设置 `HTTPS_PROXY` 环境变量，则优先使用该代理。
 
 ```bat
 ta update          :: 下载并安装 GitHub 最新 release

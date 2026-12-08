@@ -3,6 +3,7 @@ param(
     [string]$CurrentVersion = "",
     [int]$WaitPid = 0,
     [string]$ApiUrl = "https://api.github.com/repos/cjxx2016/turbo-agent/releases/latest",
+    [string]$Proxy = "",
     [switch]$Pause
 )
 
@@ -29,6 +30,52 @@ function Wait-Close {
         }
         Write-Host ""
     } catch { }
+}
+
+function Get-SystemProxyUrl([string]$Explicit) {
+    if ($Explicit) {
+        if ($Explicit -ieq "direct" -or $Explicit -ieq "none") { return $null }
+        return $Explicit
+    }
+    if ($env:HTTPS_PROXY -or $env:https_proxy -or $env:ALL_PROXY -or $env:all_proxy) {
+        return $null   # curl already honors these
+    }
+    try {
+        $settings = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction Stop
+    } catch {
+        return $null
+    }
+    if ([int]$settings.ProxyEnable -ne 1 -or [string]::IsNullOrWhiteSpace($settings.ProxyServer)) {
+        return $null
+    }
+    $override = [string]$settings.ProxyOverride
+    if ($override -eq '*') { return $null }
+    foreach ($raw in ($override -split ';')) {
+        $p = $raw.Trim().ToLowerInvariant()
+        if ($p -eq 'github.com' -or $p -eq '*.github.com' -or
+            $p -eq 'api.github.com' -or $p -eq 'objects.githubusercontent.com') {
+            return $null
+        }
+    }
+    $server = ([string]$settings.ProxyServer).Trim()
+    $chosen = $server
+    $scheme = 'http'
+    if ($server.Contains('=')) {
+        $map = @{}
+        foreach ($part in ($server -split ';')) {
+            $kv = $part -split '=', 2
+            if ($kv.Count -eq 2) { $map[$kv[0].Trim().ToLowerInvariant()] = $kv[1].Trim() }
+        }
+        if ($map.ContainsKey('https')) { $chosen = $map['https'] }
+        elseif ($map.ContainsKey('http')) { $chosen = $map['http'] }
+        elseif ($map.ContainsKey('socks')) { $chosen = $map['socks']; $scheme = 'socks5h' }
+        else { $chosen = $null }
+    }
+    if ([string]::IsNullOrWhiteSpace($chosen)) { return $null }
+    if ($chosen -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://') {
+        $chosen = "$($scheme)://$chosen"
+    }
+    return $chosen
 }
 
 function Get-CurrentVersion {
@@ -62,6 +109,12 @@ function Get-LatestRelease {
 }
 
 try {
+    $proxyUrl = Get-SystemProxyUrl -Explicit $Proxy
+    if ($proxyUrl) {
+        $env:HTTPS_PROXY = $proxyUrl
+        $env:HTTP_PROXY = $proxyUrl
+        Write-Host "using the Windows system proxy"
+    }
     $current = Get-CurrentVersion
     $release = $null
     for ($attempt = 1; $attempt -le 3; $attempt++) {
