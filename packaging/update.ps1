@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$TargetDir,
     [string]$CurrentVersion = "",
     [int]$WaitPid = 0,
-    [string]$ApiUrl = "https://api.github.com/repos/cjxx2016/turbo-agent/releases/latest"
+    [string]$ApiUrl = "https://api.github.com/repos/cjxx2016/turbo-agent/releases/latest",
+    [switch]$Pause
 )
 
 $ErrorActionPreference = "Stop"
@@ -12,6 +13,23 @@ $Exe = Join-Path $TargetDir "turbo-agent.exe"
 
 function Write-Green([string]$Text) { Write-Host $Text -ForegroundColor Green }
 function Write-Red([string]$Text) { Write-Host $Text -ForegroundColor Red }
+
+# Keep the update window open long enough to read the final version. Used when
+# the updater is spawned by /update in a fresh console; ta update leaves it off.
+function Wait-Close {
+    if (-not $Pause) { return }
+    try {
+        if ([Console]::IsInputRedirected) { return }
+        Write-Host ""
+        Write-Host -NoNewline "Press any key to close (auto-closes in 60s)..."
+        $deadline = (Get-Date).AddSeconds(60)
+        while ((Get-Date) -lt $deadline) {
+            if ([Console]::KeyAvailable) { $null = [Console]::ReadKey($true); break }
+            Start-Sleep -Milliseconds 200
+        }
+        Write-Host ""
+    } catch { }
+}
 
 function Get-CurrentVersion {
     if ($CurrentVersion) { return $CurrentVersion.Trim() }
@@ -122,4 +140,5 @@ try {
     if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
+    Wait-Close
 }
