@@ -1,15 +1,16 @@
 #pragma once
 
-// Slot layer contract (framework scaffold).
+// Slot layer contract (legacy scaffold).
+//
+// The active runtime contract is core::AgentEndpoint in src/core/contract.h,
+// implemented by runtime::LocalAgentEndpoint. This file is retained as the
+// slot/binding data model until the process/http adapters and scheduler are
+// ported; it is not wired into the current build.
 //
 // A slot is an execution endpoint that can run one agent task. Context and
 // slots are deliberately independent: a context (or one of its derived
 // compressions) can be bound to any slot, and the binding is configuration,
 // not part of the context file.
-//
-// The current build exposes the two local llama-server slots through one
-// server process (--parallel 2). External API/process adapters implement the
-// same Slot contract and report their output through the normal observer.
 
 #include <cstdint>
 #include <string>

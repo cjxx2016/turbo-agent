@@ -7,6 +7,7 @@
 
 #include "../observer.h"
 #include "../policy.h"
+#include "../presentation/view_model.h"
 #include "keys.h"
 #include "line_editor.h"
 #include "screen.h"
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -92,9 +94,14 @@ public:
     // streamed request / child process at the next check.
     void set_cancel_handler(std::function<void()> handler);
 
+    // ViewModel path: the shell renders only this read model. It does not know
+    // which endpoint produced it or how that endpoint was implemented.
+    void consume_view_model(const presentation::ViewModel & model);
+
     // AgentObserver -------------------------------------------------------
     void on_task_start(const std::string & user_text) override;
     void on_task_end() override;
+    void on_fast_reply_delta(const std::string & text) override;
     void on_fast_reply(const std::string & text) override;
     void on_chat_start(int iteration, int prompt_tokens_est) override;
     void on_first_token() override;
@@ -116,6 +123,7 @@ private:
             ToolCall, ToolResult, FileDiff, Notice, Todos, System, EchoUser, Key,
             ToggleThinking, EffortChanged, PowerChanged, ApprovalModeChanged,
             ContextChanged, ClearTranscript,
+            ViewModel, FastReplyDelta,
             Approval, ApprovalDone, Copy, Exit, Flush
         };
         Type type = Type::Flush;
@@ -128,6 +136,7 @@ private:
         NoticeLevel level = NoticeLevel::Info;
         KeyEvent key;
         std::shared_ptr<const diff::FileDiff> diff;
+        std::shared_ptr<const presentation::ViewModel> view_model;
     };
 
     void post(Event ev);
@@ -136,6 +145,7 @@ private:
     void health_loop();
 
     void handle_event(const Event & ev);
+    void render_view_model(const presentation::ViewModel & model);
     void handle_key(const KeyEvent & key);
     void handle_mouse(const KeyEvent & key);
     void resolve_approval(policy::Decision decision);
@@ -229,6 +239,20 @@ private:
     bool menu_suppressed_ = false;
     bool ctrl_c_pending_ = false;
     bool scrollbar_drag_ = false;
+
+    struct LaneRenderState {
+        size_t msg_index = 0;
+        size_t msg_size = 0;
+        std::string msg_kind;
+        size_t tool_index = 0;
+        std::vector<bool> tool_done;
+        size_t artifact_index = 0;
+        std::string state;
+        bool started = false;
+        bool ended = false;
+    };
+    std::map<std::string, LaneRenderState> vm_lanes_;
+    size_t vm_live_preview_size_ = 0;
 
     MenuModel menu_;
     std::string effort_ = "high";

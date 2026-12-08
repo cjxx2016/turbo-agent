@@ -81,6 +81,9 @@ public:
     // streaming content (UTF-8); completed lines are committed to scrollback
     void append_content(const std::string & utf8);
     void append_reasoning(const std::string & utf8);
+    // ephemeral fast-reply text, displayed before it is committed
+    void append_fast_reply(const std::string & utf8);
+    void finish_fast_reply(const std::string & final_text);
     bool thinking_active() const { return thinking_active_; }
     void finalize_thinking(double seconds);
     void commit_partial();
@@ -132,6 +135,8 @@ private:
     std::vector<std::string> build_approval_lines() const;
     std::vector<std::string> build_thinking_lines() const;
     std::vector<std::string> build_partial_lines() const;
+    std::vector<std::string> build_fast_lines() const;
+    void commit_fast_reply();
 
     void render_line(std::string & out, const Line & line) const;
     void render_tail(std::string & out, const std::vector<std::string> & tail);
@@ -161,6 +166,8 @@ private:
     ApprovalModel approval_;
 
     std::string partial_;
+    std::string fast_reply_;
+    bool fast_reply_active_ = false;
     bool in_code_ = false;
 
     struct ThinkingBlock {

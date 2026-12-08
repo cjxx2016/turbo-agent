@@ -301,6 +301,13 @@ bool do_request(const std::wstring & host, INTERNET_PORT port, bool https,
         return false;
     }
 
+    // Follow standard HTTP redirects (for example vendor spec pages that
+    // return 302 to a locale-specific URL). Without this WinHTTP reports 302
+    // as a terminal response and the agent may retry the same URL forever.
+    DWORD redirect_policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    WinHttpSetOption(req.h, WINHTTP_OPTION_REDIRECT_POLICY,
+                     &redirect_policy, sizeof(redirect_policy));
+
     static const wchar_t * kDefaultHeaders =
         L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         L"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36\r\n"

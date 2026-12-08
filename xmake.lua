@@ -7,10 +7,46 @@ if is_plat("windows") then
     add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN", "_CRT_SECURE_NO_WARNINGS")
 end
 
+-- Kernel contracts and event routing. This library deliberately does not link
+-- the UI, HTTP client, tools or the concrete Agent.
+target("ta-core")
+    set_kind("static")
+    set_default(false)
+    add_files("src/core/*.cpp")
+    add_includedirs("src")
+
+-- Semantic events -> shell-independent read model.
+target("ta-presentation")
+    set_kind("static")
+    set_default(false)
+    add_files("src/presentation/*.cpp")
+    add_deps("ta-core")
+    add_includedirs("src")
+
+-- Flow interfaces and the first single-agent flow.
+target("ta-orchestration")
+    set_kind("static")
+    set_default(false)
+    add_files("src/orchestration/*.cpp")
+    add_deps("ta-core")
+    add_includedirs("src")
+
 target("turbo-agent")
     set_kind("binary")
     add_files("src/**.cpp")
     remove_files("src/model_download.cpp")
+    -- core/presentation/orchestration are linked as libraries so their
+    -- dependency boundary is enforced by the build, not by convention.
+    remove_files("src/core/event_bus.cpp", "src/core/endpoint_registry.cpp",
+                 "src/presentation/transcript_projection.cpp",
+                 "src/presentation/plain_view.cpp",
+                 "src/presentation/event_json.cpp",
+                 "src/presentation/event_log.cpp",
+                 "src/presentation/artifact_store.cpp",
+                 "src/orchestration/single_agent_flow.cpp",
+                 "src/orchestration/agent_step_executor.cpp",
+                 "src/orchestration/flow_engine.cpp")
+    add_deps("ta-core", "ta-presentation", "ta-orchestration")
     if is_plat("windows") then
         add_syslinks("winhttp", "shell32", "ole32", "gdiplus", "gdi32", "user32")
     end
@@ -60,11 +96,140 @@ target("fast-preview-tests")
         add_syslinks("winhttp", "gdiplus", "gdi32", "user32")
     end
 
+-- core contracts, event bus and projection tests (no model/console required)
+target("core-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/core_tests.cpp")
+    add_deps("ta-core", "ta-presentation")
+    add_includedirs("src", "tests")
+
+-- shell-independent ViewModel consumer tests
+target("plain-view-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/plain_view_tests.cpp")
+    add_deps("ta-core", "ta-presentation")
+    add_includedirs("src", "tests")
+
+target("process-test-helper")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/process_helper.cpp")
+    add_includedirs("src")
+
+-- independent CLI agent endpoint tests
+target("process-endpoint-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/process_endpoint_tests.cpp",
+              "src/runtime/process_agent_endpoint.cpp",
+              "src/tools.cpp", "src/http.cpp")
+    add_deps("ta-core", "process-test-helper")
+    add_includedirs("src")
+    if is_plat("windows") then
+        add_syslinks("winhttp")
+    end
+
+-- EventLog / ArtifactStore tests
+target("observability-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/observability_tests.cpp")
+    add_deps("ta-core", "ta-presentation")
+    add_includedirs("src", "tests")
+
+-- remote HTTP agent endpoint tests
+target("http-agent-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/http_agent_tests.cpp", "src/runtime/http_agent_endpoint.cpp")
+    add_deps("ta-core")
+    add_includedirs("src")
+    if is_plat("windows") then
+        add_syslinks("ws2_32")
+    end
+
+-- git worktree lifecycle tests
+target("workspace-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/workspace_tests.cpp", "src/workspace/workspace_manager.cpp",
+              "src/tools.cpp", "src/http.cpp")
+    add_includedirs("src")
+    if is_plat("windows") then
+        add_syslinks("winhttp")
+    end
+
+-- bounded, streamed budget wrap-up test
+target("wrapup-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/wrapup_tests.cpp")
+    add_files("src/agent.cpp", "src/harness2.cpp", "src/context.cpp",
+              "src/http.cpp", "src/tools.cpp", "src/diff.cpp", "src/policy.cpp",
+              "src/prompts.cpp", "src/screenshot.cpp", "src/image.cpp",
+              "src/plain_observer.cpp")
+    add_includedirs("src")
+    if is_plat("windows") then
+        add_syslinks("winhttp", "gdiplus", "gdi32", "user32")
+    end
+
+-- declarative FlowPlan/FlowEngine tests
+target("flow-engine-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/flow_engine_tests.cpp")
+    add_deps("ta-core", "ta-orchestration")
+    add_includedirs("src", "tests")
+
+-- orchestration/flow tests using the fake endpoint
+target("flow-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/flow_tests.cpp")
+    add_deps("ta-core", "ta-orchestration")
+    add_includedirs("src", "tests")
+
+-- Agent tool loop uses the configured workspace
+target("agent-workspace-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/agent_workspace_tests.cpp")
+    add_files("src/agent.cpp", "src/harness2.cpp", "src/context.cpp",
+              "src/http.cpp", "src/tools.cpp", "src/diff.cpp", "src/policy.cpp",
+              "src/prompts.cpp", "src/screenshot.cpp", "src/image.cpp",
+              "src/plain_observer.cpp")
+    add_includedirs("src")
+    if is_plat("windows") then
+        add_syslinks("winhttp", "gdiplus", "gdi32", "user32")
+    end
+
+-- per-task workspace/cancel/checkpoint isolation
+target("tool-context-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/tool_context_tests.cpp", "src/tools.cpp", "src/http.cpp")
+    add_includedirs("src")
+    if is_plat("windows") then
+        add_syslinks("winhttp")
+    end
+
+-- legacy AgentObserver -> semantic event bridge tests
+target("runtime-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/legacy_observer_tests.cpp",
+              "src/runtime/legacy_observer_adapter.cpp")
+    add_deps("ta-core")
+    add_includedirs("src", "tests")
+
 -- independent context/session store tests (xmake build context-tests)
 target("context-tests")
     set_kind("binary")
     set_default(false)
-    add_files("tests/context_tests.cpp", "src/context.cpp", "src/tools.cpp", "src/http.cpp")
+    add_files("tests/context_tests.cpp", "src/context.cpp", "src/context/store.cpp",
+              "src/tools.cpp", "src/http.cpp")
     add_includedirs("src")
     if is_plat("windows") then
         add_syslinks("winhttp")

@@ -33,6 +33,9 @@ public:
     virtual void on_task_start(const std::string & /*user_text*/) {}
     virtual void on_task_end() {}
     // Ephemeral preview for the current input; never persisted as agent history.
+    // delta is streamed while the structured decision is still being parsed;
+    // the final callback carries the complete display text.
+    virtual void on_fast_reply_delta(const std::string & /*text*/) {}
     virtual void on_fast_reply(const std::string & /*text*/) {}
 
     // one streaming chat completion --------------------------------------

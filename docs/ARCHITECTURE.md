@@ -5,6 +5,79 @@
 外部 API、独立进程或未来的其他执行方式。绑定关系由配置/调度层决定，
 上下文文件本身不绑定任何插槽。
 
+## 0. Agent Kernel
+
+新的目标是让 UI 只做壳：发出用户意图，消费 `ViewModel`；agent 的轮转、分配、
+过程事件和结果全部由内核契约描述。当前已落地第一层骨架：
+
+```
+┌──────────────────────────────────────────────┐
+│ Shell / TUI（ViewModel 消费者）                │
+├──────────────────────────────────────────────┤
+│ presentation: TranscriptProjection / Policy   │
+├──────────────────────────────────────────────┤
+│ orchestration: FlowPlan / Engine / Router      │
+├──────────────────────────────────────────────┤
+│ runtime: Local / Process / Http endpoints     │
+├──────────────────────────────────────────────┤
+│ core: Task / Event / Result / EventBus        │
+└──────────────────────────────────────────────┘
+```
+
+依赖方向：
+
+- `core/` 只依赖 nlohmann/json；
+- `presentation/` 只依赖 core；
+- `orchestration/` 只依赖 core 接口；
+- `runtime/` 把具体 `Agent` 适配成 `AgentEndpoint`；
+- 只有 `app/`/`main.cpp` 负责组装。
+
+xmake 中 `ta-core`、`ta-presentation`、`ta-orchestration` 是独立静态库，
+`turbo-agent` 才链接全部，UI/HTTP/具体 Agent 不会进入内核库。
+
+### 0.1 统一契约
+
+```cpp
+Task   { id, run_id, agent_id, role, prompt, workspace, context_id, input }
+Event  { event_id, run_id, task_id, agent_id, role, seq, timestamp,
+         kind, payload, tags }
+Result { task_id, status, ok, summary, output, artifacts, diagnostics, metrics }
+```
+
+事件类型：`TaskAccepted`、`StateChanged`、`MessageDelta`、`ReasoningDelta`、
+`ToolCall`、`ToolResult`、`ArtifactCreated`、`ApprovalRequested`、
+`ApprovalResolved`、`Metric`、`Diagnostic`、`TaskFinished`。
+
+payload 是语义 JSON，不含 ANSI/颜色/按钮文案。显示层通过
+`TranscriptProjection` + `DisplayPolicy` 决定显示什么、怎么显示。
+
+### 0.2 当前能力
+
+- TUI 默认任务路径：`Agent -> core::Event -> TranscriptProjection -> ViewModel ->
+  AgentUi`；plain flow 使用 `PlainViewModelView`。输入/命令/审批仍在 shell 层。
+- `LocalAgentEndpoint` 包装现有 `Agent`；`ProcessAgentEndpoint` 支持独立 CLI
+  agent（JSON task/result 文件）；`HttpAgentEndpoint` 支持远程 HTTP agent。
+- 每个 `Agent` 持有独立 `tools::Context`（workspace/cancel/checkpoint），
+  `agent-workspace-tests` 验证两个 Agent 在同进程并行写不同 workspace。
+- `context::Store` 按 id 持有 `context::Manager`，`Agent(..., context::Manager*)`
+  可绑定外部 context。
+- `FlowPlan` / `FlowEngine` / `StepExecutor` / `AgentStepExecutor` / `Router` /
+  `Scheduler`：支持依赖排序、步骤输出展开、能力匹配。
+- `workspace::WorkspaceManager`：git worktree 创建/删除，供并行 worker 使用。
+- `EventLog`：NDJSON 事件审计/回放；`ArtifactStore`：artifact 内容存取。
+- 测试覆盖：core/flow/flow-engine/plain-view/tool-context/agent-workspace/
+  process-endpoint/workspace/observability/http-agent。
+
+### 0.3 尚未完成
+
+- ApprovalService/UserIntent 全面接管 TUI；`AgentUi` 仍保留旧 observer 代码，
+  命令仍直接操作 `Agent`。
+- 专用 `FanOutVerifyFlow` / 并发 DAG / Scheduler 接入 FlowEngine；当前 FlowEngine
+  是顺序依赖执行。
+- Process/HTTP agent 协议的 schema 版本、鉴权/TLS、NDJSON 流式事件。
+- 多视图/审计 UI、配置驱动 FlowPlan、LLM triage、远程 agent 插件注册。
+- context binding 尚未接到 CLI/app 组合根。
+
 ## 1. 分层
 
 ```
@@ -178,7 +251,8 @@ before each model request:
 
 ## 4. Slot 模型
 
-`src/slot.h` 定义了框架契约。
+`src/core/contract.h` 定义当前的 `AgentEndpoint` 运行时契约；`src/slot.h` 保留为
+旧插槽/绑定数据模型，尚未接入调度器。
 
 | 类型 | 说明 | 执行方式 |
 |---|---|---|
@@ -305,22 +379,22 @@ context_limit, max_output_tokens, priority
 
 ### 已实现
 
-- `context::Manager` 独立模块：raw history、todos、compressions、token 估算、
-  session 持久化、view 选择、Summary 压缩。
-- `/new`、`/resume`、自动保存、会话列表、标题、`/status` 会话/上下文信息。
-- raw 保留，压缩上下文带 `method/max_tokens/source_end/tokens`。
-- 本地 llama-server 的 1/2 槽模式（低占用/日常/双路）和 `/slots` 活动检测。
-- `src/slot.h` 的框架契约。
+- Agent Kernel：core 契约/EventBus/EndpointRegistry、Local/Process/HTTP endpoint、
+  SingleAgentFlow、FlowPlan/FlowEngine/StepExecutor/Router/Scheduler。
+- 执行隔离：每个 Agent 的 `tools::Context` 独立持有 workspace/cancel/checkpoint。
+- UI：`TranscriptProjection`/`DisplayPolicy`/`PlainViewModelView`；TUI 默认走 ViewModel。
+- Context：`context::Store` + Agent 外部 context 构造。
+- Workspace：`workspace::WorkspaceManager` git worktree 生命周期。
+- 审计：`EventLog` NDJSON、`ArtifactStore` 内容引用。
+- 原有 context/session、压缩、审批、TUI、服务器模式保持。
 
-### 下一步（按优先级）
+### 下一步
 
-1. `SlotConfig` 加载（本地/server/slots.json 或独立配置），`/slots` 查看；
-2. API Adapter：给 `ApiClient` 增加 base_url/key/model/context_limit，复用
-   Agent 工具循环；
-3. Process Adapter：stdin/stdout JSON envelope、超时、stderr 映射、统一展示；
-4. Scheduler + Binding：按任务能力/预算/负载选择槽和 ContextView；
-5. `/bind` / `/unbind`，以及指定 compression 的调试命令；
-6. 第三种外部 Adapter 接口的插件注册。
+1. ApprovalService + UserIntent：把 `AgentUi` 的旧 observer/命令代码移出 shell；
+2. `FanOutVerifyFlow`（N worker → verifier → merge）并接入 Scheduler/worktree；
+3. 配置驱动 FlowPlan、LLM triage、远程 agent 协议 schema/鉴权；
+4. 多视图/审计 UI、事件日志接入任务生命周期；
+5. context binding 接入 CLI/app（task/session 显式绑定）。
 
 ## 7. 设计约束
 

@@ -407,8 +407,11 @@ Tree read_tree(const std::string & dir) {
     return read_tree_at(fs::u8path(dir));
 }
 
-bool apply_project_harness(AgentConfig & cfg, std::string & sys_prompt) {
-    const fs::path dir = fs::current_path() / ".turbo-agent" / "harness";
+bool apply_project_harness(AgentConfig & cfg, std::string & sys_prompt,
+                           const std::string & workspace) {
+    const fs::path base = workspace.empty() ? fs::current_path()
+                                            : fs::u8path(workspace);
+    const fs::path dir = base / ".turbo-agent" / "harness";
     Tree tree = read_tree_at(dir);
     if (tree.empty()) {
         return false;
@@ -425,6 +428,10 @@ bool apply_project_harness(AgentConfig & cfg, std::string & sys_prompt) {
         cfg.skills_dir = (dir / "skills").u8string();
     }
     return true;
+}
+
+bool apply_project_harness(AgentConfig & cfg, std::string & sys_prompt) {
+    return apply_project_harness(cfg, sys_prompt, std::string());
 }
 
 namespace {

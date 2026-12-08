@@ -11,8 +11,33 @@ const char * C_YELLOW = "\x1b[33m";
 
 } // namespace
 
+void PlainObserver::on_fast_reply_delta(const std::string & text) {
+    if (text.empty()) {
+        return;
+    }
+    if (!fast_active_) {
+        fputs("\n\x1b[38;2;198;120;221m⚡ 快速回应:\x1b[0m ", stdout);
+        fast_active_ = true;
+        fast_text_.clear();
+    }
+    fputs(text.c_str(), stdout);
+    fast_text_ += text;
+    fflush(stdout);
+}
+
 void PlainObserver::on_fast_reply(const std::string & text) {
     if (text.empty()) {
+        return;
+    }
+    if (fast_active_) {
+        if (text.size() > fast_text_.size() &&
+            text.compare(0, fast_text_.size(), fast_text_) == 0) {
+            fputs(text.c_str() + fast_text_.size(), stdout);
+        }
+        fputs("\n", stdout);
+        fast_active_ = false;
+        fast_text_.clear();
+        fflush(stdout);
         return;
     }
     fprintf(stdout, "\n\x1b[38;2;198;120;221m⚡ 快速回应:\x1b[0m %s\n", text.c_str());
@@ -22,6 +47,11 @@ void PlainObserver::on_fast_reply(const std::string & text) {
 void PlainObserver::on_reasoning_delta(const std::string & text) {
     if (text.empty()) {
         return;
+    }
+    if (fast_active_) {
+        fputs("\n", stdout);
+        fast_active_ = false;
+        fast_text_.clear();
     }
     if (!in_reasoning_) {
         fputs(C_DIM, stdout);
@@ -34,6 +64,11 @@ void PlainObserver::on_reasoning_delta(const std::string & text) {
 void PlainObserver::on_content_delta(const std::string & text) {
     if (text.empty()) {
         return;
+    }
+    if (fast_active_) {
+        fputs("\n", stdout);
+        fast_active_ = false;
+        fast_text_.clear();
     }
     if (in_reasoning_) {
         fputs(C_RESET, stdout);

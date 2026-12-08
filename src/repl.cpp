@@ -83,6 +83,7 @@ const std::vector<ReplCommandInfo> & repl_commands() {
         {"/serverlog", "[lines]",  "show the tail of the llama-server log"},
         {"/thinking",  "",         "expand/collapse the last reasoning block"},
         {"/shutdown",  "",         "stop the local server and exit the client"},
+        {"/update",    "",         "download the latest release and exit"},
         {"/exit",      "",         "quit the REPL (alias /quit)"},
     };
     return cmds;
@@ -126,6 +127,16 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
         r.output = services.shutdown_server ? services.shutdown_server()
                                             : "server shutdown unavailable";
         r.exit = true;
+    } else if (cmd == "/update") {
+        if (services.update_self) {
+            const bool spawned = services.update_self();
+            r.output = spawned
+                ? "正在退出客户端并启动自动更新..."
+                : "自动更新启动失败，请检查 client update.ps1";
+            r.exit = spawned;
+        } else {
+            r.output = "自动更新不可用";
+        }
     } else if (cmd == "/exit" || cmd == "/quit") {
         r.exit = true;
     } else if (cmd == "/new" || cmd == "/clear") {
