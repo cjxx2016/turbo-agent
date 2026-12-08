@@ -19,15 +19,23 @@ std::string cwd;
 namespace {
 
 std::atomic<bool> * g_cancel = nullptr;
-
-struct CheckpointState {
-    std::mutex mu;
-    bool active = false;
-    std::filesystem::path workspace;
-    std::filesystem::path root;
-};
-
 CheckpointState g_checkpoint;
+
+bool cancelled(const Context & ctx) {
+    return ctx.cancel != nullptr && ctx.cancel->load();
+}
+
+bool cancelled_legacy() {
+    return g_cancel != nullptr && g_cancel->load();
+}
+
+Context & legacy_context() {
+    thread_local Context ctx;
+    ctx.workspace = cwd;
+    ctx.cancel = g_cancel;
+    ctx.checkpoint = &g_checkpoint;
+    return ctx;
+}
 
 } // namespace
 
@@ -36,7 +44,7 @@ void set_cancel_flag(std::atomic<bool> * flag) {
 }
 
 bool cancel_requested() {
-    return g_cancel != nullptr && g_cancel->load();
+    return cancelled_legacy();
 }
 
 namespace {
@@ -76,13 +84,31 @@ std::string oem_to_utf8(const std::string & s) {
     return wu8(wide);
 }
 
-std::wstring abs_path(const std::string & path) {
-    std::wstring w = u8w(path);
+bool is_absolute_path(const std::string & path) {
+    return (path.size() >= 2 && std::isalpha((unsigned char) path[0]) && path[1] == ':') ||
+           (path.size() >= 2 && (path[0] == '\\' || path[0] == '/') &&
+            (path[1] == '\\' || path[1] == '/'));
+}
+
+std::wstring abs_path(const std::string & workspace, const std::string & path) {
+    std::string candidate = path;
+    if (!workspace.empty() && !path.empty() && !is_absolute_path(path)) {
+        candidate = workspace;
+        if (candidate.back() != '\\' && candidate.back() != '/') {
+            candidate += '\\';
+        }
+        candidate += path;
+    }
+    std::wstring w = u8w(candidate);
     wchar_t buf[4096];
     if (GetFullPathNameW(w.c_str(), 4096, buf, nullptr)) {
         return buf;
     }
     return w;
+}
+
+std::wstring abs_path(const std::string & path) {
+    return abs_path(std::string(), path);
 }
 
 bool read_whole_file(const std::wstring & wpath, std::string & out) {
@@ -134,19 +160,20 @@ bool create_parent_dirs(const std::wstring & wpath) {
 // Copy the pre-image of a file once per task checkpoint. This is deliberately
 // limited to file-tool writes; run_command side effects are owned by the
 // command, not silently snapshotted as the whole workspace.
-void backup_before_write(const std::string & path) {
-    std::lock_guard<std::mutex> lock(g_checkpoint.mu);
-    if (!g_checkpoint.active) {
+void backup_before_write(CheckpointState & state, const std::string & workspace,
+                         const std::string & path) {
+    std::lock_guard<std::mutex> lock(state.mu);
+    if (!state.active) {
         return;
     }
     try {
-        const std::filesystem::path target(abs_path(path));
+        const std::filesystem::path target(abs_path(workspace, path));
         std::error_code ec;
         std::filesystem::path canonical = std::filesystem::weakly_canonical(target, ec);
         if (ec) {
             canonical = target;
         }
-        const std::filesystem::path rel = canonical.lexically_relative(g_checkpoint.workspace);
+        const std::filesystem::path rel = canonical.lexically_relative(state.workspace);
         if (rel.empty() || rel == L".") {
             return;
         }
@@ -157,7 +184,7 @@ void backup_before_write(const std::string & path) {
         if (rel_name.rfind(L".turbo-agent", 0) == 0) {
             return; // do not back up our own metadata/checkpoints
         }
-        const std::filesystem::path backup = g_checkpoint.root / L"files" / rel;
+        const std::filesystem::path backup = state.root / L"files" / rel;
         if (std::filesystem::exists(backup, ec)) {
             return; // first pre-image wins
         }
@@ -168,7 +195,7 @@ void backup_before_write(const std::string & path) {
                 return;
             }
         }
-        std::ofstream manifest(g_checkpoint.root / L"manifest.txt",
+        std::ofstream manifest(state.root / L"manifest.txt",
                                std::ios::app | std::ios::binary);
         if (manifest) {
             manifest << (existed ? "M\t" : "N\t") << rel.u8string() << "\n";
@@ -226,9 +253,10 @@ std::string truncate_middle(const std::string & s, size_t max_bytes) {
     return s.substr(0, head) + marker + s.substr(s.size() - tail);
 }
 
-std::string read_file(const std::string & path, int offset, int limit, std::string & err) {
+std::string read_file(Context & ctx, const std::string & path, int offset, int limit,
+                      std::string & err) {
     std::string data;
-    if (!read_whole_file(abs_path(path), data)) {
+    if (!read_whole_file(abs_path(ctx.workspace, path), data)) {
         err = "cannot read file: " + path + " (missing, locked, or > 8MB)";
         return "";
     }
@@ -269,10 +297,13 @@ std::string read_file(const std::string & path, int offset, int limit, std::stri
     return truncate_middle(out, 96 * 1024);
 }
 
-bool write_file(const std::string & path, const std::string & content, std::string & err) {
-    std::wstring wpath = abs_path(path);
+bool write_file(Context & ctx, const std::string & path, const std::string & content,
+                std::string & err) {
+    std::wstring wpath = abs_path(ctx.workspace, path);
     create_parent_dirs(wpath);
-    backup_before_write(path);
+    if (ctx.checkpoint) {
+        backup_before_write(*ctx.checkpoint, ctx.workspace, path);
+    }
     // Write to a sibling, then atomically replace the target. A crash in the
     // middle of a large write can no longer leave a truncated source file.
     const std::wstring tmp = wpath + L".tmp." +
@@ -312,10 +343,13 @@ bool write_file(const std::string & path, const std::string & content, std::stri
     return true;
 }
 
-bool append_file(const std::string & path, const std::string & content, std::string & err) {
-    std::wstring wpath = abs_path(path);
+bool append_file(Context & ctx, const std::string & path, const std::string & content,
+                 std::string & err) {
+    std::wstring wpath = abs_path(ctx.workspace, path);
     create_parent_dirs(wpath);
-    backup_before_write(path);
+    if (ctx.checkpoint) {
+        backup_before_write(*ctx.checkpoint, ctx.workspace, path);
+    }
     HANDLE f = CreateFileW(wpath.c_str(), FILE_APPEND_DATA, 0, nullptr, OPEN_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) {
@@ -337,14 +371,15 @@ bool append_file(const std::string & path, const std::string & content, std::str
     return true;
 }
 
-std::string edit_file(const std::string & path, const std::string & old_text,
-                      const std::string & new_text, bool replace_all, std::string & err) {
+std::string edit_file(Context & ctx, const std::string & path,
+                      const std::string & old_text, const std::string & new_text,
+                      bool replace_all, std::string & err) {
     if (old_text.empty()) {
         err = "old_text must not be empty";
         return "";
     }
     std::string data;
-    if (!read_whole_file(abs_path(path), data)) {
+    if (!read_whole_file(abs_path(ctx.workspace, path), data)) {
         err = "cannot read file: " + path;
         return "";
     }
@@ -427,17 +462,17 @@ std::string edit_file(const std::string & path, const std::string & old_text,
     if (data_crlf) {
         out = to_crlf(out);
     }
-    if (!write_file(path, out, err)) {
+    if (!write_file(ctx, path, out, err)) {
         return "";
     }
     return "replaced " + std::to_string(replaced) + " occurrence(s) in " + path +
            (normalized ? " (line endings normalized)" : "");
 }
 
-std::string list_dir(const std::string & path) {
-    std::string target = path.empty() ? cwd : path;
+std::string list_dir(Context & ctx, const std::string & path) {
+    std::string target = path.empty() ? ctx.workspace : path;
     WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW((abs_path(target) + L"\\*").c_str(), &fd);
+    HANDLE h = FindFirstFileW((abs_path(ctx.workspace, target) + L"\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
         return "error: cannot list " + target + " (err " + std::to_string(GetLastError()) + ")";
     }
@@ -470,19 +505,20 @@ std::string list_dir(const std::string & path) {
     return out;
 }
 
-std::string search_text(const std::string & root, const std::string & pattern, int max_results) {
+std::string search_text(Context & ctx, const std::string & root,
+                        const std::string & pattern, int max_results) {
     static const char * skip_dirs[] = {
         ".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv",
         "dist", "target", ".cache", "vendor",
     };
-    std::string start = root.empty() ? cwd : root;
+    std::string start = root.empty() ? ctx.workspace : root;
     std::string pat = to_lower(pattern);
     if (pat.empty()) {
         return "error: empty pattern";
     }
     // a file path searches that file; the directory walk below would find nothing
     {
-        const std::wstring wstart = abs_path(start);
+        const std::wstring wstart = abs_path(ctx.workspace, start);
         const DWORD attrs = GetFileAttributesW(wstart.c_str());
         if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
             std::string data;
@@ -513,7 +549,7 @@ std::string search_text(const std::string & root, const std::string & pattern, i
             return found.empty() ? "no matches" : found;
         }
     }
-    std::vector<std::wstring> stack{ abs_path(start) };
+    std::vector<std::wstring> stack{ abs_path(ctx.workspace, start) };
     std::string out;
     int results = 0, visited = 0;
 
@@ -591,7 +627,8 @@ std::string search_text(const std::string & root, const std::string & pattern, i
     return truncate_middle(out, 48 * 1024);
 }
 
-std::string find_files(const std::string & root, const std::string & pattern, int max_results) {
+std::string find_files(Context & ctx, const std::string & root,
+                       const std::string & pattern, int max_results) {
     static const char * skip_dirs[] = {
         ".git", ".svn", ".hg", "node_modules", "__pycache__", ".venv", "venv",
         "dist", "target", ".cache", "vendor",
@@ -599,7 +636,8 @@ std::string find_files(const std::string & root, const std::string & pattern, in
     if (pattern.empty()) {
         return "error: empty pattern";
     }
-    std::vector<std::wstring> stack{ abs_path(root.empty() ? cwd : root) };
+    std::vector<std::wstring> stack{
+        abs_path(ctx.workspace, root.empty() ? ctx.workspace : root)};
     std::string out;
     int results = 0, visited = 0;
 
@@ -646,11 +684,12 @@ std::string find_files(const std::string & root, const std::string & pattern, in
     return truncate_middle(out, 48 * 1024);
 }
 
-std::string run_command(const std::string & cmd, int timeout_ms) {
-    return run_command_cap(cmd, timeout_ms, 16384);
+std::string run_command(Context & ctx, const std::string & cmd, int timeout_ms) {
+    return run_command_cap(ctx, cmd, timeout_ms, 16384);
 }
 
-std::string run_command_cap(const std::string & cmd, int timeout_ms, size_t cap) {
+std::string run_command_cap(Context & ctx, const std::string & cmd, int timeout_ms,
+                           size_t cap) {
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -675,11 +714,11 @@ std::string run_command_cap(const std::string & cmd, int timeout_ms, size_t cap)
     si.hStdInput = in_rd;
 
     PROCESS_INFORMATION pi{};
-    std::wstring wdir = u8w(cwd);
+    std::wstring wdir = u8w(ctx.workspace);
     HANDLE job = CreateJobObjectW(nullptr, nullptr);
     BOOL ok = CreateProcessW(nullptr, &wcmd[0], nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW | CREATE_SUSPENDED,
-                             nullptr, wdir.c_str(), &si, &pi);
+                             nullptr, ctx.workspace.empty() ? nullptr : wdir.c_str(), &si, &pi);
     CloseHandle(out_wr);
     CloseHandle(in_rd);
     CloseHandle(in_wr);
@@ -705,7 +744,7 @@ std::string run_command_cap(const std::string & cmd, int timeout_ms, size_t cap)
     bool timed_out = false;
     bool canceled = false;
     while (true) {
-        if (cancel_requested()) {
+        if (cancelled(ctx)) {
             if (job) {
                 TerminateJobObject(job, 1);
             } else {
@@ -776,7 +815,8 @@ std::string detect_msvc_env() {
     if (GetFileAttributesA(vswhere.c_str()) == INVALID_FILE_ATTRIBUTES) {
         return "";
     }
-    std::string out = run_command_cap("\"" + vswhere + "\" -latest -products * -property installationPath",
+    std::string out = run_command_cap(legacy_context(),
+                                      "\"" + vswhere + "\" -latest -products * -property installationPath",
                                       10000, 4096);
     if (out.find("[exit code 0]") == std::string::npos) {
         return "";
@@ -806,11 +846,11 @@ std::string detect_msvc_env() {
     return vcvars;
 }
 
-bool read_text_for_diff(const std::string & path, size_t max_bytes,
+bool read_text_for_diff(Context & ctx, const std::string & path, size_t max_bytes,
                         std::string & out) {
     out.clear();
     std::string data;
-    if (!read_whole_file(abs_path(path), data)) {
+    if (!read_whole_file(abs_path(ctx.workspace, path), data)) {
         return false;
     }
     if (data.size() > max_bytes || is_binary(data)) {
@@ -821,7 +861,8 @@ bool read_text_for_diff(const std::string & path, size_t max_bytes,
 }
 
 bool apply_env_script(const std::string & script) {
-    std::string out = run_command_cap("call \"" + script + "\" >nul 2>&1 && set", 60000, 65536);
+    std::string out = run_command_cap(legacy_context(),
+                                      "call \"" + script + "\" >nul 2>&1 && set", 60000, 65536);
     if (out.find("[exit code 0]") == std::string::npos) {
         return false;
     }
@@ -1030,8 +1071,9 @@ std::string git_root(const std::string & cwd) {
     if (!safe(cwd)) {
         return {};
     }
+    Context run_ctx(cwd);
     const std::string r = run_command_cap(
-        "git -C \"" + cwd + "\" rev-parse --show-toplevel", 8000, 4096);
+        run_ctx, "git -C \"" + cwd + "\" rev-parse --show-toplevel", 8000, 4096);
     if (r.find("[exit code 0]") == std::string::npos) {
         return {};
     }
@@ -1055,8 +1097,9 @@ std::string git_branch(const std::string & cwd) {
     if (!safe(cwd)) {
         return {};
     }
+    Context run_ctx(cwd);
     const std::string r = run_command_cap(
-        "git -C \"" + cwd + "\" branch --show-current", 8000, 4096);
+        run_ctx, "git -C \"" + cwd + "\" branch --show-current", 8000, 4096);
     if (r.find("[exit code 0]") == std::string::npos) {
         return {};
     }
@@ -1073,8 +1116,9 @@ std::string git_branch(const std::string & cwd) {
     return line;
 }
 
-std::string git_run(const std::string & action, const std::string & path,
-                    bool staged, const std::string & message,
+std::string git_run(Context & ctx, const std::string & action,
+                    const std::string & path, bool staged,
+                    const std::string & message,
                     const std::vector<std::string> & paths) {
     auto safe = [](const std::string & s) {
         return s.find_first_of("\r\n\"%") == std::string::npos;
@@ -1082,14 +1126,14 @@ std::string git_run(const std::string & action, const std::string & path,
     auto quote = [](const std::string & s) {
         return "\"" + s + "\"";
     };
-    const std::string cwd = tools::cwd;
+    const std::string & cwd = ctx.workspace;
     if (cwd.empty() || !safe(cwd)) {
         return "error: invalid git working directory";
     }
     const std::string base = "git -C " + quote(cwd) + " ";
     const std::string act = to_lower(action);
     if (act == "status") {
-        return run_command_cap(base + "status --short --branch", 30000, 48 * 1024);
+        return run_command_cap(ctx, base + "status --short --branch", 30000, 48 * 1024);
     }
     if (act == "diff") {
         std::string cmd = base + "diff ";
@@ -1102,10 +1146,10 @@ std::string git_run(const std::string & action, const std::string & path,
             }
             cmd += "-- " + quote(path);
         }
-        return run_command_cap(cmd, 30000, 48 * 1024);
+        return run_command_cap(ctx, cmd, 30000, 48 * 1024);
     }
     if (act == "log") {
-        return run_command_cap(base + "log --oneline -n 20", 30000, 48 * 1024);
+        return run_command_cap(ctx, base + "log --oneline -n 20", 30000, 48 * 1024);
     }
     if (act == "commit") {
         if (message.empty()) {
@@ -1124,11 +1168,11 @@ std::string git_run(const std::string & action, const std::string & path,
             }
             add += " " + quote(p);
         }
-        std::string r = run_command_cap(add, 60000, 16 * 1024);
+        std::string r = run_command_cap(ctx, add, 60000, 16 * 1024);
         if (r.find("[exit code 0]") == std::string::npos) {
             return "git add failed:\n" + r;
         }
-        r = run_command_cap(base + "commit -m " + quote(message), 120000, 32 * 1024);
+        r = run_command_cap(ctx, base + "commit -m " + quote(message), 120000, 32 * 1024);
         return r;
     }
     return "error: unknown git action '" + action + "' (use status, diff, log or commit)";
@@ -1306,7 +1350,8 @@ std::string web_search(const std::string & query, int max_results) {
     return truncate_middle(out, 48 * 1024);
 }
 
-bool begin_checkpoint(const std::string & workspace, std::string & err) {
+bool begin_checkpoint_state(CheckpointState & state, const std::string & workspace,
+                            std::string & err) {
     try {
         std::filesystem::path ws = std::filesystem::u8path(workspace);
         std::error_code ec;
@@ -1330,10 +1375,10 @@ bool begin_checkpoint(const std::string & workspace, std::string & err) {
         }
         std::ofstream latest(base / "LATEST", std::ios::binary | std::ios::trunc);
         latest << name;
-        std::lock_guard<std::mutex> lock(g_checkpoint.mu);
-        g_checkpoint.active = true;
-        g_checkpoint.workspace = ws;
-        g_checkpoint.root = root;
+        std::lock_guard<std::mutex> lock(state.mu);
+        state.active = true;
+        state.workspace = ws.u8string();
+        state.root = root;
         return true;
     } catch (const std::exception & e) {
         err = std::string("checkpoint failed: ") + e.what();
@@ -1344,13 +1389,33 @@ bool begin_checkpoint(const std::string & workspace, std::string & err) {
     }
 }
 
+bool begin_checkpoint(Context & ctx, std::string & err) {
+    if (!ctx.checkpoint) {
+        err = "checkpoint state is not bound";
+        return false;
+    }
+    return begin_checkpoint_state(*ctx.checkpoint, ctx.workspace, err);
+}
+
+bool begin_checkpoint(const std::string & workspace, std::string & err) {
+    return begin_checkpoint_state(g_checkpoint, workspace, err);
+}
+
+void end_checkpoint(Context & ctx) {
+    if (!ctx.checkpoint) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(ctx.checkpoint->mu);
+    ctx.checkpoint->active = false;
+}
+
 void end_checkpoint() {
     std::lock_guard<std::mutex> lock(g_checkpoint.mu);
     g_checkpoint.active = false;
 }
 
-bool restore_last_checkpoint(const std::string & workspace, int & restored,
-                             int & removed, std::string & err) {
+bool restore_last_checkpoint_impl(const std::string & workspace, int & restored,
+                                  int & removed, std::string & err) {
     restored = 0;
     removed = 0;
     try {
@@ -1431,6 +1496,66 @@ bool restore_last_checkpoint(const std::string & workspace, int & restored,
         err = "restore failed";
         return false;
     }
+}
+
+bool restore_last_checkpoint(Context & ctx, int & restored, int & removed,
+                             std::string & err) {
+    return restore_last_checkpoint_impl(ctx.workspace, restored, removed, err);
+}
+
+bool restore_last_checkpoint(const std::string & workspace, int & restored,
+                             int & removed, std::string & err) {
+    return restore_last_checkpoint_impl(workspace, restored, removed, err);
+}
+
+// ---- legacy context-free overloads ---------------------------------------
+std::string read_file(const std::string & path, int offset, int limit, std::string & err) {
+    return read_file(legacy_context(), path, offset, limit, err);
+}
+
+bool write_file(const std::string & path, const std::string & content, std::string & err) {
+    return write_file(legacy_context(), path, content, err);
+}
+
+bool append_file(const std::string & path, const std::string & content, std::string & err) {
+    return append_file(legacy_context(), path, content, err);
+}
+
+std::string edit_file(const std::string & path, const std::string & old_text,
+                      const std::string & new_text, bool replace_all, std::string & err) {
+    return edit_file(legacy_context(), path, old_text, new_text, replace_all, err);
+}
+
+std::string list_dir(const std::string & path) {
+    return list_dir(legacy_context(), path);
+}
+
+std::string search_text(const std::string & root, const std::string & pattern,
+                        int max_results) {
+    return search_text(legacy_context(), root, pattern, max_results);
+}
+
+std::string find_files(const std::string & root, const std::string & pattern,
+                       int max_results) {
+    return find_files(legacy_context(), root, pattern, max_results);
+}
+
+std::string run_command(const std::string & cmd, int timeout_ms) {
+    return run_command(legacy_context(), cmd, timeout_ms);
+}
+
+std::string run_command_cap(const std::string & cmd, int timeout_ms, size_t cap) {
+    return run_command_cap(legacy_context(), cmd, timeout_ms, cap);
+}
+
+bool read_text_for_diff(const std::string & path, size_t max_bytes, std::string & out) {
+    return read_text_for_diff(legacy_context(), path, max_bytes, out);
+}
+
+std::string git_run(const std::string & action, const std::string & path,
+                    bool staged, const std::string & message,
+                    const std::vector<std::string> & paths) {
+    return git_run(legacy_context(), action, path, staged, message, paths);
 }
 
 } // namespace tools

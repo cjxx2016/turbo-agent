@@ -121,6 +121,9 @@ void Screen::append_content(const std::string & utf8) {
     if (utf8.empty()) {
         return;
     }
+    if (fast_reply_active_) {
+        commit_fast_reply();
+    }
     partial_ += sanitize_utf8(utf8);
     if (partial_.size() > 512 * 1024) {
         partial_.erase(0, partial_.size() - 256 * 1024);
@@ -143,6 +146,9 @@ void Screen::append_content(const std::string & utf8) {
 void Screen::append_reasoning(const std::string & utf8) {
     if (utf8.empty()) {
         return;
+    }
+    if (fast_reply_active_) {
+        commit_fast_reply();
     }
     reasoning_ += sanitize_utf8(utf8);
     if (reasoning_.size() > 512 * 1024) {
@@ -174,6 +180,9 @@ void Screen::finalize_thinking(double seconds) {
 }
 
 void Screen::commit_partial() {
+    if (fast_reply_active_) {
+        commit_fast_reply();
+    }
     if (partial_.empty()) {
         return;
     }
@@ -191,6 +200,8 @@ void Screen::commit_partial() {
 
 void Screen::clear_turn() {
     partial_.clear();
+    fast_reply_.clear();
+    fast_reply_active_ = false;
     in_code_ = false;
     reasoning_.clear();
     thinking_active_ = false;
@@ -229,6 +240,8 @@ bool Screen::expand_last_reasoning() {
 void Screen::clear_transcript() {
     transcript_.clear();
     partial_.clear();
+    fast_reply_.clear();
+    fast_reply_active_ = false;
     reasoning_.clear();
     thinking_blocks_.clear();
     thinking_active_ = false;
@@ -506,6 +519,67 @@ void Screen::full_render(std::string & out) {
     tail_height_ = 0;
     render_tail(out, tail);
     pending_from_ = transcript_.size();
+}
+
+void Screen::append_fast_reply(const std::string & utf8) {
+    if (utf8.empty()) {
+        return;
+    }
+    fast_reply_ += sanitize_utf8(utf8);
+    if (!fast_reply_active_) {
+        full_ = true;
+    }
+    fast_reply_active_ = true;
+    dirty_ = true;
+}
+
+void Screen::commit_fast_reply() {
+    if (!fast_reply_active_) {
+        return;
+    }
+    if (!fast_reply_.empty()) {
+        commit_line("⚡ " + fast_reply_, Style::Accent);
+    }
+    fast_reply_.clear();
+    fast_reply_active_ = false;
+    full_ = true;
+    dirty_ = true;
+}
+
+void Screen::finish_fast_reply(const std::string & final_text) {
+    if (!fast_reply_active_) {
+        if (!final_text.empty()) {
+            commit_text("⚡ " + final_text, Style::Accent);
+            full_ = true;
+            dirty_ = true;
+        }
+        return;
+    }
+    if (!final_text.empty()) {
+        fast_reply_ = sanitize_utf8(final_text);
+    }
+    commit_fast_reply();
+}
+
+std::vector<std::string> Screen::build_fast_lines() const {
+    std::vector<std::string> out;
+    if (!fast_reply_active_ || fast_reply_.empty()) {
+        return out;
+    }
+    const int width = std::max(8, cols_ - 8);
+    std::wstring text = sanitize(utf8_to_wstring(fast_reply_));
+    const size_t nl = text.rfind(L'\n');
+    if (nl != std::wstring::npos) {
+        text = text.substr(nl + 1);
+    }
+    const int total = text_width(text);
+    std::wstring shown = text;
+    if (total > width) {
+        const int tail_width = std::max(4, width - 3);
+        shown = L".. " + slice_cells(text, total - tail_width, tail_width);
+    }
+    out.push_back(theme_.paint(Style::Accent, "⚡ " + wstring_to_utf8(shown)));
+    return out;
 }
 
 std::vector<std::string> Screen::build_partial_lines() const {
@@ -910,6 +984,7 @@ std::vector<std::string> Screen::build_tail() const {
     auto menu = build_menu_lines();
     auto approval = build_approval_lines();
     auto thinking = build_thinking_lines();
+    auto fast = build_fast_lines();
     auto partial = build_partial_lines();
 
     // Keep the thinking status visually separated from the latest output.
@@ -922,7 +997,7 @@ std::vector<std::string> Screen::build_tail() const {
     const int limit = rows_ - 1;
     auto total = [&]() {
         // status line + one blank line above and below it
-        return (int) (partial.size() + thinking.size() + 3 + menu.size() +
+        return (int) (fast.size() + partial.size() + thinking.size() + 3 + menu.size() +
                       approval.size() + input_box.size());
     };
     // trim by priority: thinking body -> thinking header -> menu -> old partial
@@ -933,6 +1008,8 @@ std::vector<std::string> Screen::build_tail() const {
             thinking.clear();
         } else if (!menu.empty()) {
             menu.pop_back();
+        } else if (!fast.empty()) {
+            fast.clear();
         } else if (!partial.empty()) {
             partial.erase(partial.begin());
         } else {
@@ -940,6 +1017,7 @@ std::vector<std::string> Screen::build_tail() const {
         }
     }
 
+    tail.insert(tail.end(), fast.begin(), fast.end());
     tail.insert(tail.end(), partial.begin(), partial.end());
     tail.insert(tail.end(), thinking.begin(), thinking.end());
     tail.push_back("");

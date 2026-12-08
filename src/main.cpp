@@ -1,10 +1,17 @@
 #include "agent.h"
+#include "app/flow_runner.h"
+#include "app/task_executor.h"
+#include "app/update_launcher.h"
+#include "context/store.h"
+#include "plain_observer.h"
+#include "presentation/plain_view.h"
 #include "repl.h"
 #include "server_control.h"
 #include "tools.h"
 #include "ui/agent_ui.h"
 #include "ui/log_tail.h"
 #include "ui/terminal.h"
+#include "version.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -15,6 +22,8 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -177,7 +186,7 @@ bool read_line_utf8(std::string & out) {
 
 void print_help() {
     printf(
-        "turbo-agent - fast local coding agent for llama-server\n"
+        "turbo-agent " TURBO_AGENT_VERSION " - fast local coding agent for llama-server\n"
         "\n"
         "usage: turbo-agent [options] [--task \"one-shot task\"]\n"
         "  --url HOST:PORT   server address        (default 127.0.0.1:9001)\n"
@@ -190,6 +199,7 @@ void print_help() {
         "  --budget N        context token budget  (default: n_ctx - max_tokens - 1024)\n"
         "  --keep N          recent msgs kept on compact (default 6)\n"
         "  --max-iters N     tool loop cap         (default 32)\n"
+        "  --flow NAME       orchestration flow (single; TUI or one-shot)\n"
         "  --harness2        recursive harness refinement for one-shot tasks\n"
         "  --harness-k N     task-level recursion budget (default 1, max 5)\n"
         "  --harness-mode M  parallel or sequential (default parallel)\n"
@@ -314,8 +324,20 @@ std::string plain_status(Agent & agent, const std::string & host, int port,
 }
 
 int run_plain_repl(Agent & agent, const std::string & host, int port,
-                   const std::string & log_path) {
+                   const std::string & log_path, bool flow_mode) {
     install_plain_approval(agent);
+    std::unique_ptr<presentation::PlainViewModelView> plain_view;
+    std::unique_ptr<app::TaskExecutor> executor;
+    if (flow_mode) {
+        plain_view = std::make_unique<presentation::PlainViewModelView>(std::cout);
+        presentation::PlainViewModelView * view = plain_view.get();
+        executor = std::make_unique<app::FlowTaskExecutor>(
+            agent, nullptr,
+            [](const policy::Request & req) { return plain_approval(req); },
+            [view](const presentation::ViewModel & model) { view->consume(model); });
+    } else {
+        executor = std::make_unique<app::AgentTaskExecutor>(agent);
+    }
     ReplServices svc;
     svc.server_log = [log_path](const std::string & arg) {
         return tail_arg(log_path, arg);
@@ -358,6 +380,14 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
         }
         return "server shutdown failed: " + err;
     };
+    svc.update_self = []() {
+        std::string err;
+        if (!app::spawn_self_update(err)) {
+            std::fprintf(stderr, "[update] %s\n", err.c_str());
+            return false;
+        }
+        return true;
+    };
 
     printf("type a task, or /help\n\n");
     std::string line;
@@ -381,7 +411,7 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
             continue;
         }
         try {
-            agent.run_task(line);
+            executor->run(line);
         } catch (const std::exception & e) {
             fprintf(stderr, "[error] %s\n", e.what());
         }
@@ -392,7 +422,7 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
 }
 
 int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
-            const std::string & one_shot_task, bool one_shot) {
+            const std::string & one_shot_task, bool one_shot, bool flow_mode) {
     ui::AgentUi ui(std::move(opts));
     std::string err;
     if (!ui.start(err)) {
@@ -403,7 +433,19 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     agent.approval_handler = [&ui](const policy::Request & req) {
         return ui.request_approval(req);
     };
-    ui.set_cancel_handler([&agent]() { agent.cancel(); });
+    std::unique_ptr<app::TaskExecutor> executor;
+    // The interactive TUI is a ViewModel shell: task execution always goes
+    // through the flow kernel, while input/approval remain shell concerns.
+    app::FlowTaskExecutor::ViewModelSink view_sink =
+        [&ui](const presentation::ViewModel & model) {
+            ui.consume_view_model(model);
+        };
+    executor.reset(new app::FlowTaskExecutor(
+        agent, nullptr,
+        [&ui](const policy::Request & req) { return ui.request_approval(req); },
+        view_sink));
+    (void) flow_mode;
+    ui.set_cancel_handler([&executor]() { executor->cancel(); });
     ui.show_system(banner, false);
 
     ReplServices svc;
@@ -455,11 +497,19 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         }
         return "server shutdown failed: " + err;
     };
+    svc.update_self = []() {
+        std::string err;
+        if (!app::spawn_self_update(err)) {
+            std::fprintf(stderr, "[update] %s\n", err.c_str());
+            return false;
+        }
+        return true;
+    };
 
     if (one_shot) {
         ui.echo_user(one_shot_task);
         try {
-            agent.run_task(one_shot_task);
+            executor->run(one_shot_task);
         } catch (const std::exception & e) {
             ui.show_system(std::string("[error] ") + e.what(), true);
         }
@@ -492,7 +542,7 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             break;
         }
         try {
-            agent.run_task(line);
+            executor->run(line);
         } catch (const std::exception & e) {
             ui.show_system(std::string("[error] ") + e.what(), true);
         }
@@ -522,6 +572,7 @@ int main(int argc, char ** argv) {
     std::string env_script_opt;
     bool no_env = false;
     bool harness2 = false;
+    std::string flow_opt;
     bool plain_flag = false;
     bool no_color = false;
     bool no_warmup = false;
@@ -540,7 +591,10 @@ int main(int argc, char ** argv) {
             }
             return args[++i];
         };
-        if (a == "-h" || a == "--help") {
+        if (a == "--version" || a == "-V") {
+            printf("%s\n", TURBO_AGENT_VERSION);
+            return 0;
+        } else if (a == "-h" || a == "--help") {
             print_help();
             return 0;
         } else if (a == "--url") {
@@ -596,6 +650,8 @@ int main(int argc, char ** argv) {
             cfg.keep_recent = atoi(next("--keep").c_str());
         } else if (a == "--max-iters") {
             cfg.max_iters = atoi(next("--max-iters").c_str());
+        } else if (a == "--flow") {
+            flow_opt = next("--flow");
         } else if (a == "--harness2") {
             harness2 = true;
         } else if (a == "--harness-k") {
@@ -674,6 +730,17 @@ int main(int argc, char ** argv) {
         }
     }
 
+    if (!flow_opt.empty()) {
+        if (flow_opt != "single") {
+            fprintf(stderr, "invalid --flow '%s' (expected single)\n", flow_opt.c_str());
+            return 2;
+        }
+        if (harness2) {
+            fprintf(stderr, "--flow and --harness2 cannot be combined\n");
+            return 2;
+        }
+    }
+
     if (!cwd_opt.empty()) {
         std::wstring w((size_t) MultiByteToWideChar(CP_UTF8, 0, cwd_opt.data(), (int) cwd_opt.size(), nullptr, 0), L'\0');
         MultiByteToWideChar(CP_UTF8, 0, cwd_opt.data(), (int) cwd_opt.size(), &w[0], (int) w.size());
@@ -702,7 +769,12 @@ int main(int argc, char ** argv) {
         }
     }
 
-    Agent agent(cfg);
+    context::Store context_store;
+    const std::string session_dir = cfg.sessions_dir.empty()
+        ? (std::filesystem::u8path(tools::cwd) / ".turbo-agent" / "sessions").u8string()
+        : cfg.sessions_dir;
+    context::Manager * session_context = context_store.get_or_create("default", session_dir);
+    Agent agent(cfg, session_context);
     if (env_applied) {
         agent.sys_prompt += "\n构建环境:cl.exe/ninja/cmake 已在 PATH,C++ 项目用 cmake -B build -G Ninja 构建与验证。\n";
     }
@@ -805,7 +877,7 @@ int main(int argc, char ** argv) {
     const bool color = !no_color && getenv("NO_COLOR") == nullptr;
 
     std::ostringstream banner;
-    banner << "turbo-agent · " << cfg.model << "\n";
+    banner << "turbo-agent " << TURBO_AGENT_VERSION << " · " << cfg.model << "\n";
     banner << "server " << cfg.host << ":" << cfg.port;
     if (agent.cfg.n_ctx > 0) {
         banner << " · ctx " << agent.cfg.n_ctx;
@@ -845,18 +917,26 @@ int main(int argc, char ** argv) {
         uo.initial_server_health = server_healthy ? 3 : 1;
 
         const bool one_shot = !task.empty();
-        const int rc = run_tui(agent, uo, banner.str(), task, one_shot);
+        const int rc = run_tui(agent, uo, banner.str(), task, one_shot,
+                               flow_opt == "single");
         if (rc >= 0) {
             return rc;
         }
         use_tui = false; // terminal setup failed; fall through to plain mode
     }
 
-    printf("\x1b[1mturbo-agent\x1b[0m  %s:%d  model=%s  cwd=%s\n", cfg.host.c_str(), cfg.port,
+    printf("\x1b[1mturbo-agent " TURBO_AGENT_VERSION "\x1b[0m  %s:%d  model=%s  cwd=%s\n", cfg.host.c_str(), cfg.port,
            cfg.model.c_str(), tools::cwd.c_str());
 
     if (!task.empty()) {
         install_plain_approval(agent);
+        if (flow_opt == "single") {
+            app::FlowRunOptions flow_options;
+            flow_options.legacy_observer = std::make_shared<PlainObserver>();
+            const int rc = app::run_single_flow(agent, task, flow_options);
+            printf("\n");
+            return rc;
+        }
         try {
             if (harness2) {
                 agent.run_harness2_task(task);
@@ -870,5 +950,6 @@ int main(int argc, char ** argv) {
         return 0;
     }
 
-    return run_plain_repl(agent, cfg.host, cfg.port, server_log);
+    return run_plain_repl(agent, cfg.host, cfg.port, server_log,
+                          flow_opt == "single");
 }

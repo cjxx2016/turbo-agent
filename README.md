@@ -13,17 +13,76 @@ src/
   main.cpp           入口：参数解析、UTF-8 命令行、TUI/纯文本 REPL
   agent.cpp          agent 循环：SSE、tool_calls、工具执行、快速分流、图片
   context.cpp        独立上下文/会话模块：raw history、压缩上下文、token、存储
+  context/store.*    按 id 持有/共享 context::Manager
   prompts.cpp        从 exe 旁 prompts/ 或 TURBO_PROMPTS_DIR 读取提示词
   server_control.cpp /power、/vision、/shutdown 的服务器控制
   policy.cpp         确定性安全审批策略
   http.cpp           ApiClient（OpenAI/Anthropic）+ WinHTTP 网页抓取
   tools.cpp          文件、命令、网页、git、图片、截图、todo 等工具
   model_download.cpp ModelScope GGUF 下载器（可选目标）
-  slot.h             插槽框架契约：本地/API/进程/其他，上下文与插槽分离
+  core/              语义契约：Task/Event/Result/Artifact、EventBus、EndpointRegistry
+  runtime/           AgentEndpoint：Local、Process、Http；旧 observer 桥接
+  orchestration/     FlowPlan/FlowEngine/StepExecutor/Router/Scheduler/SingleAgentFlow
+  presentation/      ViewModel/Projection/PlainView/EventLog/ArtifactStore
+  app/               组合根：CLI 的 flow 路径与 TaskExecutor
+  workspace/         git worktree 生命周期
+  slot.h             旧插槽框架草稿（新契约见 core/ + runtime/）
   ui/                TUI 显示层：输入、渲染、滚动、diff、审批弹窗
   httplib.h          cpp-httplib（header-only）
   json.hpp           nlohmann/json（header-only）
 ```
+
+## Agent 内核与流程
+
+新内核把「Agent 执行」「编排」和「显示」拆成独立契约：
+
+- `src/core/`：`Task`、`Event`、`Result`、`Artifact`、`AgentCaps`、`EventBus`、
+  `EndpointRegistry`。只依赖 nlohmann/json，不依赖 UI、Win32、HTTP 或具体 Agent。
+- `src/runtime/`：`LocalAgentEndpoint`、`ProcessAgentEndpoint`、`HttpAgentEndpoint`
+  统一实现 `AgentEndpoint`；`LegacyObserverAdapter` 负责旧 observer 兼容。
+- `src/orchestration/`：`FlowPlan` / `FlowEngine` / `StepExecutor` /
+  `AgentStepExecutor`、`Router`、`Scheduler`，以及 `SingleAgentFlow`。
+- `src/presentation/`：`TranscriptProjection` + `DisplayPolicy` 产出 `ViewModel`；
+  `PlainViewModelView` 是无终端依赖的消费者；`EventLog`/`ArtifactStore` 提供审计
+  与内容引用。
+- `src/context/store.*`：按 id 持有 `context::Manager`，`Agent` 可绑定外部 context。
+- `src/workspace/`：git worktree 生命周期，供并行 worker 使用。
+- `tools::Context`：每个 Agent 独立持有 workspace/cancel/checkpoint；文件、命令、
+  git 和 /undo 不再依赖进程级全局状态。
+
+构建目标按边界拆分：`ta-core`、`ta-presentation`、`ta-orchestration` 是静态库，
+不链接 UI/HTTP/具体 Agent；只有 `turbo-agent` 链接全部。
+
+交互式 TUI 的任务路径现在是：
+
+```text
+Agent -> core::Event -> TranscriptProjection -> ViewModel -> AgentUi
+```
+
+`--flow single` 同时支持交互式 TUI/plain 和 one-shot；plain flow 由
+`PlainViewModelView` 直接消费 `ViewModel`。默认 TUI 也已切到 ViewModel 路径；
+`AgentUi` 仍保留旧的输入/命令/审批外壳代码，但任务显示不再直接依赖
+`AgentObserver`。
+
+```bat
+turbo-agent
+turbo-agent --flow single
+turbo-agent --flow single --task "解释这个项目" --plain
+```
+
+## 版本与自动更新
+
+当前客户端版本见 `turbo-agent --version`（本包为 **0.6.0**）。
+
+```bat
+ta update          :: 下载并安装 GitHub 最新 release
+```
+
+运行中的客户端可输入 `/update`：停止本地服务器、退出客户端并启动更新器。
+更新前显示当前/最新版本，下载时显示百分比；更新完成后以绿色显示新版本号，
+不会自动重启。更新器按正在运行的 `turbo-agent.exe` 所在目录替换文件，并删除
+临时下载/解压残留。GitHub release 资产格式为
+`turbo-agent-<version>-win64.zip`，解压后直接包含客户端文件。
 
 ## 前置条件
 
@@ -61,6 +120,7 @@ turbo-agent [options] [--task "one-shot task"]
 --budget N          上下文 token 预算
 --keep N            压缩时保留的近期消息数
 --max-iters N       工具循环上限
+--flow NAME         编排流程（single；交互式或配合 --task）
 --timeout N         命令超时秒数
 --image PATH        给下一个任务附加图片
 --skills DIR        按需技能目录
@@ -183,10 +243,14 @@ HTTP 退避重试、预算耗尽强制收尾，以及 `AGENTS.md`/`CLAUDE.md` �
 
 交互式会话的首条任务会先走一个短的结构化分流请求：
 
-- 返回 JSON：`mode=answer|ack|wait|step`、`final`、`text`、`capabilities`；
+- 返回 JSON：`mode=answer|ack|wait|step`、`final`、`text`；
+- `text` 字段在 JSON 仍在流式生成时就增量显示，不再等完整响应一次出现；
 - `answer + final`：直接作为最终回答，不再发起正式任务；
 - `ack/wait/step`：先给出简短状态，再执行正式工具循环；
-- `capabilities` 用于只发送完成任务所需的工具 schema，缩短正式 prompt；
+- 深度思考由快速模型按语义判断：用户明确要求仔细/深入思考、逐步推理或完整分析时，
+  快速模型返回 `wait`/`final=false`，只做确认，正式任务继续；
+- 快速通道按语义判断是否需要正式执行：依赖未知当前状态、查询、修改、执行或验证时
+  返回 `ack`，说明下一步；提示词不列工具清单，也不列领域白名单；
 - 快速请求使用短提示词、无工具、`reasoning_effort=off`；
 - 一次性 `--task` 默认不使用快速预览。
 

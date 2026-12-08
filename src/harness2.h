@@ -31,5 +31,7 @@ Tree read_tree(const std::string & dir);
 // components to sys_prompt, and redirect cfg.skills_dir when the tree carries
 // skills; returns true when a harness tree exists
 bool apply_project_harness(AgentConfig & cfg, std::string & sys_prompt);
+bool apply_project_harness(AgentConfig & cfg, std::string & sys_prompt,
+                           const std::string & workspace);
 
 } // namespace h2

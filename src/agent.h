@@ -9,6 +9,7 @@
 #include "json.hpp"
 #include "observer.h"
 #include "policy.h"
+#include "tools.h"
 
 #include <atomic>
 #include <functional>
@@ -47,14 +48,21 @@ struct AgentConfig {
     int fast_wait_ms = 12000;       // let the preview use CPU before formal prefill
     std::string fast_host; // optional dedicated fast/coordination server
     int fast_port = 0;
-    std::string sessions_dir; // empty = <cwd>/.turbo-agent/sessions
+    std::string sessions_dir; // empty = <workspace>/.turbo-agent/sessions
+    std::string workspace;    // empty = process cwd at construction
 };
 
 struct Agent {
     AgentConfig cfg;
+    // Per-task tool state. It must not be shared with another Agent: cwd,
+    // cancellation and checkpoints belong to this task/workspace.
+    std::string workspace_;
+    tools::CheckpointState checkpoint_;
+    tools::Context tool_ctx_;
     // Modular context/session store. history/todos are stable aliases into
     // ctx_ so existing agent code and the harness can keep using them.
-    context::Manager ctx_;
+    std::unique_ptr<context::Manager> owned_ctx_;
+    context::Manager * ctx_ = nullptr;
     std::vector<nlohmann::json> & history;
     std::string sys_prompt;
     nlohmann::json & todos;
@@ -101,7 +109,9 @@ struct Agent {
     };
 
     // Create an agent bound to cfg; loads prompts/skills/git context.
-    explicit Agent(AgentConfig c);
+    // external_context=null owns a new context; otherwise the caller owns it
+    // and can bind the same context to another endpoint/task later.
+    explicit Agent(AgentConfig c, context::Manager * external_context = nullptr);
 
     // Run one user task to completion and return the final assistant text.
     std::string run_task(const std::string & user_text);
@@ -120,9 +130,9 @@ struct Agent {
     bool resume_session(const std::string & selector, std::string & err);
     std::string session_list_text(std::string & err) const;
     void persist_session();
-    const context::SessionInfo & current_session() const { return ctx_.current(); }
-    context::Manager & context() { return ctx_; }
-    const context::Manager & context() const { return ctx_; }
+    const context::SessionInfo & current_session() const { return ctx_->current(); }
+    context::Manager & context() { return *ctx_; }
+    const context::Manager & context() const { return *ctx_; }
 
     // Byte-based estimate of the full raw history.
     int estimate_tokens() const;
@@ -182,5 +192,5 @@ private:
 
 std::string tool_call_summary(const nlohmann::json & msg);
 
-// the base system prompt (template + cwd), without harness or skills additions
-std::string base_system_prompt();
+// the base system prompt (template + workspace), without harness/skills
+std::string base_system_prompt(const std::string & workspace);

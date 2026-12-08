@@ -7,9 +7,11 @@
 #include "observer.h"
 
 #include <cstdio>
+#include <string>
 
 class PlainObserver : public AgentObserver {
 public:
+    void on_fast_reply_delta(const std::string & text) override;
     void on_fast_reply(const std::string & text) override;
     void on_reasoning_delta(const std::string & text) override;
     void on_content_delta(const std::string & text) override;
@@ -26,4 +28,6 @@ public:
 
 private:
     bool in_reasoning_ = false;
+    bool fast_active_ = false;
+    std::string fast_text_;
 };

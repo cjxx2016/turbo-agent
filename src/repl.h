@@ -32,6 +32,8 @@ struct ReplServices {
     std::function<void()> clear_transcript;
     // stop the local llama-server and return a display message
     std::function<std::string()> shutdown_server;
+    // spawn the updater; true means the client must exit so files can be replaced
+    std::function<bool()> update_self;
 };
 
 struct ReplResult {

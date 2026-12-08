@@ -310,6 +310,13 @@ void AgentUi::show_system(const std::string & text, bool error) {
     post(std::move(ev));
 }
 
+void AgentUi::consume_view_model(const presentation::ViewModel & model) {
+    Event ev;
+    ev.type = Event::Type::ViewModel;
+    ev.view_model = std::make_shared<presentation::ViewModel>(model);
+    post(std::move(ev));
+}
+
 void AgentUi::set_effort(const std::string & level) {
     Event ev;
     ev.type = Event::Type::EffortChanged;
@@ -590,8 +597,172 @@ void AgentUi::render_loop() {
     drain_cv_.notify_all();
 }
 
+void AgentUi::render_view_model(const presentation::ViewModel & model) {
+    if (model.live_preview.size() > vm_live_preview_size_) {
+        screen_.append_fast_reply(model.live_preview.substr(vm_live_preview_size_));
+        vm_live_preview_size_ = model.live_preview.size();
+    } else if (model.live_preview.empty()) {
+        vm_live_preview_size_ = 0;
+    } else if (model.live_preview.size() < vm_live_preview_size_) {
+        vm_live_preview_size_ = model.live_preview.size();
+    }
+
+    for (const auto & lane : model.lanes) {
+        LaneRenderState & st = vm_lanes_[lane.agent_id];
+        const std::string & state = lane.state;
+
+        if (state == "running" && (!st.started || st.ended)) {
+            Event start;
+            start.type = Event::Type::TaskStart;
+            handle_event(start);
+            st.started = true;
+            st.ended = false;
+            // Do not replay the existing transcript when a new task starts on
+            // the same lane; only future messages belong to this turn.
+            st.msg_index = lane.messages.size();
+            st.msg_size = 0;
+            st.msg_kind.clear();
+            st.tool_index = lane.tools.size();
+            st.tool_done.assign(lane.tools.size(), false);
+            st.artifact_index = lane.artifacts.size();
+        }
+
+        if (st.started) {
+            for (size_t i = st.msg_index; i < lane.messages.size(); ++i) {
+                const presentation::MessageView & msg = lane.messages[i];
+                if (msg.kind == "content") {
+                    Event ev;
+                    ev.type = Event::Type::Content;
+                    ev.a = msg.text;
+                    handle_event(ev);
+                } else if (msg.kind == "reasoning") {
+                    Event ev;
+                    ev.type = Event::Type::Reasoning;
+                    ev.a = msg.text;
+                    handle_event(ev);
+                } else if (msg.kind == "preview") {
+                    Event ev;
+                    ev.type = Event::Type::FastReply;
+                    ev.a = msg.text;
+                    handle_event(ev);
+                    vm_live_preview_size_ = 0;
+                } else if (msg.kind == "diagnostic") {
+                    Event ev;
+                    ev.type = Event::Type::Notice;
+                    ev.level = msg.text.rfind("[error]", 0) == 0
+                        ? NoticeLevel::Error
+                        : (msg.text.rfind("[warn]", 0) == 0 ? NoticeLevel::Warn
+                                                            : NoticeLevel::Info);
+                    ev.a = msg.text;
+                    handle_event(ev);
+                }
+                st.msg_index = i + 1;
+                st.msg_size = msg.text.size();
+                st.msg_kind = msg.kind;
+            }
+            // Streamed messages grow in place. Emit only the new suffix.
+            if (st.msg_index > 0 && st.msg_index <= lane.messages.size()) {
+                const presentation::MessageView & last = lane.messages[st.msg_index - 1];
+                if (last.kind == st.msg_kind && last.text.size() > st.msg_size) {
+                    Event ev;
+                    ev.type = last.kind == "reasoning" ? Event::Type::Reasoning
+                                                       : Event::Type::Content;
+                    ev.a = last.text.substr(st.msg_size);
+                    handle_event(ev);
+                    st.msg_size = last.text.size();
+                }
+            }
+
+            if (st.tool_done.size() < lane.tools.size()) {
+                st.tool_done.resize(lane.tools.size(), false);
+            }
+            for (size_t i = st.tool_index; i < lane.tools.size(); ++i) {
+                const presentation::ToolView & tool = lane.tools[i];
+                Event call;
+                call.type = Event::Type::ToolCall;
+                call.a = tool.name;
+                call.b = tool.args_brief;
+                handle_event(call);
+            }
+            st.tool_index = lane.tools.size();
+            for (size_t i = 0; i < lane.tools.size(); ++i) {
+                const presentation::ToolView & tool = lane.tools[i];
+                if (tool.done && !st.tool_done[i]) {
+                    Event result;
+                    result.type = Event::Type::ToolResult;
+                    result.a = tool.name;
+                    result.t = (int64_t) tool.bytes;
+                    result.n = (int) tool.elapsed_ms;
+                    result.flag = tool.ok;
+                    handle_event(result);
+                    st.tool_done[i] = true;
+                }
+            }
+
+            for (size_t i = st.artifact_index; i < lane.artifacts.size(); ++i) {
+                const presentation::ArtifactView & artifact = lane.artifacts[i];
+                if (artifact.kind == "todos") {
+                    const auto it = artifact.meta.find("rendered");
+                    if (it != artifact.meta.end() && it->is_string()) {
+                        Event ev;
+                        ev.type = Event::Type::Todos;
+                        ev.a = it->get<std::string>();
+                        handle_event(ev);
+                    }
+                } else if (artifact.kind == "diff") {
+                    Event ev;
+                    ev.type = Event::Type::FileDiff;
+                    auto d = std::make_shared<diff::FileDiff>();
+                    d->path = artifact.uri;
+                    if (artifact.meta.contains("added") &&
+                        artifact.meta["added"].is_number()) {
+                        d->added = (int) artifact.meta["added"].get<double>();
+                    }
+                    if (artifact.meta.contains("removed") &&
+                        artifact.meta["removed"].is_number()) {
+                        d->removed = (int) artifact.meta["removed"].get<double>();
+                    }
+                    if (artifact.meta.contains("truncated") &&
+                        artifact.meta["truncated"].is_boolean()) {
+                        d->truncated = artifact.meta["truncated"].get<bool>();
+                    }
+                    if (artifact.meta.contains("lines") &&
+                        artifact.meta["lines"].is_array()) {
+                        for (const auto & l : artifact.meta["lines"]) {
+                            if (!l.is_object()) continue;
+                            diff::Line line;
+                            line.kind = (diff::Kind) l.value("kind", 0);
+                            line.old_no = l.value("old_no", 0);
+                            line.new_no = l.value("new_no", 0);
+                            line.text = l.value("text", "");
+                            d->lines.push_back(std::move(line));
+                        }
+                    }
+                    ev.diff = d;
+                    handle_event(ev);
+                }
+            }
+            st.artifact_index = lane.artifacts.size();
+        }
+
+        if ((state == "completed" || state == "failed" || state == "cancelled") &&
+            st.started && !st.ended) {
+            Event end;
+            end.type = Event::Type::TaskEnd;
+            handle_event(end);
+            st.ended = true;
+            st.started = false;
+        }
+    }
+}
+
 void AgentUi::handle_event(const Event & ev) {
     switch (ev.type) {
+    case Event::Type::ViewModel:
+        if (ev.view_model) {
+            render_view_model(*ev.view_model);
+        }
+        break;
     case Event::Type::TaskStart: {
         busy_ = true;
         task_started_ = now_tp();
@@ -613,9 +784,14 @@ void AgentUi::handle_event(const Event & ev) {
         screen_.set_status(build_status());
         break;
     }
+    case Event::Type::FastReplyDelta:
+        if (!ev.a.empty()) {
+            screen_.append_fast_reply(ev.a);
+        }
+        break;
     case Event::Type::FastReply:
         if (!ev.a.empty()) {
-            screen_.commit_text("⚡ " + ev.a, Style::Accent);
+            screen_.finish_fast_reply(ev.a);
         }
         break;
     case Event::Type::TaskEnd: {
@@ -1556,6 +1732,13 @@ void AgentUi::on_tool_result(const std::string & name, size_t bytes,
     ev.t = (int64_t) bytes;
     ev.n = (int) elapsed_ms;
     ev.flag = ok;
+    post(std::move(ev));
+}
+
+void AgentUi::on_fast_reply_delta(const std::string & text) {
+    Event ev;
+    ev.type = Event::Type::FastReplyDelta;
+    ev.a = text;
     post(std::move(ev));
 }
 
