@@ -2,17 +2,17 @@
 
 // Local agent endpoint: adapts the existing Agent loop to core::AgentEndpoint.
 //
-// This is the first runtime adapter. It owns or borrows one Agent and runs one
-// task at a time; the orchestration layer never touches Agent internals. The
-// legacy AgentObserver bridge keeps the current console/TUI output intact
-// while events are also available to projections.
+// It owns or borrows one Agent and runs one task at a time; the orchestration
+// layer never touches Agent internals. The legacy AgentObserver bridge keeps
+// console output intact while events are also available to projections. The
+// shell's core::ApprovalHandler is translated to the policy types here, so the
+// UI never includes policy.h.
 
+#include "../core/approval.h"
 #include "../core/contract.h"
 #include "../agent.h"
-#include "../policy.h"
 
 #include <atomic>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,8 +34,9 @@ public:
                core::ResultCallback done) override;
     void cancel(const core::TaskId & task_id) override;
 
-    void set_approval_handler(
-        std::function<policy::Decision(const policy::Request &)> handler);
+    // The shell speaks the core approval vocabulary. The endpoint adapts it
+    // to the policy types used by the Agent loop; neither side sees the other.
+    void set_approval_handler(core::ApprovalHandler handler);
     void set_legacy_observer(std::shared_ptr<AgentObserver> observer);
 
 private:
@@ -47,7 +48,7 @@ private:
 
     std::mutex mu_;
     std::shared_ptr<AgentObserver> legacy_;
-    std::function<policy::Decision(const policy::Request &)> approval_;
+    core::ApprovalHandler approval_;
     std::thread worker_;
     bool busy_ = false;
     core::TaskId current_task_;

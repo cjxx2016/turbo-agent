@@ -403,14 +403,14 @@ void AgentUi::wait_drained(int timeout_ms) {
                        [&] { return pending_events_.load() == 0; });
 }
 
-policy::Decision AgentUi::request_approval(const policy::Request & req) {
+core::ApprovalDecision AgentUi::request_approval(const core::ApprovalRequest & req) {
     if (exit_.load() || !running_.load()) {
-        return policy::Decision::Deny;
+        return core::ApprovalDecision::Deny;
     }
     {
         std::lock_guard<std::mutex> lock(approval_mu_);
         approval_req_ = req;
-        approval_decision_ = policy::Decision::Deny;
+        approval_decision_ = core::ApprovalDecision::Deny;
         approval_pending_ = true;
     }
     Event ev;
@@ -426,7 +426,7 @@ policy::Decision AgentUi::request_approval(const policy::Request & req) {
     });
     if (approval_pending_ && (exit_.load() || !running_.load())) {
         approval_pending_ = false;
-        return policy::Decision::Deny;
+        return core::ApprovalDecision::Deny;
     }
     return approval_decision_;
 }
@@ -435,7 +435,7 @@ void AgentUi::set_cancel_handler(std::function<void()> handler) {
     cancel_handler_ = std::move(handler);
 }
 
-void AgentUi::resolve_approval(policy::Decision decision) {
+void AgentUi::resolve_approval(core::ApprovalDecision decision) {
     std::string summary;
     {
         std::lock_guard<std::mutex> lock(approval_mu_);
@@ -455,16 +455,16 @@ void AgentUi::resolve_approval(policy::Decision decision) {
     // can lose track of which key was actually applied to which request.
     std::string label;
     switch (decision) {
-    case policy::Decision::AllowOnce:  label = "允许一次"; break;
-    case policy::Decision::Always:     label = "本次会话始终允许"; break;
-    case policy::Decision::AllowRound: label = "本轮全自动（本任务后续确认自动通过）"; break;
+    case core::ApprovalDecision::AllowOnce:  label = "允许一次"; break;
+    case core::ApprovalDecision::Always:     label = "本次会话始终允许"; break;
+    case core::ApprovalDecision::AllowRound: label = "本轮全自动（本任务后续确认自动通过）"; break;
     default:                           label = "拒绝"; break;
     }
     std::string text = "[已选择] " + label;
     if (!summary.empty()) {
         text += " · " + summary;
     }
-    show_system(text, decision == policy::Decision::Deny);
+    show_system(text, decision == core::ApprovalDecision::Deny);
 }
 
 void AgentUi::post(Event ev) {
@@ -900,7 +900,7 @@ void AgentUi::handle_event(const Event & ev) {
         tool_name_ = ev.a;
         phase_ = StatusModel::Phase::Tool;
         phase_started_ = now_tp();
-        screen_.commit_line("  ⏺ " + ev.a, Style::Tool);
+        screen_.commit_line("  ● " + ev.a, Style::Tool);
         if (!ev.b.empty()) {
             const int width = std::max(10, screen_.columns() - 6);
             screen_.commit_line("    " + wstring_to_utf8(ellipsize(utf8_w(ev.b), width)),
@@ -909,8 +909,13 @@ void AgentUi::handle_event(const Event & ev) {
         break;
     }
     case Event::Type::ToolResult: {
-        const std::string line = "    ↳ " + fmt_bytes((size_t) ev.t) + " · " + fmt_ms(ev.n);
-        screen_.commit_line(line, ev.flag ? Style::Success : Style::Error);
+        // Successful tool results are folded into the task-end summary. Only
+        // failures get a line of their own, with the bytes/elapsed details.
+        if (!ev.flag) {
+            const std::string line = "    ↳ " + ev.a + " 失败 · " +
+                fmt_bytes((size_t) ev.t) + " · " + fmt_ms(ev.n);
+            screen_.commit_line(line, Style::Error);
+        }
         phase_ = StatusModel::Phase::Waiting;
         phase_started_ = now_tp();
         tool_name_.clear();
@@ -1018,18 +1023,18 @@ void AgentUi::handle_key(const KeyEvent & key) {
         if (pending) {
             if (key.key == Key::Char &&
                 (key.ch == L'y' || key.ch == L'Y')) {
-                resolve_approval(policy::Decision::AllowOnce);
+                resolve_approval(core::ApprovalDecision::AllowOnce);
             } else if (key.key == Key::Char &&
                        (key.ch == L'a' || key.ch == L'A')) {
-                resolve_approval(policy::Decision::Always);
+                resolve_approval(core::ApprovalDecision::Always);
             } else if (key.key == Key::Char &&
                        (key.ch == L'r' || key.ch == L'R')) {
-                resolve_approval(policy::Decision::AllowRound);
+                resolve_approval(core::ApprovalDecision::AllowRound);
             } else if (key.key == Key::Char &&
                        (key.ch == L'n' || key.ch == L'N')) {
-                resolve_approval(policy::Decision::Deny);
+                resolve_approval(core::ApprovalDecision::Deny);
             } else if (key.key == Key::Esc || key.key == Key::CtrlC) {
-                resolve_approval(policy::Decision::Deny);
+                resolve_approval(core::ApprovalDecision::Deny);
             }
             return; // approval modal owns the keyboard
         }

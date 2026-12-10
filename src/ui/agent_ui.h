@@ -5,8 +5,8 @@
 // and exposes a blocking read_line() for the REPL. The agent core knows
 // nothing about this class beyond the observer interface.
 
+#include "../core/approval.h"
 #include "../observer.h"
-#include "../policy.h"
 #include "../presentation/view_model.h"
 #include "keys.h"
 #include "line_editor.h"
@@ -87,8 +87,9 @@ public:
     void wait_drained(int timeout_ms = 600);
 
     // Blocking approval prompt used by the agent thread. Input is handled by
-    // the input thread (y/a/n), rendering by the render thread.
-    policy::Decision request_approval(const policy::Request & req);
+    // the input thread (y/a/n), rendering by the render thread. The shell only
+    // knows the core approval contract, never the policy implementation.
+    core::ApprovalDecision request_approval(const core::ApprovalRequest & req);
 
     // Called by Ctrl+C while a task is running; the agent aborts its current
     // streamed request / child process at the next check.
@@ -148,7 +149,7 @@ private:
     void render_view_model(const presentation::ViewModel & model);
     void handle_key(const KeyEvent & key);
     void handle_mouse(const KeyEvent & key);
-    void resolve_approval(policy::Decision decision);
+    void resolve_approval(core::ApprovalDecision decision);
     void submit();
     void toggle_thinking_impl();
     void refresh_menu();
@@ -200,8 +201,8 @@ private:
     std::mutex approval_mu_;
     std::condition_variable approval_cv_;
     bool approval_pending_ = false;
-    policy::Decision approval_decision_ = policy::Decision::Deny;
-    policy::Request approval_req_;
+    core::ApprovalDecision approval_decision_ = core::ApprovalDecision::Deny;
+    core::ApprovalRequest approval_req_;
     std::function<void()> cancel_handler_;
 
     std::mutex copy_mu_;

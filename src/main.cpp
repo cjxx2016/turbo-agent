@@ -1,5 +1,4 @@
 #include "agent.h"
-#include "app/flow_runner.h"
 #include "app/task_executor.h"
 #include "app/update_launcher.h"
 #include "context/store.h"
@@ -114,38 +113,41 @@ std::string trim_ascii_copy(const std::string & s) {
     return s.substr(b, e - b);
 }
 
-policy::Decision plain_approval(const policy::Request & req) {
+const char * risk_label(core::ApprovalRisk risk) {
+    switch (risk) {
+    case core::ApprovalRisk::Safe:    return "safe";
+    case core::ApprovalRisk::Confirm: return "confirm";
+    case core::ApprovalRisk::Severe:  return "severe";
+    }
+    return "unknown";
+}
+
+core::ApprovalDecision plain_approval(const core::ApprovalRequest & req) {
     fprintf(stderr, "\n[安全确认] %s\n  %s\n  %s\n",
-            policy::risk_label(req.risk), req.reason.c_str(), req.summary.c_str());
+            risk_label(req.risk), req.reason.c_str(), req.summary.c_str());
     fprintf(stderr, "  [y] 允许一次  [a] 本次会话  [r] 本轮全自动  [n] 拒绝 > ");
     fflush(stderr);
     std::string line;
     if (!read_line_utf8(line)) {
         fprintf(stderr, "[已选择] 拒绝（输入结束）\n");
-        return policy::Decision::Deny;
+        return core::ApprovalDecision::Deny;
     }
     const std::string s = trim_ascii_copy(line);
-    policy::Decision decision = policy::Decision::Deny;
+    core::ApprovalDecision decision = core::ApprovalDecision::Deny;
     const char * label = "拒绝";
     if (!s.empty() && (s[0] == 'y' || s[0] == 'Y')) {
-        decision = policy::Decision::AllowOnce;
+        decision = core::ApprovalDecision::AllowOnce;
         label = "允许一次";
     } else if (!s.empty() && (s[0] == 'a' || s[0] == 'A')) {
-        decision = policy::Decision::Always;
+        decision = core::ApprovalDecision::Always;
         label = "本次会话始终允许";
     } else if (!s.empty() && (s[0] == 'r' || s[0] == 'R')) {
-        decision = policy::Decision::AllowRound;
+        decision = core::ApprovalDecision::AllowRound;
         label = "本轮全自动（本任务后续确认自动通过）";
     }
     fprintf(stderr, "[已选择] %s\n", label);
     fflush(stderr);
     return decision;
-}
-
-void install_plain_approval(Agent & agent) {
-    agent.approval_handler = [](const policy::Request & req) {
-        return plain_approval(req);
-    };
 }
 
 bool read_line_utf8(std::string & out) {
@@ -200,7 +202,7 @@ void print_help() {
         "  --budget N        context token budget  (default: n_ctx - max_tokens - 1024)\n"
         "  --keep N          recent msgs kept on compact (default 6)\n"
         "  --max-iters N     tool loop cap         (default 32)\n"
-        "  --flow NAME       orchestration flow (single; TUI or one-shot)\n"
+        "  --flow NAME       deprecated; the flow kernel is always used (single)\n"
         "  --harness2        recursive harness refinement for one-shot tasks\n"
         "  --harness-k N     task-level recursion budget (default 1, max 5)\n"
         "  --harness-mode M  parallel or sequential (default parallel)\n"
@@ -325,20 +327,12 @@ std::string plain_status(Agent & agent, const std::string & host, int port,
 }
 
 int run_plain_repl(Agent & agent, const std::string & host, int port,
-                   const std::string & log_path, bool flow_mode) {
-    install_plain_approval(agent);
-    std::unique_ptr<presentation::PlainViewModelView> plain_view;
-    std::unique_ptr<app::TaskExecutor> executor;
-    if (flow_mode) {
-        plain_view = std::make_unique<presentation::PlainViewModelView>(std::cout);
-        presentation::PlainViewModelView * view = plain_view.get();
-        executor = std::make_unique<app::FlowTaskExecutor>(
-            agent, nullptr,
-            [](const policy::Request & req) { return plain_approval(req); },
-            [view](const presentation::ViewModel & model) { view->consume(model); });
-    } else {
-        executor = std::make_unique<app::AgentTaskExecutor>(agent);
-    }
+                   const std::string & log_path) {
+    // Execution always goes through the flow kernel. Plain mode keeps the
+    // historical line renderer so reasoning/diff/tool output is unchanged.
+    app::FlowTaskExecutor executor(
+        agent, std::make_shared<PlainObserver>(),
+        [](const core::ApprovalRequest & req) { return plain_approval(req); });
     ReplServices svc;
     svc.server_log = [log_path](const std::string & arg) {
         return tail_arg(log_path, arg);
@@ -412,7 +406,7 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
             continue;
         }
         try {
-            executor->run(line);
+            executor.run(line);
         } catch (const std::exception & e) {
             fprintf(stderr, "[error] %s\n", e.what());
         }
@@ -423,7 +417,7 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
 }
 
 int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
-            const std::string & one_shot_task, bool one_shot, bool flow_mode) {
+            const std::string & one_shot_task, bool one_shot) {
     ui::AgentUi ui(std::move(opts));
     std::string err;
     if (!ui.start(err)) {
@@ -431,9 +425,6 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         return -1;
     }
     agent.set_observer(&ui);
-    agent.approval_handler = [&ui](const policy::Request & req) {
-        return ui.request_approval(req);
-    };
     std::unique_ptr<app::TaskExecutor> executor;
     // The interactive TUI is a ViewModel shell: task execution always goes
     // through the flow kernel, while input/approval remain shell concerns.
@@ -443,9 +434,10 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         };
     executor.reset(new app::FlowTaskExecutor(
         agent, nullptr,
-        [&ui](const policy::Request & req) { return ui.request_approval(req); },
+        [&ui](const core::ApprovalRequest & req) {
+            return ui.request_approval(req);
+        },
         view_sink));
-    (void) flow_mode;
     ui.set_cancel_handler([&executor]() { executor->cancel(); });
     ui.show_system(banner, false);
 
@@ -731,16 +723,12 @@ int main(int argc, char ** argv) {
         }
     }
 
-    if (!flow_opt.empty()) {
-        if (flow_opt != "single") {
-            fprintf(stderr, "invalid --flow '%s' (expected single)\n", flow_opt.c_str());
-            return 2;
-        }
-        if (harness2) {
-            fprintf(stderr, "--flow and --harness2 cannot be combined\n");
-            return 2;
-        }
+    if (!flow_opt.empty() && flow_opt != "single") {
+        fprintf(stderr, "invalid --flow '%s' (expected single)\n", flow_opt.c_str());
+        return 2;
     }
+    // --flow single is accepted for compatibility; every execution path now
+    // uses the flow kernel, so the flag no longer selects a second mode.
 
     if (!cwd_opt.empty()) {
         std::wstring w((size_t) MultiByteToWideChar(CP_UTF8, 0, cwd_opt.data(), (int) cwd_opt.size(), nullptr, 0), L'\0');
@@ -918,8 +906,7 @@ int main(int argc, char ** argv) {
         uo.initial_server_health = server_healthy ? 3 : 1;
 
         const bool one_shot = !task.empty();
-        const int rc = run_tui(agent, uo, banner.str(), task, one_shot,
-                               flow_opt == "single");
+        const int rc = run_tui(agent, uo, banner.str(), task, one_shot);
         if (rc >= 0) {
             return rc;
         }
@@ -931,20 +918,15 @@ int main(int argc, char ** argv) {
            cfg.model.c_str(), tools::cwd.c_str());
 
     if (!task.empty()) {
-        install_plain_approval(agent);
-        if (flow_opt == "single") {
-            app::FlowRunOptions flow_options;
-            flow_options.legacy_observer = std::make_shared<PlainObserver>();
-            const int rc = app::run_single_flow(agent, task, flow_options);
-            printf("\n");
-            return rc;
-        }
+        // One-shot uses the same flow kernel as the interactive shells. The
+        // plain observer stays attached as the terminal renderer so streamed
+        // output and tool progress are unchanged.
         try {
-            if (harness2) {
-                agent.run_harness2_task(task);
-            } else {
-                agent.run_task(task);
-            }
+            app::FlowTaskExecutor executor(
+                agent, std::make_shared<PlainObserver>(),
+                [](const core::ApprovalRequest & req) { return plain_approval(req); },
+                {}, harness2 ? "harness2" : "task");
+            executor.run(task);
         } catch (const std::exception & e) {
             fprintf(stderr, "[error] %s\n", e.what());
         }
@@ -952,6 +934,5 @@ int main(int argc, char ** argv) {
         return 0;
     }
 
-    return run_plain_repl(agent, cfg.host, cfg.port, server_log,
-                          flow_opt == "single");
+    return run_plain_repl(agent, cfg.host, cfg.port, server_log);
 }
