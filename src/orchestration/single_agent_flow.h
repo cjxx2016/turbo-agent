@@ -1,8 +1,9 @@
 #pragma once
 
-// Minimal flow used by the first migration slice: one endpoint, one task.
-// It proves the Agent -> Event/Result -> EventBus path without changing the
-// existing interactive REPL/TUI wiring.
+// Single-agent flow used by every shell mode: it turns one prompt into one
+// core::Task and aggregates the endpoint's semantic events and terminal
+// result. The flow never knows which concrete Agent or process implements the
+// endpoint.
 
 #include "flow.h"
 

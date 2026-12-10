@@ -1,14 +1,20 @@
 # turbo-agent TUI layering
 
-The interactive console is an optional display layer. The agent core only emits
-events through `AgentObserver`; it never calls the terminal, and removing the TUI
-(`--plain`) changes no agent behaviour.
+The interactive console is an optional display layer. The shell never runs the
+agent loop: `app::FlowTaskExecutor` submits a prompt to `SingleAgentFlow`, and
+`TranscriptProjection` turns `core::Event` values into a `ViewModel` that
+`AgentUi` renders. The legacy `AgentObserver` bridge remains for plain mode and
+for the approval/input shell; the agent core never calls the terminal, and
+removing the TUI (`--plain`) changes no agent behaviour.
 
 ```
-src/observer.h          event interface (task/chat/stream/tool/notice/todos)
+src/core/approval.h     shell-facing approval contract (no policy.h)
+src/presentation/view_model.h  shell-independent read model
+src/app/task_executor.* FlowTaskExecutor (pimpl; hides Agent/runtime)
+src/observer.h          legacy event interface (task/chat/stream/tool/notice/todos)
 src/plain_observer.*    default line-oriented output (historical behaviour)
-src/ui/agent_ui.*       observer implementation: event queue, input thread,
-                        render thread, health monitor, REPL read_line()
+src/ui/agent_ui.*       ViewModel renderer + input thread, render thread,
+                        health monitor, REPL read_line(), approval modal
 src/ui/screen.*         layout and in-place rendering of the live tail
 src/ui/terminal.*       Win32 console: VT, raw input, UTF-8->UTF-16 writes
 src/ui/line_editor.*    pure editing model: caret, history, kill/yank basics
@@ -55,11 +61,17 @@ around rendering and the in-place tail bookkeeping stays correct.
 
 Add a new progress signal:
 
-1. declare a virtual in `src/observer.h`;
-2. emit it from `agent.cpp` (guard with the existing `show` / `!cfg.quiet`);
-3. implement it in `src/plain_observer.cpp` (keep old output stable);
-4. translate it into a UI event in `src/ui/agent_ui.h/.cpp` and render it in
-   `screen.cpp`.
+1. add a `core::EventKind` (or a payload field) in `src/core/contract.h`;
+2. emit it from the endpoint/runtime adapter, or map the existing observer
+   callback in `src/runtime/legacy_observer_adapter.cpp`;
+3. project it into `ViewModel` in
+   `src/presentation/transcript_projection.cpp`;
+4. render it in `AgentUi::render_view_model()` / `screen.cpp`.
+
+Plain mode can keep using `src/plain_observer.cpp`; add the corresponding
+observer callback there (and to the bridge) only when line output needs it.
+The approval modal uses `core::ApprovalRequest/Decision`; policy details stay
+behind `LocalAgentEndpoint`.
 
 Add a slash command:
 

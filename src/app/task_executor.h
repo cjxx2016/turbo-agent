@@ -1,21 +1,23 @@
 #pragma once
 
-// Task execution seam for the interactive shell. The default implementation
-// keeps the current Agent path; FlowTaskExecutor routes the same prompt through
-// SingleAgentFlow + LocalAgentEndpoint so the shell can opt into the new kernel
-// without changing its rendering/approval code yet.
+// Task execution seam for the interactive shell.
+//
+// The shell does not run an Agent loop. It submits a prompt through
+// FlowTaskExecutor, which owns the flow kernel wiring (endpoint registry,
+// event bus, projection and event log) behind a pimpl. Agent and runtime
+// headers are therefore absent from this interface: the composition root
+// supplies the concrete Agent, and the shell only sees prompts, cancels and
+// read-model snapshots.
 
-#include "../agent.h"
-#include "../core/endpoint_registry.h"
-#include "../core/event_bus.h"
-#include "../orchestration/single_agent_flow.h"
-#include "../presentation/event_log.h"
-#include "../presentation/transcript_projection.h"
-#include "../runtime/local_agent_endpoint.h"
+#include "../core/approval.h"
+#include "../presentation/view_model.h"
 
 #include <functional>
 #include <memory>
 #include <string>
+
+struct Agent;
+class AgentObserver;
 
 namespace app {
 
@@ -26,39 +28,24 @@ public:
     virtual void cancel() = 0;
 };
 
-class AgentTaskExecutor : public TaskExecutor {
-public:
-    explicit AgentTaskExecutor(Agent & agent) : agent_(agent) {}
-    std::string run(const std::string & prompt) override;
-    void cancel() override;
-
-private:
-    Agent & agent_;
-};
-
 class FlowTaskExecutor : public TaskExecutor {
 public:
     using ViewModelSink = std::function<void(const presentation::ViewModel &)>;
 
+    // mode selects the endpoint task inside the flow: "task" (the normal
+    // interactive loop) or "harness2" (the recursive harnessing workflow).
     FlowTaskExecutor(Agent & agent, std::shared_ptr<AgentObserver> legacy,
-                     std::function<policy::Decision(const policy::Request &)> approval,
-                     ViewModelSink view_sink = {});
+                     core::ApprovalHandler approval,
+                     ViewModelSink view_sink = {},
+                     std::string mode = "task");
     ~FlowTaskExecutor() override;
 
     std::string run(const std::string & prompt) override;
     void cancel() override;
 
 private:
-    Agent & agent_;
-    std::shared_ptr<AgentObserver> legacy_;
-    core::EventBus events_;
-    core::EndpointRegistry endpoints_;
-    std::shared_ptr<runtime::LocalAgentEndpoint> endpoint_;
-    orchestration::SingleAgentFlow flow_;
-    presentation::TranscriptProjection projection_;
-    std::unique_ptr<presentation::EventLog> event_log_;
-    ViewModelSink view_sink_;
-    core::EventBus::Subscription projection_sub_ = 0;
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 } // namespace app

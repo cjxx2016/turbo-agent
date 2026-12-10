@@ -11,14 +11,12 @@ end
 -- the UI, HTTP client, tools or the concrete Agent.
 target("ta-core")
     set_kind("static")
-    set_default(false)
     add_files("src/core/*.cpp")
     add_includedirs("src")
 
 -- Semantic events -> shell-independent read model.
 target("ta-presentation")
     set_kind("static")
-    set_default(false)
     add_files("src/presentation/*.cpp")
     add_deps("ta-core")
     add_includedirs("src")
@@ -26,7 +24,6 @@ target("ta-presentation")
 -- Flow interfaces and the first single-agent flow.
 target("ta-orchestration")
     set_kind("static")
-    set_default(false)
     add_files("src/orchestration/*.cpp")
     add_deps("ta-core")
     add_includedirs("src")
@@ -82,12 +79,36 @@ target("diff-tests")
     add_files("tests/diff_tests.cpp", "src/diff.cpp")
     add_includedirs("src")
 
+-- end-to-end shell execution seam: FlowTaskExecutor -> flow -> local endpoint
+target("flow-executor-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/flow_task_executor_tests.cpp",
+              "src/app/task_executor.cpp",
+              "src/runtime/local_agent_endpoint.cpp",
+              "src/runtime/legacy_observer_adapter.cpp",
+              "src/agent.cpp", "src/agent_chat.cpp", "src/agent_fast.cpp",
+              "src/agent_harness.cpp", "src/agent_util.cpp",
+              "src/agent_tools.cpp", "src/agent_task.cpp",
+              "src/harness2.cpp", "src/harness2_support.cpp", "src/context.cpp",
+              "src/http.cpp", "src/tools.cpp", "src/diff.cpp", "src/policy.cpp",
+              "src/prompts.cpp", "src/screenshot.cpp", "src/image.cpp",
+              "src/plain_observer.cpp")
+    add_deps("ta-core", "ta-presentation", "ta-orchestration")
+    add_includedirs("src", "tests")
+    if is_plat("windows") then
+        add_syslinks("winhttp", "gdiplus", "gdi32", "user32", "ws2_32")
+    end
+
 -- local mock-server integration tests for display-only fast previews
 target("fast-preview-tests")
     set_kind("binary")
     set_default(false)
     add_files("tests/fast_preview_tests.cpp")
-    add_files("src/agent.cpp", "src/harness2.cpp", "src/context.cpp",
+    add_files("src/agent.cpp", "src/agent_chat.cpp", "src/agent_fast.cpp",
+              "src/agent_harness.cpp", "src/agent_util.cpp",
+              "src/agent_tools.cpp", "src/agent_task.cpp",
+              "src/harness2.cpp", "src/harness2_support.cpp", "src/context.cpp",
               "src/http.cpp", "src/tools.cpp", "src/diff.cpp", "src/policy.cpp",
               "src/prompts.cpp", "src/screenshot.cpp", "src/image.cpp",
               "src/plain_observer.cpp")
@@ -103,6 +124,15 @@ target("core-tests")
     add_files("tests/core_tests.cpp")
     add_deps("ta-core", "ta-presentation")
     add_includedirs("src", "tests")
+
+-- dependency-direction guard: kernel/presentation/orchestration may not
+-- include the concrete Agent, policy, HTTP client or UI; the shell may not
+-- include policy.h/agent.h from its approval surface.
+target("arch-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/arch_tests.cpp")
+    add_defines("TA_SRC_DIR=\"" .. os.projectdir():gsub("\\", "/") .. "/src\"")
 
 -- shell-independent ViewModel consumer tests
 target("plain-view-tests")
@@ -166,7 +196,10 @@ target("wrapup-tests")
     set_kind("binary")
     set_default(false)
     add_files("tests/wrapup_tests.cpp")
-    add_files("src/agent.cpp", "src/harness2.cpp", "src/context.cpp",
+    add_files("src/agent.cpp", "src/agent_chat.cpp", "src/agent_fast.cpp",
+              "src/agent_harness.cpp", "src/agent_util.cpp",
+              "src/agent_tools.cpp", "src/agent_task.cpp",
+              "src/harness2.cpp", "src/harness2_support.cpp", "src/context.cpp",
               "src/http.cpp", "src/tools.cpp", "src/diff.cpp", "src/policy.cpp",
               "src/prompts.cpp", "src/screenshot.cpp", "src/image.cpp",
               "src/plain_observer.cpp")
@@ -196,7 +229,10 @@ target("agent-workspace-tests")
     set_kind("binary")
     set_default(false)
     add_files("tests/agent_workspace_tests.cpp")
-    add_files("src/agent.cpp", "src/harness2.cpp", "src/context.cpp",
+    add_files("src/agent.cpp", "src/agent_chat.cpp", "src/agent_fast.cpp",
+              "src/agent_harness.cpp", "src/agent_util.cpp",
+              "src/agent_tools.cpp", "src/agent_task.cpp",
+              "src/harness2.cpp", "src/harness2_support.cpp", "src/context.cpp",
               "src/http.cpp", "src/tools.cpp", "src/diff.cpp", "src/policy.cpp",
               "src/prompts.cpp", "src/screenshot.cpp", "src/image.cpp",
               "src/plain_observer.cpp")

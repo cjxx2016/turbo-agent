@@ -11,7 +11,13 @@ Completions 与 Anthropic Messages API。
 ```
 src/
   main.cpp           入口：参数解析、UTF-8 命令行、TUI/纯文本 REPL
-  agent.cpp          agent 循环：SSE、tool_calls、工具执行、快速分流、图片
+  agent.cpp          Agent 生命周期、会话/上下文查询、能力刷新
+  agent_chat.cpp     单次流式请求与 token 预算
+  agent_tools.cpp    工具执行、审批门、审批审计日志
+  agent_task.cpp     正式任务循环、预算收尾、终止状态
+  agent_fast.cpp     display-only 快速分流
+  agent_harness.cpp  harness2 任务入口
+  agent_util.cpp     提示词/schema/文件系统等共享实现细节
   context.cpp        独立上下文/会话模块：raw history、压缩上下文、token、存储
   context/store.*    按 id 持有/共享 context::Manager
   prompts.cpp        从 exe 旁 prompts/ 或 TURBO_PROMPTS_DIR 读取提示词
@@ -20,11 +26,11 @@ src/
   http.cpp           ApiClient（OpenAI/Anthropic）+ WinHTTP 网页抓取
   tools.cpp          文件、命令、网页、git、图片、截图、todo 等工具
   model_download.cpp ModelScope GGUF 下载器（可选目标）
-  core/              语义契约：Task/Event/Result/Artifact、EventBus、EndpointRegistry
-  runtime/           AgentEndpoint：Local、Process、Http；旧 observer 桥接
+  core/              语义契约：Task/Event/Result/Artifact、审批契约、EventBus、EndpointRegistry
+  runtime/           AgentEndpoint：Local、Process、Http；旧 observer 桥接与审批桥
   orchestration/     FlowPlan/FlowEngine/StepExecutor/Router/Scheduler/SingleAgentFlow
   presentation/      ViewModel/Projection/PlainView/EventLog/ArtifactStore
-  app/               组合根：CLI 的 flow 路径与 TaskExecutor
+  app/               组合根：FlowTaskExecutor（唯一任务执行入口，pimpl 隐藏 Agent）
   workspace/         git worktree 生命周期
   slot.h             旧插槽框架草稿（新契约见 core/ + runtime/）
   ui/                TUI 显示层：输入、渲染、滚动、diff、审批弹窗
@@ -36,38 +42,44 @@ src/
 
 新内核把「Agent 执行」「编排」和「显示」拆成独立契约：
 
-- `src/core/`：`Task`、`Event`、`Result`、`Artifact`、`AgentCaps`、`EventBus`、
-  `EndpointRegistry`。只依赖 nlohmann/json，不依赖 UI、Win32、HTTP 或具体 Agent。
+- `src/core/`：`Task`、`Event`、`Result`、`Artifact`、`AgentCaps`、审批
+  `ApprovalRequest/Decision`、`EventBus`、`EndpointRegistry`。只依赖
+  nlohmann/json，不依赖 UI、Win32、HTTP、policy 或具体 Agent。
 - `src/runtime/`：`LocalAgentEndpoint`、`ProcessAgentEndpoint`、`HttpAgentEndpoint`
-  统一实现 `AgentEndpoint`；`LegacyObserverAdapter` 负责旧 observer 兼容。
+  统一实现 `AgentEndpoint`；`LocalAgentEndpoint` 在边界处把 core 审批契约转换为
+  policy 类型，`LegacyObserverAdapter` 负责旧 observer 兼容。
 - `src/orchestration/`：`FlowPlan` / `FlowEngine` / `StepExecutor` /
   `AgentStepExecutor`、`Router`、`Scheduler`，以及 `SingleAgentFlow`。
 - `src/presentation/`：`TranscriptProjection` + `DisplayPolicy` 产出 `ViewModel`；
   `PlainViewModelView` 是无终端依赖的消费者；`EventLog`/`ArtifactStore` 提供审计
   与内容引用。
+- `src/app/`：`FlowTaskExecutor` 是 shell 唯一的执行入口；头文件用 pimpl 隐藏
+  Agent/runtime/orchestration，只暴露 prompt、cancel 和 ViewModel 回调。
 - `src/context/store.*`：按 id 持有 `context::Manager`，`Agent` 可绑定外部 context。
 - `src/workspace/`：git worktree 生命周期，供并行 worker 使用。
 - `tools::Context`：每个 Agent 独立持有 workspace/cancel/checkpoint；文件、命令、
   git 和 /undo 不再依赖进程级全局状态。
 
-构建目标按边界拆分：`ta-core`、`ta-presentation`、`ta-orchestration` 是静态库，
-不链接 UI/HTTP/具体 Agent；只有 `turbo-agent` 链接全部。
+构建目标按边界拆分：`ta-core`、`ta-presentation`、`ta-orchestration` 是默认构建的
+静态库，不链接 UI/HTTP/具体 Agent；`turbo-agent` 链接全部。`xmake build arch-tests`
+会静态检查 core/presentation/orchestration 没有反向 include Agent、policy、HTTP
+或 UI，并检查 shell 头文件不泄漏 Agent/runtime。
 
-交互式 TUI 的任务路径现在是：
+所有执行路径（TUI、plain REPL、one-shot、harness2）现在都经过同一个内核：
 
 ```text
-Agent -> core::Event -> TranscriptProjection -> ViewModel -> AgentUi
+shell -> FlowTaskExecutor -> SingleAgentFlow -> AgentEndpoint
+      -> core::Event -> EventBus -> TranscriptProjection -> ViewModel (TUI)
+      -> LegacyObserverAdapter -> PlainObserver (plain/one-shot)
 ```
 
-`--flow single` 同时支持交互式 TUI/plain 和 one-shot；plain flow 由
-`PlainViewModelView` 直接消费 `ViewModel`。默认 TUI 也已切到 ViewModel 路径；
-`AgentUi` 仍保留旧的输入/命令/审批外壳代码，但任务显示不再直接依赖
-`AgentObserver`。
+`--flow single` 仅为兼容旧脚本保留；流程内核始终启用。plain 模式保留原有行式
+输出（含 reasoning/diff），TUI 使用 ViewModel。
 
 ```bat
 turbo-agent
-turbo-agent --flow single
-turbo-agent --flow single --task "解释这个项目" --plain
+turbo-agent --task "解释这个项目" --plain
+turbo-agent --task "..." --plain --harness2
 ```
 
 ## 版本与自动更新
@@ -125,7 +137,7 @@ turbo-agent [options] [--task "one-shot task"]
 --budget N          上下文 token 预算
 --keep N            压缩时保留的近期消息数
 --max-iters N       工具循环上限
---flow NAME         编排流程（single；交互式或配合 --task）
+--flow NAME         兼容参数（single；流程内核始终启用）
 --timeout N         命令超时秒数
 --image PATH        给下一个任务附加图片
 --skills DIR        按需技能目录

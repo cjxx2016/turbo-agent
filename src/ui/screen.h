@@ -59,7 +59,7 @@ struct MenuModel {
 
 struct ApprovalModel {
     bool visible = false;
-    int risk = 0; // policy::Risk
+    int risk = 0; // core::ApprovalRisk (0 safe, 1 confirm, 2 severe)
     std::string summary;
     std::string reason;
 };

@@ -1,5 +1,6 @@
 #include "local_agent_endpoint.h"
 
+#include "../policy.h"
 #include "legacy_observer_adapter.h"
 
 #include <chrono>
@@ -12,6 +13,36 @@ namespace {
 
 int measured(int value) {
     return value > 0 ? value : 0;
+}
+
+core::ApprovalRisk to_core_risk(policy::Risk risk) {
+    switch (risk) {
+    case policy::Risk::Safe:    return core::ApprovalRisk::Safe;
+    case policy::Risk::Confirm: return core::ApprovalRisk::Confirm;
+    case policy::Risk::Severe:  return core::ApprovalRisk::Severe;
+    }
+    return core::ApprovalRisk::Confirm;
+}
+
+core::ApprovalRequest to_core_request(const policy::Request & req) {
+    core::ApprovalRequest out;
+    out.risk = to_core_risk(req.risk);
+    out.tool = req.tool;
+    out.summary = req.summary;
+    out.target = req.target;
+    out.reason = req.reason;
+    out.key = req.key;
+    return out;
+}
+
+policy::Decision to_policy_decision(core::ApprovalDecision decision) {
+    switch (decision) {
+    case core::ApprovalDecision::AllowOnce:  return policy::Decision::AllowOnce;
+    case core::ApprovalDecision::Always:     return policy::Decision::Always;
+    case core::ApprovalDecision::AllowRound: return policy::Decision::AllowRound;
+    case core::ApprovalDecision::Deny:       break;
+    }
+    return policy::Decision::Deny;
 }
 
 } // namespace
@@ -74,8 +105,7 @@ bool LocalAgentEndpoint::healthy(std::string & err) {
     return true;
 }
 
-void LocalAgentEndpoint::set_approval_handler(
-    std::function<policy::Decision(const policy::Request &)> handler) {
+void LocalAgentEndpoint::set_approval_handler(core::ApprovalHandler handler) {
     std::lock_guard<std::mutex> lock(mu_);
     approval_ = std::move(handler);
 }
@@ -102,7 +132,7 @@ void LocalAgentEndpoint::start(const core::Task & task, core::EventSink sink,
     }
 
     std::shared_ptr<AgentObserver> legacy;
-    std::function<policy::Decision(const policy::Request &)> approval;
+    core::ApprovalHandler approval;
     std::thread previous;
     bool reject = false;
     core::Result rejected;
@@ -144,15 +174,29 @@ void LocalAgentEndpoint::start(const core::Task & task, core::EventSink sink,
 
     agent_->set_observer(adapter.get());
     if (approval) {
-        agent_->approval_handler = approval;
+        // Keep the policy-facing handler inside the runtime adapter. The
+        // shell's handler only ever sees core::ApprovalRequest/Decision.
+        agent_->approval_handler = [approval](const policy::Request & req) {
+            return to_policy_decision(approval(to_core_request(req)));
+        };
     }
 
     worker_ = std::thread([this, actual, adapter, done, previous_observer]() {
         const auto started = std::chrono::steady_clock::now();
         std::string answer;
         std::string error;
+        // The flow carries the requested agent mode in the task input; the
+        // runtime adapter selects the concrete loop without the orchestrator
+        // knowing what "harness2" means.
+        std::string mode = "task";
+        const auto mode_it = actual.input.find("mode");
+        if (mode_it != actual.input.end() && mode_it->is_string()) {
+            mode = mode_it->get<std::string>();
+        }
         try {
-            answer = agent_->run_task(actual.prompt);
+            answer = mode == "harness2"
+                ? agent_->run_harness2_task(actual.prompt)
+                : agent_->run_task(actual.prompt);
         } catch (const std::exception & e) {
             error = e.what();
         } catch (...) {

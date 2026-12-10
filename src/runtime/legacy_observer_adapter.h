@@ -4,9 +4,9 @@
 // This adapter turns them into semantic core::Event values and, when present,
 // forwards the same callbacks to a legacy renderer (PlainObserver / AgentUi).
 //
-// The bridge is temporary. New runtimes should emit core::Event directly; the
-// old observer interface stays only so the current UI keeps working while the
-// orchestration layer is introduced.
+// The bridge is the compatibility seam for the existing Agent loop. New
+// endpoints can emit core::Event directly; this adapter keeps the old observer
+// interface usable for renderers that still consume it.
 
 #include "../core/contract.h"
 #include "../observer.h"
