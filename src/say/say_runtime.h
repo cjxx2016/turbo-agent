@@ -19,9 +19,11 @@ struct SlotInfo {
 };
 
 // Runs one prompt through a real AI slot. Empty err means success. The agent
-// id lets a local slot select the agent's workspace/context; remote slots may
-// ignore it.
+// id lets a local slot select the agent's workspace; the context is the
+// agent's active NLSay context, so a local slot can keep one model session per
+// agent context. Remote slots may ignore both.
 using SlotRunner = std::function<std::string(const std::string & agent_id,
+                                             const std::string & context,
                                              const std::string & prompt,
                                              std::string & err)>;
 using SimpleSlotRunner = std::function<std::string(const std::string & prompt,

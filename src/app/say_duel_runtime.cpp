@@ -64,10 +64,9 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
     pc.worktree_root = impl_->config.worktree_root;
     pc.run_dir = impl_->config.run_dir;
     pc.gate_commands = impl_->config.gate_commands;
+    // Bootstrap is an assistant-script responsibility: the project may be an
+    // empty directory or a git repo without any commit when the runtime starts.
     impl_->project = std::make_unique<DuelProject>(std::move(pc));
-    if (!impl_->project->prepare(err)) {
-        return false;
-    }
 
     AgentConfig base = impl_->config.slot_base;
     base.approval_mode = "yolo";
@@ -89,9 +88,9 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
     impl_->runtime = std::make_unique<say::Runtime>();
     for (const char * id : {"s0", "s1", "s2"}) {
         impl_->runtime->add_slot(id, "local",
-            [this](const std::string & agent, const std::string & prompt,
-                   std::string & slot_err) {
-                return impl_->local_slot->run(agent, prompt, slot_err);
+            [this](const std::string & agent, const std::string & context,
+                   const std::string & prompt, std::string & slot_err) {
+                return impl_->local_slot->run(agent, context, prompt, slot_err);
             });
     }
 

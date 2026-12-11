@@ -1,8 +1,9 @@
 #pragma once
 
-// Scripted 1-assistant + 3-developer duel service. The runtime owns the
-// slots; this service only supplies fixed host interfaces (developer source,
-// mainline commit/status, periodic tick) and starts the assistant agent.
+// Scripted duel service. The runtime owns the slots and agents; this service
+// only supplies fixed, policy-free interfaces: project bootstrap, workspace
+// allocation/sync/reset, candidate diff/promote/status, script templates, and
+// small string utilities. Every orchestration decision lives in the NL scripts.
 
 #include "../say/say_runtime.h"
 

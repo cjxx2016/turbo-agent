@@ -353,6 +353,9 @@ std::string Agent::power_mode() const {
     if (cfg.n_ctx > 0 && cfg.n_ctx <= 65536) {
         return "fast";
     }
+    if (cfg.caps.total_slots >= 3) {
+        return "duel";
+    }
     if (cfg.caps.total_slots >= 2) {
         return "redblue";
     }

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -124,6 +125,12 @@ struct Runtime::Impl {
     mutable std::mutex mu;
     std::map<std::string, std::unique_ptr<AgentState>> agents;
 
+    // Agents that are targets of a parallel_agents batch (plus the joining
+    // caller chain). A nested script call into any of them would block on a
+    // mutex held by a thread that is waiting in join(), so it is rejected.
+    std::mutex join_mu;
+    std::set<std::string> joining;
+
     std::mutex slot_mu;
     std::condition_variable slot_cv;
     std::vector<SlotState> slots;
@@ -135,7 +142,7 @@ struct Runtime::Impl {
     std::atomic<bool> cancelled_{false};
 
     size_t acquire_index(const std::string & preferred, const std::string & owner,
-                         int priority) {
+                         int priority, bool strict = false) {
         std::unique_lock<std::mutex> lock(slot_mu);
         while (true) {
             if (cancelled_.load()) {
@@ -143,20 +150,35 @@ struct Runtime::Impl {
             }
             bool any_match = false;
             std::vector<std::string> reclaim;
-            for (size_t i = 0; i < slots.size(); ++i) {
+            auto try_claim = [&](size_t i) -> bool {
                 SlotState & slot = slots[i];
-                if (!preferred.empty() && slot.id != preferred) continue;
                 any_match = true;
                 if (!slot.busy) {
                     slot.busy = true;
                     slot.owner = owner;
                     slot.priority = priority;
                     slot.reclaim_requested = false;
-                    return i;
+                    return true;
                 }
                 if (priority > slot.priority && !slot.reclaim_requested) {
                     slot.reclaim_requested = true;
                     reclaim.push_back(slot.id);
+                }
+                return false;
+            };
+
+            // Pass 1: the preferred slot (or every slot when none is set).
+            for (size_t i = 0; i < slots.size(); ++i) {
+                if (!preferred.empty() && slots[i].id != preferred) continue;
+                if (try_claim(i)) return i;
+            }
+            // Pass 2: preferred is only an affinity hint. An agent may run on
+            // any other free slot when its preferred slot is busy, so agents
+            // and slots do not have to be 1:1.
+            if (!strict && !preferred.empty()) {
+                for (size_t i = 0; i < slots.size(); ++i) {
+                    if (slots[i].id == preferred) continue;
+                    if (try_claim(i)) return i;
                 }
             }
             if (!any_match) {
@@ -178,8 +200,8 @@ struct Runtime::Impl {
     }
 
     Lease acquire(const std::string & preferred, const std::string & owner,
-                  int priority) {
-        const size_t index = acquire_index(preferred, owner, priority);
+                  int priority, bool strict = false) {
+        const size_t index = acquire_index(preferred, owner, priority, strict);
         return Lease{this, index, owner};
     }
 
@@ -210,14 +232,21 @@ struct Runtime::Impl {
         }
     }
 
-    NL::Value run_slot(const std::string & agent_id, const std::string & preferred,
-                       const std::string & prompt) {
-        Lease lease = acquire(preferred, agent_id, 0);
+    NL::Value run_slot(const std::string & agent_id, const std::string & context,
+                       const std::string & preferred, const std::string & prompt,
+                       bool strict = false) {
+        Lease lease = acquire(preferred, agent_id, 0, strict);
         const std::string slot_id = slots[lease.index].id;
+        emit({
+            {"type", "slot_start"},
+            {"agent_id", agent_id},
+            {"context", context},
+            {"slot_id", slot_id},
+        });
         std::string err;
         std::string out;
         try {
-            out = slots[lease.index].runner(agent_id, prompt, err);
+            out = slots[lease.index].runner(agent_id, context, prompt, err);
         } catch (const std::exception & e) {
             err = e.what();
         } catch (...) {
@@ -232,6 +261,7 @@ struct Runtime::Impl {
         emit({
             {"type", "slot_result"},
             {"agent_id", agent_id},
+            {"context", context},
             {"slot_id", slot_id},
             {"prompt", prompt},
             {"result", out},
@@ -242,8 +272,8 @@ struct Runtime::Impl {
     // Runs on a slot already held by this agent. If the slot was reclaimed by
     // a higher-priority request during the reply, it is released immediately
     // after the reply so the next use must acquire again.
-    NL::Value run_held(const std::string & agent_id, const std::string & slot_id,
-                       const std::string & prompt) {
+    NL::Value run_held(const std::string & agent_id, const std::string & context,
+                       const std::string & slot_id, const std::string & prompt) {
         SlotRunner runner;
         size_t index = SIZE_MAX;
         {
@@ -258,13 +288,20 @@ struct Runtime::Impl {
             }
         }
         if (index == SIZE_MAX) {
-            return run_slot(agent_id, slot_id, prompt);
+            // The script named this slot explicitly: no affinity fallback.
+            return run_slot(agent_id, context, slot_id, prompt, true);
         }
 
+        emit({
+            {"type", "slot_start"},
+            {"agent_id", agent_id},
+            {"context", context},
+            {"slot_id", slot_id},
+        });
         std::string err;
         std::string out;
         try {
-            out = runner(agent_id, prompt, err);
+            out = runner(agent_id, context, prompt, err);
         } catch (const std::exception & e) {
             err = e.what();
         } catch (...) {
@@ -289,6 +326,7 @@ struct Runtime::Impl {
         emit({
             {"type", "slot_result"},
             {"agent_id", agent_id},
+            {"context", context},
             {"slot_id", slot_id},
             {"prompt", prompt},
             {"result", out},
@@ -304,10 +342,11 @@ struct Runtime::Impl {
     void bind(NL::Script & script, AgentState & state) {
         const std::string agent_id = state.id;
         const std::string preferred = state.preferred_slot;
-        script.bind("agent_task", [this, agent_id, preferred](
+        script.bind("agent_task", [this, &state, agent_id, preferred](
                                       NL::RuntimeInspector &,
                                       const std::vector<Value> & args) {
-            return run_slot(agent_id, preferred, arg_string(args, 0));
+            return run_slot(agent_id, state.active_context, preferred,
+                            arg_string(args, 0));
         });
         script.bind("call_agent", [this](NL::RuntimeInspector &,
                                          const std::vector<Value> & args) {
@@ -317,12 +356,129 @@ struct Runtime::Impl {
             }
             return Value(run_agent(args[0].asString(), args[1].asString()));
         });
-        script.bind("slot_run", [this, agent_id](NL::RuntimeInspector &,
-                                                 const std::vector<Value> & args) {
-            if (args.size() >= 2) {
-                return run_held(agent_id, args[0].asString(), args[1].asString());
+        script.bind("call_agent_safe", [this](NL::RuntimeInspector &,
+                                              const std::vector<Value> & args) {
+            if (args.size() < 2) {
+                throw std::runtime_error(
+                    "call_agent_safe(agent_id, prompt) needs two arguments");
             }
-            return run_slot(agent_id, "", arg_string(args, 0));
+            Value::Map result;
+            try {
+                result["ok"] = Value(true);
+                result["text"] =
+                    Value(run_agent(args[0].asString(), args[1].asString()));
+            } catch (const std::exception & e) {
+                result["ok"] = Value(false);
+                result["text"] = Value();
+                result["error"] = Value(std::string(e.what()));
+            }
+            return Value(std::move(result));
+        });
+        script.bind("parallel_agents", [this](NL::RuntimeInspector &,
+                                              const std::vector<Value> & args) {
+            if (args.size() < 2 || args[0].type != Value::Type::ARRAY ||
+                args[1].type != Value::Type::ARRAY) {
+                throw std::runtime_error(
+                    "parallel_agents(agent_ids, prompts) needs two arrays");
+            }
+            const auto & ids = args[0].array();
+            const auto & prompts = args[1].array();
+            const size_t count = std::min(ids.size(), prompts.size());
+            std::vector<std::string> id_values;
+            id_values.reserve(count);
+            std::set<std::string> unique;
+            for (size_t i = 0; i < count; ++i) {
+                const std::string id = ids[i].asString();
+                if (id.empty()) {
+                    throw std::runtime_error("parallel_agents has an empty id");
+                }
+                if (!unique.insert(id).second) {
+                    throw std::runtime_error(
+                        "parallel_agents has a duplicate id: " + id);
+                }
+                if (std::find(g_run_stack.begin(), g_run_stack.end(), id) !=
+                    g_run_stack.end()) {
+                    throw std::runtime_error(
+                        "parallel_agents cannot target a running agent: " + id);
+                }
+                id_values.push_back(id);
+            }
+
+            // The caller chain and every target are busy for the duration of
+            // the batch. A nested call into any of them would block on a mutex
+            // whose owner is waiting in join(), so reject it.
+            std::vector<std::string> marks = g_run_stack;
+            marks.insert(marks.end(), id_values.begin(), id_values.end());
+            {
+                std::lock_guard<std::mutex> lock(join_mu);
+                for (const auto & id : marks) joining.insert(id);
+            }
+            struct JoinMark {
+                Impl * self;
+                std::vector<std::string> ids;
+                ~JoinMark() {
+                    std::lock_guard<std::mutex> lock(self->join_mu);
+                    for (const auto & id : ids) self->joining.erase(id);
+                }
+            } mark{this, marks};
+
+            struct Outcome {
+                bool ok = false;
+                size_t seq = 0;
+                std::string text;
+                std::string error;
+            };
+            std::vector<Outcome> outcomes(count);
+            std::atomic<size_t> done_seq{0};
+            std::vector<std::thread> workers;
+            workers.reserve(count);
+            for (size_t i = 0; i < count; ++i) {
+                workers.emplace_back([this, &outcomes, &done_seq, &id_values,
+                                      &prompts, i] {
+                    try {
+                        outcomes[i].text = run_agent_internal(
+                            id_values[i], prompts[i].asString(), true);
+                        outcomes[i].ok = true;
+                    } catch (const std::exception & e) {
+                        outcomes[i].error = e.what();
+                    } catch (...) {
+                        outcomes[i].error = "parallel agent call failed";
+                    }
+                    outcomes[i].seq = done_seq.fetch_add(1);
+                });
+            }
+            for (auto & worker : workers) worker.join();
+
+            // Completion order is the pairing order used by the assistant:
+            // the first two agents to finish review each other, the odd one
+            // waits for the next completion.
+            std::vector<size_t> order(count);
+            for (size_t i = 0; i < count; ++i) order[i] = i;
+            std::sort(order.begin(), order.end(),
+                      [&outcomes](size_t a, size_t b) {
+                          return outcomes[a].seq < outcomes[b].seq;
+                      });
+            Value::Array out;
+            out.reserve(count);
+            for (size_t index : order) {
+                Value::Map item;
+                item["agent"] = Value(id_values[index]);
+                item["ok"] = Value(outcomes[index].ok);
+                item["text"] = Value(outcomes[index].text);
+                item["error"] = Value(outcomes[index].error);
+                out.emplace_back(std::move(item));
+            }
+            return Value(std::move(out));
+        });
+        script.bind("slot_run", [this, &state, agent_id](
+                                    NL::RuntimeInspector &,
+                                    const std::vector<Value> & args) {
+            if (args.size() >= 2) {
+                return run_held(agent_id, state.active_context,
+                                args[0].asString(), args[1].asString());
+            }
+            return run_slot(agent_id, state.active_context, "",
+                            arg_string(args, 0));
         });
         script.bind("slot_acquire", [this, agent_id, preferred](
                                         NL::RuntimeInspector &,
@@ -526,6 +682,21 @@ struct Runtime::Impl {
         }
     }
 
+    // A host binding that throws unwinds NLSay mid-statement and leaves its
+    // persistent Context with leaked scopes/frames. Rebuild the script and
+    // Context from the last loaded source so the agent can run again; the
+    // BasicEnvironment attributes and named contexts are preserved.
+    void reset_script_locked(AgentState & state) {
+        state.active_context = "default";
+        state.script = NL::Script(state.id, &state.env);
+        bind(state.script, state);
+        state.script.attachEnvironment(&state.env);
+        if (!state.source.empty()) {
+            std::string err;
+            load_agent_locked(state, state.source, err);
+        }
+    }
+
     void reload_if_changed(AgentState & state) {
         if (state.path.empty()) return;
         std::error_code ec;
@@ -612,10 +783,21 @@ struct Runtime::Impl {
         return load_agent_locked(*it->second, source, err);
     }
 
-    std::string run_agent(const std::string & id, const std::string & prompt) {
+    bool is_joining(const std::string & id) {
+        std::lock_guard<std::mutex> lock(join_mu);
+        return joining.count(id) != 0;
+    }
+
+    std::string run_agent_internal(const std::string & id,
+                                   const std::string & prompt,
+                                   bool allow_joining) {
         if (std::find(g_run_stack.begin(), g_run_stack.end(), id) !=
             g_run_stack.end()) {
             throw std::runtime_error("recursive agent call: " + id);
+        }
+        if (!allow_joining && is_joining(id)) {
+            throw std::runtime_error(
+                "agent is part of a running parallel batch: " + id);
         }
         std::shared_ptr<AgentState> state;
         {
@@ -649,8 +831,13 @@ struct Runtime::Impl {
             default: return result.asString();
             }
         } catch (const std::exception & e) {
+            reset_script_locked(*state);
             throw std::runtime_error("say agent '" + id + "': " + e.what());
         }
+    }
+
+    std::string run_agent(const std::string & id, const std::string & prompt) {
+        return run_agent_internal(id, prompt, false);
     }
 };
 
@@ -677,6 +864,7 @@ void Runtime::add_slot(std::string id, std::string kind, SimpleSlotRunner runner
     if (!runner) return;
     add_slot(std::move(id), std::move(kind),
              [runner = std::move(runner)](const std::string &,
+                                          const std::string &,
                                           const std::string & prompt,
                                           std::string & err) {
                  return runner(prompt, err);
@@ -739,35 +927,7 @@ std::vector<std::string> Runtime::agents() const {
 }
 
 std::string Runtime::run_agent(const std::string & id, const std::string & prompt) {
-    std::shared_ptr<Impl::AgentState> state;
-    {
-        std::lock_guard<std::mutex> lock(impl_->mu);
-        const auto it = impl_->agents.find(id);
-        if (it == impl_->agents.end()) {
-            throw std::runtime_error("unknown say agent: " + id);
-        }
-        // AgentState is owned by the map; keep the lock only for lookup.
-        state = std::shared_ptr<Impl::AgentState>(it->second.get(), [](Impl::AgentState *) {});
-    }
-
-    std::lock_guard<std::mutex> agent_lock(state->mu);
-    impl_->reload_if_changed(*state);
-    if (impl_->cancelled_.load()) {
-        throw std::runtime_error("say agent cancelled: " + id);
-    }
-
-    try {
-        const Value result = state->script.run({Value(prompt)});
-        switch (result.type) {
-        case Value::Type::NONE: return {};
-        case Value::Type::STRING: return result.asString();
-        case Value::Type::ARRAY:
-        case Value::Type::MAP: return value_to_json(result).dump();
-        default: return result.asString();
-        }
-    } catch (const std::exception & e) {
-        throw std::runtime_error("say agent '" + id + "': " + e.what());
-    }
+    return impl_->run_agent(id, prompt);
 }
 
 void Runtime::set_event_sink(std::function<void(const nlohmann::json &)> sink) {

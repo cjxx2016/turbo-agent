@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <vector>
 
@@ -17,6 +18,13 @@ std::wstring u8w(const std::string & s) {
     std::wstring w((size_t) n, L'\0');
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), (int) s.size(), &w[0], n);
     return w;
+}
+
+std::wstring native_sep(std::wstring path) {
+    for (auto & ch : path) {
+        if (ch == L'/') ch = L'\\';
+    }
+    return path;
 }
 
 std::filesystem::path package_root() {
@@ -55,28 +63,59 @@ bool switch_mode(const std::string & mode, int vision_override,
         return false;
     }
 
-    std::wstring cmd = L"\"C:/Windows/System32/cmd.exe\" /d /c call \"" +
-                       batch.wstring() + L"\" " + u8w(mode);
+    const std::filesystem::path switch_log = root / "server" / "switch.log";
+    std::wstring cmd = L"\"C:\\Windows\\System32\\cmd.exe\" /d /c title "
+                       L"Qwen4 llama-server - " + u8w(mode) +
+                       L" & call \"" + native_sep(batch.wstring()) + L"\" " +
+                       u8w(mode);
     if (vision_override >= 0) {
         cmd += L" " + std::to_wstring(vision_override);
     }
+    // Let cmd itself open the log/NUL handles. This keeps the server from
+    // inheriting the client's stdout pipe (which would keep a caller's pipe
+    // open for as long as the server runs).
+    cmd += L" >> \"" + native_sep(switch_log.wstring()) + L"\" 2>&1 <nul";
     std::vector<wchar_t> mutable_cmd(cmd.begin(), cmd.end());
     mutable_cmd.push_back(L'\0');
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWMINNOACTIVE;
     PROCESS_INFORMATION pi{};
-    std::wstring cwd = (root / "server").wstring();
+    std::wstring cwd = native_sep((root / "server").wstring());
     if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, cwd.c_str(), &si, &pi)) {
-        err = "cannot launch server switch (err " + std::to_string(GetLastError()) + ")";
+                        CREATE_NEW_CONSOLE, nullptr, cwd.c_str(), &si, &pi)) {
+        err = "cannot launch server switch (err " +
+              std::to_string(GetLastError()) + ")";
         return false;
     }
-    WaitForSingleObject(pi.hProcess, 60000);
+    // switch-mode.bat runs llama-server in the same hidden console, so it
+    // normally stays alive. Only wait briefly to catch an immediate failure;
+    // otherwise close the handles (the server keeps running) and poll health.
+    const DWORD early = WaitForSingleObject(pi.hProcess, 5000);
+    if (early == WAIT_OBJECT_0) {
+        DWORD code = 0;
+        GetExitCodeProcess(pi.hProcess, &code);
+        if (code != 0) {
+            err = "server switch script failed (exit " + std::to_string(code) + ")";
+            std::ifstream in(switch_log, std::ios::binary);
+            if (in) {
+                const std::string text((std::istreambuf_iterator<char>(in)),
+                                       std::istreambuf_iterator<char>());
+                if (!text.empty()) {
+                    const size_t start = text.size() > 1200 ? text.size() - 1200 : 0;
+                    err += "\n" + text.substr(start);
+                }
+            }
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            return false;
+        }
+    }
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
 
-    // The switch script starts a new console asynchronously; wait for health.
     ApiClient probe(host, port, "openai");
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(240);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -113,7 +152,7 @@ bool stop_server(const std::string & host, int port, std::string & err) {
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    std::wstring cwd = (root / "server").wstring();
+    std::wstring cwd = native_sep((root / "server").wstring());
     if (!CreateProcessW(cmd_exe.c_str(), mutable_cmd.data(), nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW, nullptr, cwd.c_str(), &si, &pi)) {
         err = "cannot launch stop-server.bat (err " + std::to_string(GetLastError()) + ")";

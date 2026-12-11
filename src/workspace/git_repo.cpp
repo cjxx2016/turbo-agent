@@ -68,7 +68,7 @@ GitResult GitRepo::run_at(const std::string & worktree,
     if (cwd.empty()) {
         return {false, -1, "git repository path is empty"};
     }
-    std::string command = "git -C " + quote(cwd);
+    std::string command = "git -C " + quote(cwd) + " -c core.longpaths=true";
     for (const auto & arg : args) {
         if (!safe_arg(arg)) {
             return {false, -1, "unsafe git argument"};
@@ -145,10 +145,13 @@ bool GitRepo::is_clean(const std::string & worktree, bool & out,
 
 bool GitRepo::worktree_add(const std::string & base_ref, const std::string & branch,
                            const std::string & path, std::string & err) const {
-    GitResult r = run({"worktree", "add", "-b", branch, path, base_ref}, 120000);
+    // Internal workspaces must not run user checkout/commit hooks.
+    GitResult r = run({"-c", "core.hooksPath=NUL", "worktree", "add", "-b",
+                       branch, path, base_ref}, 120000);
     if (!r.ok) {
         // Resume case: the branch already exists. Attach a worktree to it.
-        GitResult attach = run({"worktree", "add", path, branch}, 120000);
+        GitResult attach = run({"-c", "core.hooksPath=NUL", "worktree", "add",
+                                path, branch}, 120000);
         if (!attach.ok) {
             err = r.output + "\n" + attach.output;
             return false;
@@ -206,7 +209,10 @@ bool GitRepo::commit_all(const std::string & worktree, const std::string & messa
         err = r.output;
         return false;
     }
-    r = run_at(worktree, {"commit", "-m", message}, 120000);
+    r = run_at(worktree,
+               {"-c", "commit.gpgsign=false", "-c", "core.hooksPath=NUL",
+                "commit", "--no-verify", "-m", message},
+               120000);
     if (!r.ok) {
         err = r.output;
         return false;
@@ -254,7 +260,9 @@ bool GitRepo::diff_stat(const std::string & worktree, const std::string & base,
 
 bool GitRepo::merge(const std::string & worktree, const std::string & commit,
                     std::string & out, std::string & err) const {
-    const GitResult r = run_at(worktree, {"merge", "--no-ff", commit}, 300000);
+    const GitResult r = run_at(
+        worktree, {"-c", "core.hooksPath=NUL", "merge", "--no-ff", commit},
+        300000);
     out = body_after_header(r.output);
     if (!r.ok) {
         err = out.empty() ? "git merge failed" : out;

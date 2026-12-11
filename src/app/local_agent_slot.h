@@ -18,8 +18,11 @@ public:
 
     LocalAgentSlot(AgentConfig base, WorkspaceResolver workspace_for);
 
-    std::string run(const std::string & agent_id, const std::string & prompt,
-                    std::string & err);
+    // `context` is the agent's active NLSay context. Each context keeps its
+    // own model session so work/self-review/cross-review do not pollute each
+    // other.
+    std::string run(const std::string & agent_id, const std::string & context,
+                    const std::string & prompt, std::string & err);
 
 private:
     AgentConfig base_;

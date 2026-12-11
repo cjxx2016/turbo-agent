@@ -2,6 +2,11 @@
 
 ## 0. 当前实现状态
 
+> 2026-12 更新：脚本层已落地。`scripts/duel/assistant.nl` + `developer.nl`
+> 通过 `SayDuelRuntime` 实现 3 槽 / 4 agent、空项目 bootstrap、独立上下文、
+> 互评/选优/合并/同步；C++ 只保留无策略的项目与槽位原语。详见
+> `docs/SAY-RUNTIME.md`。下面的 F1–F10 是更底层通用框架的改造记录。
+
 本次框架支持改造已落地，功能层（Spec/Review/DuelEngine/UI）仍未实现。
 
 已落地代码：
