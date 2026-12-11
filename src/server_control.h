@@ -7,7 +7,7 @@
 
 namespace server_control {
 
-// mode: fast | daily | redblue
+// mode: fast | daily | redblue | duel
 bool switch_mode(const std::string & mode, int vision_override,
                  const std::string & host, int port, std::string & err);
 

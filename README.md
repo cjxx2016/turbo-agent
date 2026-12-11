@@ -86,6 +86,21 @@ shell -> FlowTaskExecutor -> SingleAgentFlow -> AgentEndpoint
 只调用一次 `agent_task(prompt)`，所以工具循环、审批、diff 和 TUI/plain 输出与
 之前一致；修改脚本即可改变外层流程。详见 `docs/SAY-RUNTIME.md`。
 
+### Duel 模式
+
+`--duel` 启动脚本化的 3 槽 / 4 agent 竞争开发机制：1 个 assistant + 3 个
+developer，开发 agent 在独立 git worktree 中 yolo 执行，环形互评后由 judge
+slot 选优，`DuelProject` 负责 gate、integration merge、mainline CAS 和 tag。
+
+```bat
+turbo-agent --duel --duel-repo D:\work\project ^
+  --duel-mainline ta/main ^
+  --duel-gate "cmake --build build" --duel-gate "ctest --test-dir build" ^
+  --task "实现功能 X"
+```
+
+不带 `--task` 会进入 `duel>` 交互循环；`/status`、`/exit` 可用。
+
 ```bat
 turbo-agent
 turbo-agent --task "解释这个项目" --plain
@@ -170,7 +185,7 @@ turbo-agent [options] [--task "one-shot task"]
 ```text
 /help /new /resume /compact /tokens /compressions /history
 /save [path] /load [path] /model NAME /sys TEXT
-/effort LEVEL /power [fast|daily|redblue] /vision [on|off]
+/effort LEVEL /power [fast|daily|redblue|duel] /vision [on|off]
 /approval MODE /image PATH /undo /copy
 /status /serverlog [lines] /thinking /shutdown /exit
 ```
@@ -303,8 +318,11 @@ HTTP 退避重试、预算耗尽强制收尾，以及 `AGENTS.md`/`CLAUDE.md` �
 | low (`fast`) | 1 | 64K | 低占用，默认关闭 vision |
 | daily | 1 | 128K | 日常默认 |
 | redblue | 2 | 2×128K | 双会话/并发 |
+| duel (`3槽迭代`) | 3 | 3×64K | 助理 + 3 开发竞争迭代；输入进入 Duel 流程 |
 
 `/power` 切换模式，`/vision on|off` 覆盖识图开关，`/shutdown` 停止服务器。
+选择 `3槽迭代` 后，输入框内容交给脚本化 Duel；默认仓库是当前工作目录，
+因此请在目标 git 仓库中启动（或通过 `--cwd` 指定）。
 端口、地址、模型文件和别名读取 `server/config/common.env`，客户端和服务器
 启动时都使用同一份配置。
 

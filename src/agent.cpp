@@ -347,6 +347,9 @@ void Agent::cancel() {
 }
 
 std::string Agent::power_mode() const {
+    if (!cfg.power_override.empty()) {
+        return cfg.power_override;
+    }
     if (cfg.n_ctx > 0 && cfg.n_ctx <= 65536) {
         return "fast";
     }

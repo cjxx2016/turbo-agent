@@ -240,9 +240,40 @@ target("workspace-tests")
 target("say-tests")
     set_kind("binary")
     set_default(false)
-    add_files("tests/say_tests.cpp", "src/app/say_task_executor.cpp")
-    add_deps("ta-say")
+    add_files("tests/say_tests.cpp", "src/app/say_task_executor.cpp",
+              "src/app/say_duel_service.cpp", "src/app/duel_project.cpp",
+              "src/tools.cpp", "src/http.cpp")
+    add_deps("ta-say", "ta-workspace")
     add_includedirs("src", "tests")
+    if is_plat("windows") then
+        add_syslinks("winhttp")
+    end
+
+-- end-to-end duel: real local Agent slots (yolo), git worktrees/merge/CAS,
+-- scripted assistant + three developers, mock model server
+target("duel-agent-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/duel_agent_tests.cpp",
+              "src/app/local_agent_slot.cpp",
+              "src/app/duel_project.cpp",
+              "src/app/say_duel_service.cpp",
+              "src/app/say_duel_runtime.cpp",
+              "src/app/mode_task_executor.cpp",
+              "src/runtime/agent_session.cpp",
+              "src/context.cpp", "src/context/store.cpp",
+              "src/agent.cpp", "src/agent_chat.cpp", "src/agent_fast.cpp",
+              "src/agent_harness.cpp", "src/agent_util.cpp",
+              "src/agent_tools.cpp", "src/agent_task.cpp",
+              "src/harness2.cpp", "src/harness2_support.cpp",
+              "src/diff.cpp", "src/policy.cpp", "src/prompts.cpp",
+              "src/screenshot.cpp", "src/image.cpp", "src/plain_observer.cpp",
+              "src/tools.cpp", "src/http.cpp")
+    add_deps("ta-core", "ta-say", "ta-workspace")
+    add_includedirs("src", "tests")
+    if is_plat("windows") then
+        add_syslinks("winhttp", "gdiplus", "gdi32", "user32", "ws2_32")
+    end
 
 -- framework seams: structured output, slot leases, task fan-out, sessions,
 -- git transactions, durable state and tool policy (no model server needed)

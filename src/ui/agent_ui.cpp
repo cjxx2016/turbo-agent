@@ -1356,6 +1356,7 @@ void AgentUi::refresh_menu() {
             {"fast",    "低占用", "单槽 64K，关闭 vision；重启服务器"},
             {"daily",   "日常",   "单槽 128K + vision；重启服务器"},
             {"redblue", "双路",   "双槽 128K + vision；重启服务器"},
+            {"duel",    "3槽迭代", "三槽 64K，助理+3开发互评；重启服务器并切换输入"},
         };
         const std::string rest = u8.size() > 6 ? trim_ascii(u8.substr(6)) : std::string();
         int selected = 0;

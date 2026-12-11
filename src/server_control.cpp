@@ -29,13 +29,15 @@ std::filesystem::path package_root() {
 } // namespace
 
 bool valid_mode(const std::string & mode) {
-    return mode == "fast" || mode == "daily" || mode == "redblue";
+    return mode == "fast" || mode == "daily" || mode == "redblue" ||
+           mode == "duel";
 }
 
 const char * mode_label(const std::string & mode) {
     if (mode == "fast") return "低占用";
     if (mode == "daily") return "日常";
     if (mode == "redblue") return "双路";
+    if (mode == "duel") return "3槽迭代";
     return "unknown";
 }
 

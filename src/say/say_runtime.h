@@ -18,9 +18,18 @@ struct SlotInfo {
     std::string kind; // native | local | remote | process | ...
 };
 
-// Runs one prompt through a real AI slot. Empty err means success.
-using SlotRunner = std::function<std::string(const std::string & prompt,
+// Runs one prompt through a real AI slot. Empty err means success. The agent
+// id lets a local slot select the agent's workspace/context; remote slots may
+// ignore it.
+using SlotRunner = std::function<std::string(const std::string & agent_id,
+                                             const std::string & prompt,
                                              std::string & err)>;
+using SimpleSlotRunner = std::function<std::string(const std::string & prompt,
+                                                   std::string & err)>;
+
+// Fixed host interfaces exposed to scripts as host_call(name, ...). Arguments
+// and the return value cross the boundary as JSON.
+using HostJson = std::function<nlohmann::json(const nlohmann::json & args)>;
 
 class Runtime {
 public:
@@ -30,6 +39,7 @@ public:
     Runtime & operator=(const Runtime &) = delete;
 
     void add_slot(std::string id, std::string kind, SlotRunner runner);
+    void add_slot(std::string id, std::string kind, SimpleSlotRunner runner);
     std::vector<SlotInfo> slots() const;
 
     // Load one independent agent script. `source` may be empty when `path`
@@ -48,6 +58,7 @@ public:
     std::string run_agent(const std::string & id, const std::string & prompt);
 
     void set_event_sink(std::function<void(const nlohmann::json &)> sink);
+    void bind_host(std::string name, HostJson fn);
     void cancel();
     void reset_cancel();
     bool cancelled() const;

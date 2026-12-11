@@ -1,4 +1,6 @@
 #include "agent.h"
+#include "app/mode_task_executor.h"
+#include "app/say_duel_runtime.h"
 #include "app/say_task_executor.h"
 #include "app/task_executor.h"
 #include "app/update_launcher.h"
@@ -228,6 +230,13 @@ void print_help() {
         "                    yolo: no approval checks\n"
         "  --plain           force line-oriented output (no interactive TUI)\n"
         "  --say-script F    NLSay agent flow script (default scripts/default_agent.nl)\n"
+        "  --duel            run the scripted 1-assistant + 3-developer duel\n"
+        "  --duel-repo D     repository for the duel (required with --duel)\n"
+        "  --duel-base REF   base ref (default HEAD)\n"
+        "  --duel-mainline B mainline branch (default ta/main)\n"
+        "  --duel-gate CMD   gate command, repeatable (default git diff --check)\n"
+        "  --duel-run-dir D  run/worktree state directory\n"
+        "  --duel-script-dir D assistant/developer NL scripts (default scripts/duel)\n"
         "  --no-color        disable ANSI colours in the TUI (NO_COLOR also works)\n"
         "\n"
         "REPL commands: /help lists them all (also /status /serverlog /thinking)\n");
@@ -335,7 +344,21 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
     app::FlowTaskExecutor flow(
         agent, std::make_shared<PlainObserver>(),
         [](const core::ApprovalRequest & req) { return plain_approval(req); });
-    app::SayTaskExecutor executor(flow, say_script);
+    app::SayTaskExecutor say_executor(flow, say_script);
+    app::ModeTaskExecutor executor(say_executor, agent.cfg);
+    executor.set_event_sink([](const nlohmann::json & event) {
+        const std::string type = event.value("type", "");
+        if (type == "slot_result") {
+            fprintf(stderr, "[duel] %s slot=%s %zu bytes\n",
+                    event.value("agent_id", "?").c_str(),
+                    event.value("slot_id", "?").c_str(),
+                    event.value("result", std::string()).size());
+        } else if (type == "slot_reclaim_requested" || type == "slot_reclaimed" ||
+                   type == "agent_create_error" || type == "script_error") {
+            fprintf(stderr, "[duel] %s %s\n", type.c_str(),
+                    event.dump().substr(0, 200).c_str());
+        }
+    });
     ReplServices svc;
     svc.server_log = [log_path](const std::string & arg) {
         return tail_arg(log_path, arg);
@@ -346,7 +369,33 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
     svc.toggle_thinking = []() {
         return std::string("reasoning view is only available in the interactive TUI");
     };
-    svc.restart_server = [&agent](const std::string & mode, int vision) {
+    svc.restart_server = [&agent, &executor](const std::string & mode, int vision) {
+        std::string err;
+        if (mode == "duel") {
+            std::string repo_err;
+            if (!app::ModeTaskExecutor::validate_repo("", repo_err)) {
+                return "3槽迭代启动失败: " + repo_err;
+            }
+            if (!server_control::switch_mode("duel", vision, agent.cfg.host,
+                                             agent.cfg.port, err)) {
+                return "server switch failed: " + err;
+            }
+            std::string cap_err;
+            agent.cfg.power_override.clear();
+            if (!agent.refresh_caps(cap_err)) {
+                return std::string("server switched but caps refresh failed: ") + cap_err;
+            }
+            if (!executor.enter_duel("", agent.cfg, {}, 5000, err)) {
+                return "3槽迭代启动失败: " + err;
+            }
+            agent.cfg.power_override = "duel";
+            return "power = 3槽迭代 (duel) · repo=" + executor.duel_repo() +
+                   " · ctx " + std::to_string(agent.cfg.n_ctx) +
+                   " · 输入内容将进入竞争迭代流程";
+        }
+
+        executor.leave_duel();
+        agent.cfg.power_override.clear();
         const std::string current = agent.power_mode();
         const bool current_vision = agent.vision_enabled();
         if (vision < 0 && mode == current) {
@@ -356,7 +405,6 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
             return std::string("already in ") + server_control::mode_label(mode) +
                    " mode with vision " + (current_vision ? "on" : "off");
         }
-        std::string err;
         if (!server_control::switch_mode(mode, vision, agent.cfg.host, agent.cfg.port, err)) {
             return "server switch failed: " + err;
         }
@@ -409,7 +457,10 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
             continue;
         }
         try {
-            executor.run(line);
+            const std::string answer = executor.run(line);
+            if (executor.duel_active() && !answer.empty()) {
+                printf("%s\n", answer.c_str());
+            }
         } catch (const std::exception & e) {
             fprintf(stderr, "[error] %s\n", e.what());
         }
@@ -441,8 +492,19 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             return ui.request_approval(req);
         },
         view_sink);
-    std::unique_ptr<app::TaskExecutor> executor =
-        std::make_unique<app::SayTaskExecutor>(flow, say_script);
+    app::SayTaskExecutor say_executor(flow, say_script);
+    auto mode_executor =
+        std::make_unique<app::ModeTaskExecutor>(say_executor, agent.cfg);
+    app::ModeTaskExecutor * mode = mode_executor.get();
+    mode->set_event_sink([&ui](const nlohmann::json & event) {
+        const std::string type = event.value("type", "");
+        if (type == "slot_reclaim_requested" || type == "slot_reclaimed" ||
+            type == "agent_create_error" || type == "agent_reload_error" ||
+            type == "script_error") {
+            ui.show_system("[duel] " + event.dump().substr(0, 240), false);
+        }
+    });
+    std::unique_ptr<app::TaskExecutor> executor = std::move(mode_executor);
     ui.set_cancel_handler([&executor]() { executor->cancel(); });
     ui.show_system(banner, false);
 
@@ -459,21 +521,52 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
                "\napproval: " + agent.cfg.approval_mode;
     };
     svc.toggle_thinking = [&ui]() { return ui.toggle_thinking(); };
-    svc.restart_server = [&ui, &agent](const std::string & mode, int vision) {
+    svc.restart_server = [&ui, &agent, mode](const std::string & requested,
+                                              int vision) {
+        std::string err;
+        if (requested == "duel") {
+            std::string repo_err;
+            if (!app::ModeTaskExecutor::validate_repo("", repo_err)) {
+                return "3槽迭代启动失败: " + repo_err;
+            }
+            ui.show_system("正在切换到 3 槽迭代模式（重启服务器，模型重新加载）...", false);
+            if (!server_control::switch_mode("duel", vision, agent.cfg.host,
+                                             agent.cfg.port, err)) {
+                return "server switch failed: " + err;
+            }
+            std::string cap_err;
+            agent.cfg.power_override.clear();
+            if (!agent.refresh_caps(cap_err)) {
+                return std::string("server switched but caps refresh failed: ") + cap_err;
+            }
+            if (!mode->enter_duel("", agent.cfg, {}, 5000, err)) {
+                return "3槽迭代启动失败: " + err;
+            }
+            agent.cfg.power_override = "duel";
+            ui.set_power("duel");
+            ui.set_context(agent.cfg.n_ctx);
+            return "power = 3槽迭代 (duel) · repo=" + mode->duel_repo() +
+                   " · ctx " + std::to_string(agent.cfg.n_ctx) +
+                   " · 输入内容将进入竞争迭代流程";
+        }
+
+        mode->leave_duel();
+        agent.cfg.power_override.clear();
         const std::string current = agent.power_mode();
         const bool current_vision = agent.vision_enabled();
-        if (vision < 0 && mode == current) {
-            return std::string("already in ") + server_control::mode_label(mode) + " mode";
+        if (vision < 0 && requested == current) {
+            return std::string("already in ") + server_control::mode_label(requested) + " mode";
         }
-        if (vision >= 0 && mode == current && (vision != 0) == current_vision) {
-            return std::string("already in ") + server_control::mode_label(mode) +
+        if (vision >= 0 && requested == current && (vision != 0) == current_vision) {
+            return std::string("already in ") + server_control::mode_label(requested) +
                    " mode with vision " + (current_vision ? "on" : "off");
         }
-        ui.show_system("正在切换服务器模式: " + std::string(server_control::mode_label(mode)) +
+        ui.show_system("正在切换服务器模式: " +
+                           std::string(server_control::mode_label(requested)) +
                            (vision >= 0 ? (vision ? " · vision on" : " · vision off") : "") +
                            "（模型重新加载，请稍候）", false);
-        std::string err;
-        if (!server_control::switch_mode(mode, vision, agent.cfg.host, agent.cfg.port, err)) {
+        if (!server_control::switch_mode(requested, vision, agent.cfg.host,
+                                         agent.cfg.port, err)) {
             return "server switch failed: " + err;
         }
         std::string cap_err;
@@ -507,7 +600,10 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     if (one_shot) {
         ui.echo_user(one_shot_task);
         try {
-            executor->run(one_shot_task);
+            const std::string answer = executor->run(one_shot_task);
+            if (mode->duel_active() && !answer.empty()) {
+                ui.show_system(answer, false);
+            }
         } catch (const std::exception & e) {
             ui.show_system(std::string("[error] ") + e.what(), true);
         }
@@ -540,7 +636,10 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             break;
         }
         try {
-            executor->run(line);
+            const std::string answer = executor->run(line);
+            if (mode->duel_active() && !answer.empty()) {
+                ui.show_system(answer, false);
+            }
         } catch (const std::exception & e) {
             ui.show_system(std::string("[error] ") + e.what(), true);
         }
@@ -552,6 +651,105 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
 }
 
 } // namespace
+
+int run_duel(const AgentConfig & base,
+             const std::string & repo,
+             const std::string & base_ref,
+             const std::string & mainline,
+             const std::string & worktree_root,
+             const std::string & run_dir,
+             const std::string & script_dir,
+             const std::vector<std::string> & gates,
+             int tick_ms,
+             const std::string & task) {
+    if (repo.empty()) {
+        fprintf(stderr, "[duel] --duel-repo is required\n");
+        return 2;
+    }
+    app::DuelRuntimeConfig config;
+    config.repo = repo;
+    config.base_ref = base_ref.empty() ? "HEAD" : base_ref;
+    config.mainline_ref = mainline.empty() ? "ta/main" : mainline;
+    config.worktree_root = worktree_root;
+    config.run_dir = run_dir;
+    config.script_dir = script_dir.empty() ? "scripts/duel" : script_dir;
+    config.gate_commands = gates;
+    if (config.gate_commands.empty()) {
+        config.gate_commands.push_back("git diff --check");
+    }
+    config.tick_ms = tick_ms > 0 ? tick_ms : 5000;
+    config.slot_base = base;
+    config.slot_base.approval_mode = "yolo";
+    config.slot_base.fast_reply_enabled = false;
+
+    app::SayDuelRuntime runtime;
+    std::string err;
+    if (!runtime.start(config, err)) {
+        fprintf(stderr, "[duel] start failed: %s\n", err.c_str());
+        return 2;
+    }
+    runtime.set_event_sink([](const nlohmann::json & event) {
+        const std::string type = event.value("type", "");
+        if (type == "slot_result") {
+            const std::string result = event.value("result", "");
+            fprintf(stderr, "[duel] %s slot=%s result=%zu bytes\n",
+                    event.value("agent_id", "?").c_str(),
+                    event.value("slot_id", "?").c_str(), result.size());
+        } else if (type == "slot_reclaim_requested" ||
+                   type == "slot_reclaimed" ||
+                   type == "agent_create_error" ||
+                   type == "agent_reload_error" ||
+                   type == "script_error" ||
+                   type == "script_reloaded") {
+            fprintf(stderr, "[duel] %s %s\n", type.c_str(),
+                    event.dump().substr(0, 240).c_str());
+        }
+    });
+    fprintf(stderr, "[duel] repo=%s mainline=%s tick=%dms\n",
+            repo.c_str(), config.mainline_ref.c_str(), config.tick_ms);
+
+    if (!task.empty()) {
+        std::string out;
+        const bool ok = runtime.submit(task, out, err);
+        if (!ok) {
+            fprintf(stderr, "[duel] task failed: %s\n", err.c_str());
+            runtime.stop();
+            return 1;
+        }
+        printf("%s\n", out.c_str());
+        std::string status_err;
+        printf("%s\n", runtime.status(status_err).c_str());
+        runtime.stop();
+        return 0;
+    }
+
+    std::string line;
+    while (true) {
+        fputs("\x1b[1mduel>\x1b[0m ", stdout);
+        fflush(stdout);
+        if (!read_line_utf8(line)) break;
+        if (line.empty()) continue;
+        if (line == "/exit" || line == "/quit") break;
+        if (line == "/stop") {
+            runtime.stop();
+            break;
+        }
+        if (line == "/status") {
+            std::string e;
+            printf("%s\n", runtime.status(e).c_str());
+            if (!e.empty()) fprintf(stderr, "[duel] %s\n", e.c_str());
+            continue;
+        }
+        std::string out;
+        if (!runtime.submit(line, out, err)) {
+            fprintf(stderr, "[duel] %s\n", err.c_str());
+            continue;
+        }
+        printf("%s\n", out.c_str());
+    }
+    runtime.stop();
+    return 0;
+}
 
 int main(int argc, char ** argv) {
     enable_vt_console();
@@ -569,6 +767,15 @@ int main(int argc, char ** argv) {
     std::string cwd_opt;
     std::string env_script_opt;
     std::string say_script_opt;
+    bool duel_flag = false;
+    std::string duel_repo;
+    std::string duel_base = "HEAD";
+    std::string duel_mainline = "ta/main";
+    std::string duel_worktree_root;
+    std::string duel_run_dir;
+    std::string duel_script_dir = "scripts/duel";
+    std::vector<std::string> duel_gates;
+    int duel_tick_ms = 5000;
     bool no_env = false;
     bool harness2 = false;
     std::string flow_opt;
@@ -679,6 +886,24 @@ int main(int argc, char ** argv) {
             no_env = true;
         } else if (a == "--say-script") {
             say_script_opt = next("--say-script");
+        } else if (a == "--duel") {
+            duel_flag = true;
+        } else if (a == "--duel-repo") {
+            duel_repo = next("--duel-repo");
+        } else if (a == "--duel-base") {
+            duel_base = next("--duel-base");
+        } else if (a == "--duel-mainline") {
+            duel_mainline = next("--duel-mainline");
+        } else if (a == "--duel-worktree-root") {
+            duel_worktree_root = next("--duel-worktree-root");
+        } else if (a == "--duel-run-dir") {
+            duel_run_dir = next("--duel-run-dir");
+        } else if (a == "--duel-script-dir") {
+            duel_script_dir = next("--duel-script-dir");
+        } else if (a == "--duel-gate") {
+            duel_gates.push_back(next("--duel-gate"));
+        } else if (a == "--duel-tick-ms") {
+            duel_tick_ms = atoi(next("--duel-tick-ms").c_str());
         } else if (a == "--plain" || a == "--no-ui") {
             plain_flag = true;
         } else if (a == "--no-color") {
@@ -764,6 +989,12 @@ int main(int argc, char ** argv) {
                 fprintf(stderr, "[env] applied %s\n", vcvars.c_str());
             }
         }
+    }
+
+    if (duel_flag) {
+        return run_duel(cfg, duel_repo, duel_base, duel_mainline,
+                        duel_worktree_root, duel_run_dir, duel_script_dir,
+                        duel_gates, duel_tick_ms, task);
     }
 
     context::Store context_store;
