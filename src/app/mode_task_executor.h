@@ -21,9 +21,8 @@ public:
     std::string run(const std::string & prompt) override;
     void cancel() override;
 
-    // Preflight without touching the server: target must be a local git repo
-    // with at least one commit.
-    static bool validate_repo(const std::string & repo, std::string & err);
+    // The target may be empty, non-git, or a git repo without commits: the
+    // assistant script bootstraps it on the first input.
     bool enter_duel(const std::string & repo, const AgentConfig & slot_base,
                     const std::vector<std::string> & gates, int tick_ms,
                     std::string & err);

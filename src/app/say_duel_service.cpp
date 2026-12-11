@@ -2,12 +2,11 @@
 
 #include "duel_project.h"
 
-#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <sstream>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace app {
@@ -25,12 +24,30 @@ std::string read_text(const std::filesystem::path & path, std::string & err) {
 
 std::string replace_all(std::string text, const std::string & from,
                         const std::string & to) {
+    if (from.empty()) return text;
     size_t pos = 0;
     while ((pos = text.find(from, pos)) != std::string::npos) {
         text.replace(pos, from.size(), to);
         pos += to.size();
     }
     return text;
+}
+
+std::string arg_string(const nlohmann::json & args, size_t index) {
+    if (!args.is_array() || args.size() <= index || !args[index].is_string()) {
+        return {};
+    }
+    return args[index].get<std::string>();
+}
+
+nlohmann::json status_json(DuelProject & project) {
+    std::string err;
+    const std::string text = project.status_json(err);
+    const nlohmann::json parsed = nlohmann::json::parse(text, nullptr, false);
+    if (parsed.is_discarded()) {
+        throw std::runtime_error("duel project status is not valid JSON");
+    }
+    return parsed;
 }
 
 } // namespace
@@ -46,164 +63,202 @@ struct SayDuelService::Impl {
 
     ~Impl() { stop(); }
 
-    std::filesystem::path mainline_path() const {
-        return std::filesystem::u8path(run_dir_) / "mainline.txt";
-    }
-
-    std::string read_mainline() const {
-        std::string err;
-        return read_text(mainline_path(), err);
+    DuelProject & project() {
+        if (!project_) {
+            throw std::runtime_error("duel project is not configured");
+        }
+        return *project_;
     }
 
     void bind_hosts() {
-        runtime_.bind_host("duel_developer_source",
-            [this](const nlohmann::json & args) {
-                std::string id = args.is_array() && !args.empty() &&
-                                 args[0].is_string()
-                    ? args[0].get<std::string>() : "dev";
+        runtime_.bind_host("project_bootstrap",
+            [this](const nlohmann::json &) {
                 std::string err;
-                std::string source = read_text(
-                    std::filesystem::u8path(script_dir_) / "developer.nl", err);
-                if (!err.empty()) {
+                if (!project().bootstrap(err)) {
                     throw std::runtime_error(err);
                 }
-                return nlohmann::json(replace_all(std::move(source), "{{AGENT}}", id));
+                return status_json(project());
             });
 
-        runtime_.bind_host("duel_select",
+        runtime_.bind_host("workspace_alloc",
             [this](const nlohmann::json & args) {
-                // Fixed selection interface for the first scripted solution:
-                // pick the longest candidate. The return value is the agent id
-                // so the commit host can merge that candidate's worktree.
-                std::string best;
-                int best_index = 0;
-                if (args.is_array()) {
-                    const size_t n = std::min<size_t>(3, args.size());
-                    for (size_t i = 0; i < n; ++i) {
-                        if (args[i].is_string() &&
-                            args[i].get<std::string>().size() > best.size()) {
-                            best = args[i].get<std::string>();
-                            best_index = (int) i;
-                        }
-                    }
+                const std::string agent = arg_string(args, 0);
+                if (agent.empty()) {
+                    throw std::runtime_error("workspace_alloc(agent_id)");
                 }
-                last_selected_text_ = best;
-                return nlohmann::json("dev" + std::to_string(best_index + 1));
-            });
-
-        runtime_.bind_host("duel_parse_choice",
-            [this](const nlohmann::json & args) {
-                std::string choice;
-                std::string best;
-                int best_index = 0;
-                if (args.is_array() && !args.empty() && args[0].is_string()) {
-                    choice = args[0].get<std::string>();
-                }
-                for (int i = 0; i < 3; ++i) {
-                    const std::string id = "dev" + std::to_string(i + 1);
-                    const char letter = (char) ('A' + i);
-                    const bool by_id = choice.find(id) != std::string::npos;
-                    const bool by_letter =
-                        (choice.size() == 1 &&
-                         std::toupper((unsigned char) choice[0]) == letter) ||
-                        choice.find(std::string("Candidate ") + letter) != std::string::npos ||
-                        choice.find(std::string("\n") + letter) != std::string::npos;
-                    if (by_id || by_letter) {
-                        if (args.is_array() && (size_t)(i + 1) < args.size() &&
-                            args[i + 1].is_string()) {
-                            last_selected_text_ = args[i + 1].get<std::string>();
-                        }
-                        return nlohmann::json(id);
-                    }
-                }
-                if (args.is_array()) {
-                    const size_t n = std::min<size_t>(4, args.size());
-                    for (size_t i = 1; i < n; ++i) {
-                        if (args[i].is_string() &&
-                            args[i].get<std::string>().size() > best.size()) {
-                            best = args[i].get<std::string>();
-                            best_index = (int) i - 1;
-                        }
-                    }
-                }
-                last_selected_text_ = best;
-                return nlohmann::json("dev" + std::to_string(best_index + 1));
-            });
-
-        runtime_.bind_host("duel_diff",
-            [this](const nlohmann::json & args) {
-                if (!project_) return nlohmann::json(std::string());
-                const std::string agent = args.is_array() && !args.empty() &&
-                                          args[0].is_string()
-                    ? args[0].get<std::string>() : std::string();
+                const std::string branch = arg_string(args, 1);
+                const std::string base = arg_string(args, 2);
+                std::string path;
                 std::string err;
-                const std::string diff = project_->diff_for(agent, err);
-                if (!err.empty()) {
+                if (!project().ensure_workspace(agent, branch, base, path, err)) {
                     throw std::runtime_error(err);
                 }
+                return nlohmann::json({{"ok", true},
+                                       {"agent_id", agent},
+                                       {"path", path},
+                                       {"branch", branch}});
+            });
+
+        runtime_.bind_host("workspace_path",
+            [this](const nlohmann::json & args) {
+                return nlohmann::json(project().workspace_for(arg_string(args, 0)));
+            });
+
+        runtime_.bind_host("workspace_list",
+            [this](const nlohmann::json &) {
+                const nlohmann::json status = status_json(project());
+                return status.value("workspaces", nlohmann::json::object());
+            });
+
+        runtime_.bind_host("workspace_sync",
+            [this](const nlohmann::json & args) {
+                bool conflict = false;
+                std::string err;
+                const bool ok = project().sync_workspace(
+                    arg_string(args, 0), conflict, err);
+                return nlohmann::json(
+                    {{"ok", ok}, {"conflict", conflict}, {"error", err}});
+            });
+
+        runtime_.bind_host("workspace_reset",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const bool ok = project().reset_workspace(arg_string(args, 0), err);
+                return nlohmann::json({{"ok", ok}, {"error", err}});
+            });
+
+        runtime_.bind_host("project_diff",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const std::string diff =
+                    project().diff_for(arg_string(args, 0), err);
+                if (!err.empty()) throw std::runtime_error(err);
                 return nlohmann::json(diff);
             });
 
-        runtime_.bind_host("duel_commit",
+        runtime_.bind_host("project_diff_stat",
             [this](const nlohmann::json & args) {
-                const std::string agent = args.is_array() && args.size() > 0 &&
-                                          args[0].is_string()
-                    ? args[0].get<std::string>() : std::string();
+                std::string err;
+                const std::string stat =
+                    project().diff_stat_for(arg_string(args, 0), err);
+                if (!err.empty()) throw std::runtime_error(err);
+                return nlohmann::json(stat);
+            });
+
+        runtime_.bind_host("project_promote",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
                 const int round = args.is_array() && args.size() > 1 &&
-                                  args[1].is_number()
-                    ? (int) args[1].get<double>() : 0;
-                if (project_) {
-                    std::string out;
-                    std::string err;
-                    if (!project_->commit_and_merge(agent, round, out, err)) {
-                        throw std::runtime_error(err);
+                                          args[1].is_number()
+                                      ? static_cast<int>(args[1].get<double>())
+                                      : 0;
+                const std::string message = args.is_array() && args.size() > 2 &&
+                                                    args[2].is_string()
+                                                ? args[2].get<std::string>()
+                                                : "duel round " +
+                                                      std::to_string(round) + " " +
+                                                      agent;
+                std::string before;
+                std::string after;
+                std::string tag;
+                std::string reason;
+                std::string err;
+                const bool ok = project().promote(agent, round, message, before,
+                                                  after, tag, reason, err);
+                return nlohmann::json({{"ok", ok},
+                                       {"reason", reason},
+                                       {"error", err},
+                                       {"before", before},
+                                       {"after", after},
+                                       {"tag", tag}});
+            });
+
+        runtime_.bind_host("project_status",
+            [this](const nlohmann::json &) { return status_json(project()); });
+
+        runtime_.bind_host("script_source",
+            [this](const nlohmann::json & args) {
+                const std::string name = arg_string(args, 0);
+                if (name.empty() || name.front() == '/' ||
+                    name.find("..") != std::string::npos ||
+                    name.find(':') != std::string::npos ||
+                    name.find('\\') != std::string::npos) {
+                    throw std::runtime_error("invalid script name: " + name);
+                }
+                std::string err;
+                const std::string source =
+                    read_text(std::filesystem::u8path(script_dir_) / name, err);
+                if (!err.empty()) throw std::runtime_error(err);
+                return nlohmann::json(source);
+            });
+
+        runtime_.bind_host("str_replace",
+            [](const nlohmann::json & args) {
+                return nlohmann::json(replace_all(arg_string(args, 0),
+                                                 arg_string(args, 1),
+                                                 arg_string(args, 2)));
+            });
+
+        runtime_.bind_host("str_contains",
+            [](const nlohmann::json & args) {
+                return nlohmann::json(arg_string(args, 0).find(arg_string(args, 1)) !=
+                                      std::string::npos);
+            });
+
+        runtime_.bind_host("str_find",
+            [](const nlohmann::json & args) {
+                const size_t pos =
+                    arg_string(args, 0).find(arg_string(args, 1));
+                return nlohmann::json(pos == std::string::npos
+                                          ? -1
+                                          : static_cast<int64_t>(pos));
+            });
+
+        runtime_.bind_host("str_substr",
+            [](const nlohmann::json & args) {
+                const std::string text = arg_string(args, 0);
+                const int64_t start =
+                    args.is_array() && args.size() > 1 && args[1].is_number()
+                        ? args[1].get<int64_t>()
+                        : 0;
+                const int64_t len =
+                    args.is_array() && args.size() > 2 && args[2].is_number()
+                        ? args[2].get<int64_t>()
+                        : static_cast<int64_t>(text.size());
+                if (start < 0 || start >= static_cast<int64_t>(text.size())) {
+                    return nlohmann::json(std::string());
+                }
+                const size_t b = static_cast<size_t>(start);
+                const size_t n =
+                    len < 0 ? std::string::npos : static_cast<size_t>(len);
+                return nlohmann::json(text.substr(b, n));
+            });
+
+        runtime_.bind_host("str_len",
+            [](const nlohmann::json & args) {
+                return nlohmann::json(static_cast<int64_t>(
+                    arg_string(args, 0).size()));
+            });
+
+        runtime_.bind_host("str_find_any",
+            [](const nlohmann::json & args) {
+                const std::string text = arg_string(args, 0);
+                std::string best;
+                size_t best_pos = std::string::npos;
+                if (args.is_array() && args.size() > 1 && args[1].is_array()) {
+                    for (const auto & item : args[1]) {
+                        if (!item.is_string()) continue;
+                        const std::string needle = item.get<std::string>();
+                        if (needle.empty()) continue;
+                        const size_t pos = text.find(needle);
+                        if (pos != std::string::npos &&
+                            (best_pos == std::string::npos || pos < best_pos)) {
+                            best = needle;
+                            best_pos = pos;
+                        }
                     }
-                    return nlohmann::json(out);
                 }
-                std::error_code ec;
-                std::filesystem::create_directories(
-                    std::filesystem::u8path(run_dir_), ec);
-                {
-                    std::ofstream out(mainline_path(),
-                                      std::ios::binary | std::ios::trunc);
-                    out << last_selected_text_;
-                }
-                std::ofstream history(std::filesystem::u8path(run_dir_) /
-                                          "rounds.ndjson",
-                                      std::ios::binary | std::ios::app);
-                history << nlohmann::json({{"round", round},
-                                           {"mainline", last_selected_text_}}).dump()
-                        << "\n";
-                return nlohmann::json(true);
-            });
-
-        runtime_.bind_host("duel_tick",
-            [this](const nlohmann::json &) {
-                nlohmann::json status = {
-                    {"agents", runtime_.agents().size()},
-                    {"slots", runtime_.slots().size()},
-                };
-                if (project_) {
-                    std::string err;
-                    const std::string text = project_->status_json(err);
-                    const auto parsed = nlohmann::json::parse(text, nullptr, false);
-                    if (!parsed.is_discarded()) status.update(parsed);
-                    if (!err.empty()) status["error"] = err;
-                } else {
-                    const std::string mainline = read_mainline();
-                    status["mainline_bytes"] = mainline.size();
-                    status["mainline_preview"] = mainline.substr(0, 200);
-                }
-                return status;
-            });
-
-        runtime_.bind_host("duel_status",
-            [this](const nlohmann::json &) {
-                if (project_) {
-                    std::string err;
-                    return nlohmann::json(project_->status_json(err));
-                }
-                return nlohmann::json(read_mainline());
+                return nlohmann::json(best);
             });
     }
 
@@ -237,7 +292,6 @@ struct SayDuelService::Impl {
     std::string run_dir_;
     int tick_ms_ = 5000;
     DuelProject * project_ = nullptr;
-    std::string last_selected_text_;
     std::atomic<bool> loaded_{false};
     std::atomic<bool> running_{false};
     std::thread worker_;
@@ -260,15 +314,15 @@ bool SayDuelService::load(std::string & err) {
         err = "runtime already has an assistant agent";
         return false;
     }
-    std::string source = read_text(
-        std::filesystem::u8path(impl_->script_dir_) / "assistant.nl", err);
+    const std::filesystem::path assistant_path =
+        std::filesystem::u8path(impl_->script_dir_) / "assistant.nl";
+    std::string source = read_text(assistant_path, err);
     if (!err.empty()) {
         return false;
     }
     impl_->bind_hosts();
-    const std::string path =
-        (std::filesystem::u8path(impl_->script_dir_) / "assistant.nl").u8string();
-    if (!impl_->runtime_.add_agent("assistant", source, path, err, "s0")) {
+    if (!impl_->runtime_.add_agent("assistant", source,
+                                   assistant_path.u8string(), err)) {
         return false;
     }
     impl_->loaded_.store(true);

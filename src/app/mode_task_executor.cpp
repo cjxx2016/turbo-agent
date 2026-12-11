@@ -1,7 +1,5 @@
 #include "mode_task_executor.h"
 
-#include "../workspace/git_repo.h"
-
 #include <filesystem>
 #include <stdexcept>
 #include <utility>
@@ -52,23 +50,6 @@ void ModeTaskExecutor::cancel() {
     impl_->normal_.cancel();
 }
 
-bool ModeTaskExecutor::validate_repo(const std::string & repo, std::string & err) {
-    const std::string target = repo.empty() ? current_repo() : repo;
-    if (target.empty()) {
-        err = "当前工作目录不可用";
-        return false;
-    }
-    workspace::GitRepo git(target);
-    std::string head;
-    std::string detail;
-    if (!git.head(head, detail) || head.empty()) {
-        err = "3槽迭代需要已提交的 git 仓库（至少一个 commit）: " + detail;
-        return false;
-    }
-    err.clear();
-    return true;
-}
-
 bool ModeTaskExecutor::enter_duel(const std::string & repo,
                                   const AgentConfig & slot_base,
                                   const std::vector<std::string> & gates,
@@ -77,9 +58,6 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
     const std::string target = repo.empty() ? current_repo() : repo;
     if (target.empty()) {
         err = "current working directory is not available";
-        return false;
-    }
-    if (!validate_repo(target, err)) {
         return false;
     }
     if (impl_->duel_ && impl_->duel_repo_ == target) {

@@ -89,8 +89,16 @@ shell -> FlowTaskExecutor -> SingleAgentFlow -> AgentEndpoint
 ### Duel 模式
 
 `--duel` 启动脚本化的 3 槽 / 4 agent 竞争开发机制：1 个 assistant + 3 个
-developer，开发 agent 在独立 git worktree 中 yolo 执行，环形互评后由 judge
-slot 选优，`DuelProject` 负责 gate、integration merge、mainline CAS 和 tag。
+developer，开发 agent 在独立 git worktree 中 yolo 执行。实现按完成顺序两两
+配对互评：最先完成的两个互评，奇数个等待下一次完成；每次配对后由 judge 选优、
+评估 gate 并更新 mainline，然后继续下一对。`DuelProject` 负责 gate、
+integration merge、mainline CAS 和 tag。
+
+编排策略全部在 `scripts/duel/*.nl`：assistant 先 `project_bootstrap`（非 git
+目录自动 `git init`，无 commit 时把现有文件提交为初始 commit，空目录用
+`--allow-empty`），再按角色生成 3 份开发脚本、分配工作区。轮次没有固定上限，
+只有连续若干批没有任何候选更新（`idle_limit`）或用户停止时才结束。`__tick__`
+返回进度。C++ 只暴露无策略的项目、工作区、槽位、上下文和字符串原语。
 
 ```bat
 turbo-agent --duel --duel-repo D:\work\project ^
@@ -318,11 +326,14 @@ HTTP 退避重试、预算耗尽强制收尾，以及 `AGENTS.md`/`CLAUDE.md` �
 | low (`fast`) | 1 | 64K | 低占用，默认关闭 vision |
 | daily | 1 | 128K | 日常默认 |
 | redblue | 2 | 2×128K | 双会话/并发 |
-| duel (`3槽迭代`) | 3 | 3×64K | 助理 + 3 开发竞争迭代；输入进入 Duel 流程 |
+| duel (`3槽迭代`) | 3 | 3×128K q4 KV + vision | 助理 + 3 开发按完成顺序两两互评；输入进入 Duel 流程 |
 
 `/power` 切换模式，`/vision on|off` 覆盖识图开关，`/shutdown` 停止服务器。
-选择 `3槽迭代` 后，输入框内容交给脚本化 Duel；默认仓库是当前工作目录，
-因此请在目标 git 仓库中启动（或通过 `--cwd` 指定）。
+选择 `3槽迭代` 后，输入框内容交给脚本化 Duel；默认项目是当前工作目录，
+可以是空目录、非 git 目录或没有 commit 的仓库——assistant 在第一次输入时
+自动 `git init`、创建初始 commit 和 `ta/main`。已有仓库的未提交改动不会被
+迭代；需要先 commit（worktree 从 `HEAD` 创建）。自动初始化会拒绝驱动器根/
+用户目录根、bare 仓库和超过 5000 个未跟踪文件的快照；子目录会成为嵌套仓库。
 端口、地址、模型文件和别名读取 `server/config/common.env`，客户端和服务器
 启动时都使用同一份配置。
 

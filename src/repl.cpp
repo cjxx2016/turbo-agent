@@ -274,10 +274,27 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
             } else {
                 // /power is a mode switch, not a forced restart: keep the
                 // running server when it already has the requested mode and
-                // the mode's default vision setting.
+                // the mode's default vision setting. Never trust cached caps:
+                // the server may have been stopped or restarted externally.
+                const bool server_up = agent.api().health();
+                bool caps_ok = false;
+                if (server_up) {
+                    std::string cap_err;
+                    caps_ok = agent.refresh_caps(cap_err);
+                    // The override is a client-side label. Drop it so the
+                    // check below reflects the server that is actually
+                    // running, then restore it if we skip while in duel.
+                    agent.cfg.power_override.clear();
+                }
                 const bool same_mode = v == agent.power_mode();
-                const bool want_vision = v == "daily" || v == "redblue";
-                if (same_mode && agent.vision_enabled() == want_vision) {
+                const bool want_vision = v == "daily" || v == "redblue" || v == "duel";
+                const bool duel_running =
+                    services.duel_active ? services.duel_active() : false;
+                const bool mode_ready =
+                    v == "duel" ? duel_running : !duel_running;
+                if (server_up && caps_ok && same_mode && mode_ready &&
+                    agent.vision_enabled() == want_vision) {
+                    if (v == "duel") agent.cfg.power_override = "duel";
                     r.output = "power = " + std::string(server_control::mode_label(v)) +
                                " (" + v + ") · ctx " +
                                std::to_string(agent.cfg.n_ctx) +

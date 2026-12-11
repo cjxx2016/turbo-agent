@@ -348,18 +348,30 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
     app::ModeTaskExecutor executor(say_executor, agent.cfg);
     executor.set_event_sink([](const nlohmann::json & event) {
         const std::string type = event.value("type", "");
-        if (type == "slot_result") {
-            fprintf(stderr, "[duel] %s slot=%s %zu bytes\n",
+        if (type == "slot_start") {
+            fprintf(stderr, "[duel] %s/%s slot=%s thinking...\n",
                     event.value("agent_id", "?").c_str(),
+                    event.value("context", "default").c_str(),
+                    event.value("slot_id", "?").c_str());
+        } else if (type == "slot_result") {
+            fprintf(stderr, "[duel] %s/%s slot=%s %zu bytes\n",
+                    event.value("agent_id", "?").c_str(),
+                    event.value("context", "default").c_str(),
                     event.value("slot_id", "?").c_str(),
                     event.value("result", std::string()).size());
+        } else if (type == "log") {
+            fprintf(stderr, "[duel] %s %s\n",
+                    event.value("agent_id", "?").c_str(),
+                    event.value("text", "").c_str());
         } else if (type == "slot_reclaim_requested" || type == "slot_reclaimed" ||
-                   type == "agent_create_error" || type == "script_error") {
+                   type == "agent_create_error" || type == "agent_reload_error" ||
+                   type == "agent_error" || type == "script_error") {
             fprintf(stderr, "[duel] %s %s\n", type.c_str(),
                     event.dump().substr(0, 200).c_str());
         }
     });
     ReplServices svc;
+    svc.duel_active = [&executor]() { return executor.duel_active(); };
     svc.server_log = [log_path](const std::string & arg) {
         return tail_arg(log_path, arg);
     };
@@ -372,10 +384,6 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
     svc.restart_server = [&agent, &executor](const std::string & mode, int vision) {
         std::string err;
         if (mode == "duel") {
-            std::string repo_err;
-            if (!app::ModeTaskExecutor::validate_repo("", repo_err)) {
-                return "3槽迭代启动失败: " + repo_err;
-            }
             if (!server_control::switch_mode("duel", vision, agent.cfg.host,
                                              agent.cfg.port, err)) {
                 return "server switch failed: " + err;
@@ -498,9 +506,24 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     app::ModeTaskExecutor * mode = mode_executor.get();
     mode->set_event_sink([&ui](const nlohmann::json & event) {
         const std::string type = event.value("type", "");
-        if (type == "slot_reclaim_requested" || type == "slot_reclaimed" ||
-            type == "agent_create_error" || type == "agent_reload_error" ||
-            type == "script_error") {
+        if (type == "slot_start") {
+            const std::string agent = event.value("agent_id", "?");
+            const std::string ctx = event.value("context", "default");
+            ui.show_system("[duel] " + agent + "/" + ctx + " 思考中...", false);
+        } else if (type == "slot_result") {
+            const std::string agent = event.value("agent_id", "?");
+            const std::string ctx = event.value("context", "default");
+            ui.show_system("[duel] " + agent + "/" + ctx + " 回复 " +
+                               std::to_string(
+                                   event.value("result", std::string()).size()) +
+                               " 字节", false);
+        } else if (type == "log") {
+            const std::string agent = event.value("agent_id", "?");
+            const std::string text = event.value("text", "");
+            ui.show_system("[duel] " + agent + " " + text, false);
+        } else if (type == "slot_reclaim_requested" || type == "slot_reclaimed" ||
+                   type == "agent_create_error" || type == "agent_reload_error" ||
+                   type == "agent_error" || type == "script_error") {
             ui.show_system("[duel] " + event.dump().substr(0, 240), false);
         }
     });
@@ -509,6 +532,7 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     ui.show_system(banner, false);
 
     ReplServices svc;
+    svc.duel_active = [mode]() { return mode->duel_active(); };
     svc.server_log = [&ui](const std::string & arg) { return ui.server_log_tail(arg); };
     svc.status = [&ui, &agent]() {
         return ui.status_text() + "\neffort: " + agent.cfg.reasoning_effort +
@@ -525,11 +549,10 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
                                               int vision) {
         std::string err;
         if (requested == "duel") {
-            std::string repo_err;
-            if (!app::ModeTaskExecutor::validate_repo("", repo_err)) {
-                return "3槽迭代启动失败: " + repo_err;
-            }
-            ui.show_system("正在切换到 3 槽迭代模式（重启服务器，模型重新加载）...", false);
+            ui.show_system(
+                "正在切换到 3 槽迭代：重启服务器并加载 Ora（3×128K + vision），"
+                "通常需要 10–40 秒；服务器会以最小化窗口出现在任务栏。",
+                false);
             if (!server_control::switch_mode("duel", vision, agent.cfg.host,
                                              agent.cfg.port, err)) {
                 return "server switch failed: " + err;
@@ -545,6 +568,11 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             agent.cfg.power_override = "duel";
             ui.set_power("duel");
             ui.set_context(agent.cfg.n_ctx);
+            ui.show_system(
+                "3槽迭代已就绪：ctx " + std::to_string(agent.cfg.n_ctx) +
+                    " · vision " + (agent.vision_enabled() ? "on" : "off") +
+                    "。输入任务开始；/stop 结束当前迭代。",
+                false);
             return "power = 3槽迭代 (duel) · repo=" + mode->duel_repo() +
                    " · ctx " + std::to_string(agent.cfg.n_ctx) +
                    " · 输入内容将进入竞争迭代流程";
@@ -690,15 +718,26 @@ int run_duel(const AgentConfig & base,
     }
     runtime.set_event_sink([](const nlohmann::json & event) {
         const std::string type = event.value("type", "");
-        if (type == "slot_result") {
-            const std::string result = event.value("result", "");
-            fprintf(stderr, "[duel] %s slot=%s result=%zu bytes\n",
+        if (type == "slot_start") {
+            fprintf(stderr, "[duel] %s/%s slot=%s thinking...\n",
                     event.value("agent_id", "?").c_str(),
+                    event.value("context", "default").c_str(),
+                    event.value("slot_id", "?").c_str());
+        } else if (type == "slot_result") {
+            const std::string result = event.value("result", "");
+            fprintf(stderr, "[duel] %s/%s slot=%s result=%zu bytes\n",
+                    event.value("agent_id", "?").c_str(),
+                    event.value("context", "default").c_str(),
                     event.value("slot_id", "?").c_str(), result.size());
+        } else if (type == "log") {
+            fprintf(stderr, "[duel] %s %s\n",
+                    event.value("agent_id", "?").c_str(),
+                    event.value("text", "").c_str());
         } else if (type == "slot_reclaim_requested" ||
                    type == "slot_reclaimed" ||
                    type == "agent_create_error" ||
                    type == "agent_reload_error" ||
+                   type == "agent_error" ||
                    type == "script_error" ||
                    type == "script_reloaded") {
             fprintf(stderr, "[duel] %s %s\n", type.c_str(),

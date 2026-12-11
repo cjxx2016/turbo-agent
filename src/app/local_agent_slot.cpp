@@ -15,6 +15,7 @@ LocalAgentSlot::LocalAgentSlot(AgentConfig base, WorkspaceResolver workspace_for
     : base_(std::move(base)), workspace_for_(std::move(workspace_for)) {}
 
 std::string LocalAgentSlot::run(const std::string & agent_id,
+                                const std::string & context,
                                 const std::string & prompt, std::string & err) {
     const std::string workspace = workspace_for_ ? workspace_for_(agent_id)
                                                  : std::string();
@@ -22,7 +23,15 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
         err = "no workspace for agent: " + agent_id;
         return {};
     }
-    auto session = sessions_.get_or_create(agent_id, agent_id, base_,
+    const std::string session_id =
+        context.empty() || context == "default"
+            ? agent_id
+            : agent_id + "@" + context;
+    const std::string session_title =
+        context.empty() || context == "default"
+            ? agent_id
+            : agent_id + " [" + context + "]";
+    auto session = sessions_.get_or_create(session_id, session_title, base_,
                                            base_.sessions_dir, err);
     if (!session || !session->context) {
         if (err.empty()) err = "cannot create agent session: " + agent_id;

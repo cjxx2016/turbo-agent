@@ -26,6 +26,7 @@ struct ReplServices {
     std::function<std::string()> toggle_thinking;
     // restart the packaged server in a mode; vision_override -1 keeps mode default
     std::function<std::string(const std::string & mode, int vision_override)> restart_server;
+    std::function<bool()> duel_active;
     // copy the TUI transcript to the clipboard (empty when unavailable)
     std::function<std::string()> copy_transcript;
     // clear the TUI transcript when switching conversations
