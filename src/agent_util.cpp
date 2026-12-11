@@ -184,7 +184,8 @@ nlohmann::json fn(const char * name, const char * desc, nlohmann::json params) {
     };
 }
 
-nlohmann::json build_tools_schema(bool include_vision) {
+nlohmann::json build_tools_schema(bool include_vision,
+                                  const core::ToolPolicy * policy) {
     nlohmann::json todo_item = {
         {"type", "object"},
         {"properties", {
@@ -311,15 +312,23 @@ nlohmann::json build_tools_schema(bool include_vision) {
         fn("todo_read", "Read the current plan.",
            {{"type", "object"}, {"properties", nlohmann::json::object()}}),
     });
-    if (include_vision) {
-        return all;
-    }
     nlohmann::json out = nlohmann::json::array();
     for (const auto & tool : all) {
         const std::string name = tool["function"]["name"].get<std::string>();
-        if (name != "list_windows" && name != "screenshot" && name != "view_image") {
-            out.push_back(tool);
+        if (!include_vision &&
+            (name == "list_windows" || name == "screenshot" || name == "view_image")) {
+            continue;
         }
+        if (policy) {
+            const bool write_tool = name == "write_file" || name == "append_file" ||
+                                    name == "edit_file";
+            const bool run_tool = name == "run_command";
+            const bool web_tool = name == "web_fetch" || name == "web_search";
+            if (write_tool && !policy->allow_write) continue;
+            if (run_tool && !policy->allow_run) continue;
+            if (web_tool && !policy->allow_web) continue;
+        }
+        out.push_back(tool);
     }
     return out;
 }
@@ -497,9 +506,9 @@ std::string available_skills(tools::Context & ctx, const std::string & root) {
     return out;
 }
 
-nlohmann::json build_anthropic_tools(bool include_vision) {
+nlohmann::json build_anthropic_tools(bool include_vision, const core::ToolPolicy * policy) {
     nlohmann::json out = nlohmann::json::array();
-    for (const auto & tool : build_tools_schema(include_vision)) {
+    for (const auto & tool : build_tools_schema(include_vision, policy)) {
         const auto & fn = tool["function"];
         out.push_back({
             {"name", fn["name"]},

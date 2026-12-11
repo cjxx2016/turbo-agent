@@ -6,6 +6,8 @@
 // belong to one task/agent, not to the process. The legacy overloads at the
 // bottom keep older callers working while the runtime is migrated.
 
+#include "core/contract.h"
+
 #include <atomic>
 #include <filesystem>
 #include <mutex>
@@ -26,12 +28,24 @@ struct Context {
     std::string workspace;
     std::atomic<bool> * cancel = nullptr;
     CheckpointState * checkpoint = nullptr;
+    core::ToolPolicy tool_policy;
 
     Context() = default;
     explicit Context(std::string ws) : workspace(std::move(ws)) {}
     Context(const Context &) = delete;
     Context & operator=(const Context &) = delete;
 };
+
+// Resolve a path and enforce the context's read/write roots. Empty roots mean
+// "the workspace is the only root"; absolute paths outside it are rejected.
+bool path_allowed(const Context & ctx, const std::string & path, bool write,
+                  std::string & err);
+
+// Policy checks used by the agent dispatcher before invoking a tool.
+bool write_allowed(const Context & ctx, std::string & err);
+bool run_allowed(const Context & ctx, std::string & err);
+bool web_allowed(const Context & ctx, std::string & err);
+bool git_write_allowed(const Context & ctx, std::string & err);
 
 // The agent installs its cancellation flag here; run_command polls it and
 // terminates the whole process tree instead of leaving children behind.
@@ -119,6 +133,7 @@ std::string git_run(Context & ctx, const std::string & action,
                     const std::vector<std::string> & paths);
 std::string git_root(const std::string & cwd);
 std::string git_branch(const std::string & cwd);
+std::string git_head(const std::string & cwd);
 
 std::string html_to_text(const std::string & html);
 

@@ -28,8 +28,10 @@ namespace agent_detail {
 
 // streaming / schema helpers ------------------------------------------------
 std::string extract_streaming_text(const std::string & json);
-nlohmann::json build_tools_schema(bool include_vision);
-nlohmann::json build_anthropic_tools(bool include_vision);
+nlohmann::json build_tools_schema(bool include_vision,
+                                  const core::ToolPolicy * policy = nullptr);
+nlohmann::json build_anthropic_tools(bool include_vision,
+                                     const core::ToolPolicy * policy = nullptr);
 nlohmann::json build_anthropic_messages(
     const std::vector<nlohmann::json> & history, std::string & system);
 

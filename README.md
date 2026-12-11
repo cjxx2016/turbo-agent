@@ -27,11 +27,16 @@ src/
   tools.cpp          文件、命令、网页、git、图片、截图、todo 等工具
   model_download.cpp ModelScope GGUF 下载器（可选目标）
   core/              语义契约：Task/Event/Result/Artifact、审批契约、EventBus、EndpointRegistry
-  runtime/           AgentEndpoint：Local、Process、Http；旧 observer 桥接与审批桥
-  orchestration/     FlowPlan/FlowEngine/StepExecutor/Router/Scheduler/SingleAgentFlow
+  say/               NLSay 脚本运行时：agent 脚本、slot manager、环境上下文、
+                     热加载与事件 sink；`SayTaskExecutor` 是默认 shell 流程
+  runtime/           AgentEndpoint；AgentSession/SlotPool/TaskRunner/LocalSlot；
+                     Local/Process/Http 执行适配与 observer 桥接
+  orchestration/     FlowPlan/FlowEngine/StepExecutor/Router/Scheduler/
+                     SingleAgentFlow；TaskGroup 并行 fan-out/join
   presentation/      ViewModel/Projection/PlainView/EventLog/ArtifactStore
-  app/               组合根：FlowTaskExecutor（唯一任务执行入口，pimpl 隐藏 Agent）
-  workspace/         git worktree 生命周期
+  persistence/      RunStateStore：原子 state、事件日志、artifact、run lock
+  app/               组合根：FlowTaskExecutor（单 Agent）；FrameworkRuntime（多 Agent/Slot）
+  workspace/         git worktree 生命周期；GitRepo 结构化 git 事务
   slot.h             旧插槽框架草稿（新契约见 core/ + runtime/）
   ui/                TUI 显示层：输入、渲染、滚动、diff、审批弹窗
   httplib.h          cpp-httplib（header-only）
@@ -75,6 +80,11 @@ shell -> FlowTaskExecutor -> SingleAgentFlow -> AgentEndpoint
 
 `--flow single` 仅为兼容旧脚本保留；流程内核始终启用。plain 模式保留原有行式
 输出（含 reasoning/diff），TUI 使用 ViewModel。
+
+默认 shell 已接入 NLSay 流程层：`app::SayTaskExecutor` 用 `scripts/default_agent.nl`
+驱动 agent/slot 流程，并把原 `FlowTaskExecutor` 注册为 `native` slot。默认脚本
+只调用一次 `agent_task(prompt)`，所以工具循环、审批、diff 和 TUI/plain 输出与
+之前一致；修改脚本即可改变外层流程。详见 `docs/SAY-RUNTIME.md`。
 
 ```bat
 turbo-agent
@@ -150,6 +160,7 @@ turbo-agent [options] [--task "one-shot task"]
 --no-fast           关闭首条快速分流
 --fast-parallel     正式任务立即并行启动
 --plain             强制纯文本输出
+--say-script F      NLSay agent flow script（默认 scripts/default_agent.nl）
 --no-color          关闭 TUI 颜色
 --verbose           输出原始 SSE
 ```

@@ -19,6 +19,21 @@ namespace core {
 using TaskId = std::string;
 using RunId = std::string;
 using AgentId = std::string;
+using SlotId = std::string;
+
+// Per-task tool permissions. Empty roots preserve the historical unrestricted
+// behavior; a protocol task that needs read-only or write-scoped execution
+// supplies explicit roots. Roots are resolved and checked by the tool layer
+// before any filesystem access; the schema builder also removes disallowed
+// tools so a model does not waste a round discovering the restriction.
+struct ToolPolicy {
+    bool allow_write = true;
+    bool allow_run = true;
+    bool allow_web = true;
+    bool allow_git_write = true;
+    std::vector<std::string> read_roots;
+    std::vector<std::string> write_roots;
+};
 
 struct AgentCaps {
     bool streaming = true;
@@ -40,6 +55,17 @@ struct AgentInfo {
     AgentCaps caps;
 };
 
+struct SlotInfo {
+    SlotId id;
+    std::string kind = "local";  // local | process | http
+    std::string role = "worker";
+    AgentCaps caps;
+    int capacity = 1;             // simultaneous tasks this logical slot accepts
+    int in_use = 0;               // scheduler bookkeeping; snapshot-only
+    bool caller_workspace = true; // false for slot-owned process/http workspaces
+    bool git_capable = true;      // can produce a candidate branch/commit
+};
+
 struct Artifact {
     std::string id;
     std::string kind;        // diff | file | report | patch | json | todos
@@ -59,6 +85,14 @@ struct Task {
     nlohmann::json input = nlohmann::json::object();
     nlohmann::json limits = nlohmann::json::object();
     std::vector<Artifact> inputs;
+
+    // Execution description (appended to keep old aggregate initializers valid).
+    SlotId slot_id;
+    ToolPolicy tool_policy;
+    nlohmann::json output_schema; // null = no structured output requirement
+    int timeout_ms = 0;           // 0 = endpoint default
+    int budget_tokens = 0;        // 0 = endpoint default
+    std::vector<std::string> tags;
 };
 
 enum class EventKind {
@@ -99,6 +133,7 @@ struct Event {
     RunId run_id;
     TaskId task_id;
     AgentId agent_id;
+    SlotId slot_id;
     std::string agent_role;
     int64_t seq = 0;
     int64_t timestamp_ms = 0;
@@ -133,6 +168,13 @@ struct Result {
     std::vector<Artifact> artifacts;
     std::vector<Diagnostic> diagnostics;
     Metrics metrics;
+
+    // Execution provenance and optional validated structured output.
+    SlotId slot_id;
+    std::string workspace;
+    std::string branch;
+    std::string head_commit;
+    nlohmann::json structured_output;
 };
 
 using EventSink = std::function<void(const Event &)>;

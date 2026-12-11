@@ -22,6 +22,25 @@ std::string Agent::execute_tool(const std::string & name, const nlohmann::json &
     std::string err;
     std::string r;
     std::string path = get_str(args, "path");
+    {
+        std::string policy_err;
+        const bool write_tool = name == "write_file" || name == "append_file" ||
+                                name == "edit_file";
+        const bool web_tool = name == "web_fetch" || name == "web_search";
+        if (write_tool && !tools::write_allowed(tool_ctx_, policy_err)) {
+            return "ERROR: " + policy_err;
+        }
+        if (name == "run_command" && !tools::run_allowed(tool_ctx_, policy_err)) {
+            return "ERROR: " + policy_err;
+        }
+        if (web_tool && !tools::web_allowed(tool_ctx_, policy_err)) {
+            return "ERROR: " + policy_err;
+        }
+        if (name == "git" && get_str(args, "action") == "commit" &&
+            !tools::git_write_allowed(tool_ctx_, policy_err)) {
+            return "ERROR: " + policy_err;
+        }
+    }
     if (name == "read_file") {
         r = tools::read_file(tool_ctx_, path, (int) get_num(args, "offset"),
                              (int) get_num(args, "limit"), err);

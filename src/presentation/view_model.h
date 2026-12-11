@@ -51,6 +51,7 @@ struct ApprovalView {
 
 struct AgentLane {
     std::string agent_id;
+    std::string slot_id; // execution slot that produced the latest event
     std::string role;
     std::string state = "idle";
     size_t task_start_index = 0; // first message of the current task

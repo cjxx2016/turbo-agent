@@ -1,4 +1,5 @@
 #include "agent.h"
+#include "app/say_task_executor.h"
 #include "app/task_executor.h"
 #include "app/update_launcher.h"
 #include "context/store.h"
@@ -226,6 +227,7 @@ void print_help() {
         "                    ask:  prompt for every file write / command\n"
         "                    yolo: no approval checks\n"
         "  --plain           force line-oriented output (no interactive TUI)\n"
+        "  --say-script F    NLSay agent flow script (default scripts/default_agent.nl)\n"
         "  --no-color        disable ANSI colours in the TUI (NO_COLOR also works)\n"
         "\n"
         "REPL commands: /help lists them all (also /status /serverlog /thinking)\n");
@@ -327,12 +329,13 @@ std::string plain_status(Agent & agent, const std::string & host, int port,
 }
 
 int run_plain_repl(Agent & agent, const std::string & host, int port,
-                   const std::string & log_path) {
+                   const std::string & log_path, const std::string & say_script) {
     // Execution always goes through the flow kernel. Plain mode keeps the
     // historical line renderer so reasoning/diff/tool output is unchanged.
-    app::FlowTaskExecutor executor(
+    app::FlowTaskExecutor flow(
         agent, std::make_shared<PlainObserver>(),
         [](const core::ApprovalRequest & req) { return plain_approval(req); });
+    app::SayTaskExecutor executor(flow, say_script);
     ReplServices svc;
     svc.server_log = [log_path](const std::string & arg) {
         return tail_arg(log_path, arg);
@@ -417,7 +420,8 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
 }
 
 int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
-            const std::string & one_shot_task, bool one_shot) {
+            const std::string & one_shot_task, bool one_shot,
+            const std::string & say_script) {
     ui::AgentUi ui(std::move(opts));
     std::string err;
     if (!ui.start(err)) {
@@ -425,19 +429,20 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         return -1;
     }
     agent.set_observer(&ui);
-    std::unique_ptr<app::TaskExecutor> executor;
     // The interactive TUI is a ViewModel shell: task execution always goes
     // through the flow kernel, while input/approval remain shell concerns.
     app::FlowTaskExecutor::ViewModelSink view_sink =
         [&ui](const presentation::ViewModel & model) {
             ui.consume_view_model(model);
         };
-    executor.reset(new app::FlowTaskExecutor(
+    app::FlowTaskExecutor flow(
         agent, nullptr,
         [&ui](const core::ApprovalRequest & req) {
             return ui.request_approval(req);
         },
-        view_sink));
+        view_sink);
+    std::unique_ptr<app::TaskExecutor> executor =
+        std::make_unique<app::SayTaskExecutor>(flow, say_script);
     ui.set_cancel_handler([&executor]() { executor->cancel(); });
     ui.show_system(banner, false);
 
@@ -563,6 +568,7 @@ int main(int argc, char ** argv) {
     std::vector<std::string> images;
     std::string cwd_opt;
     std::string env_script_opt;
+    std::string say_script_opt;
     bool no_env = false;
     bool harness2 = false;
     std::string flow_opt;
@@ -671,6 +677,8 @@ int main(int argc, char ** argv) {
             env_script_opt = next("--env-script");
         } else if (a == "--no-env") {
             no_env = true;
+        } else if (a == "--say-script") {
+            say_script_opt = next("--say-script");
         } else if (a == "--plain" || a == "--no-ui") {
             plain_flag = true;
         } else if (a == "--no-color") {
@@ -906,7 +914,7 @@ int main(int argc, char ** argv) {
         uo.initial_server_health = server_healthy ? 3 : 1;
 
         const bool one_shot = !task.empty();
-        const int rc = run_tui(agent, uo, banner.str(), task, one_shot);
+        const int rc = run_tui(agent, uo, banner.str(), task, one_shot, say_script_opt);
         if (rc >= 0) {
             return rc;
         }
@@ -922,10 +930,11 @@ int main(int argc, char ** argv) {
         // plain observer stays attached as the terminal renderer so streamed
         // output and tool progress are unchanged.
         try {
-            app::FlowTaskExecutor executor(
+            app::FlowTaskExecutor flow(
                 agent, std::make_shared<PlainObserver>(),
                 [](const core::ApprovalRequest & req) { return plain_approval(req); },
                 {}, harness2 ? "harness2" : "task");
+            app::SayTaskExecutor executor(flow, say_script_opt);
             executor.run(task);
         } catch (const std::exception & e) {
             fprintf(stderr, "[error] %s\n", e.what());
@@ -934,5 +943,5 @@ int main(int argc, char ** argv) {
         return 0;
     }
 
-    return run_plain_repl(agent, cfg.host, cfg.port, server_log);
+    return run_plain_repl(agent, cfg.host, cfg.port, server_log, say_script_opt);
 }

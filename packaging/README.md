@@ -6,6 +6,7 @@ The GitHub release asset is a zip containing the client at its root:
 turbo-agent.exe
 prompts/
 skills/
+scripts/
 TURBO-AGENT-README.md
 ta.cmd
 run-agent.bat
@@ -13,6 +14,10 @@ install-ta.ps1
 update.ps1
 VERSION
 ```
+
+`scripts/default_agent.nl` is the default NLSay agent flow. If it is missing,
+the executable falls back to the same flow compiled into the binary; keeping
+the file in the package lets users edit the flow without rebuilding.
 
 The version reported by `turbo-agent --version` comes from the `VERSION` file
 next to the executable, falling back to the version compiled into the binary.
