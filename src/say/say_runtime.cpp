@@ -2,6 +2,7 @@
 
 #include "nlsay/NLSay.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -10,6 +11,7 @@
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace say {
@@ -87,6 +89,9 @@ struct Runtime::Impl {
         std::string kind;
         SlotRunner runner;
         bool busy = false;
+        std::string owner;
+        int priority = 0;
+        bool reclaim_requested = false;
     };
 
     struct AgentState {
@@ -99,6 +104,8 @@ struct Runtime::Impl {
         std::string preferred_slot;
         std::string last_error;
         NL::BasicEnvironment env;
+        std::map<std::string, std::unique_ptr<NL::BasicEnvironment>> contexts;
+        std::string active_context = "default";
         NL::Script script;
         std::mutex mu;
         std::filesystem::file_time_type mtime{};
@@ -108,8 +115,9 @@ struct Runtime::Impl {
     struct Lease {
         Impl * self = nullptr;
         size_t index = 0;
+        std::string owner;
         ~Lease() {
-            if (self) self->release(index);
+            if (self) self->release(index, owner);
         }
     };
 
@@ -122,22 +130,33 @@ struct Runtime::Impl {
 
     std::mutex sink_mu;
     std::function<void(const nlohmann::json &)> sink;
+    std::mutex host_mu;
+    std::map<std::string, HostJson> hosts;
     std::atomic<bool> cancelled_{false};
 
-    Lease acquire(const std::string & preferred) {
+    size_t acquire_index(const std::string & preferred, const std::string & owner,
+                         int priority) {
         std::unique_lock<std::mutex> lock(slot_mu);
         while (true) {
             if (cancelled_.load()) {
                 throw std::runtime_error("say runtime cancelled");
             }
             bool any_match = false;
+            std::vector<std::string> reclaim;
             for (size_t i = 0; i < slots.size(); ++i) {
                 SlotState & slot = slots[i];
                 if (!preferred.empty() && slot.id != preferred) continue;
                 any_match = true;
                 if (!slot.busy) {
                     slot.busy = true;
-                    return Lease{this, i};
+                    slot.owner = owner;
+                    slot.priority = priority;
+                    slot.reclaim_requested = false;
+                    return i;
+                }
+                if (priority > slot.priority && !slot.reclaim_requested) {
+                    slot.reclaim_requested = true;
+                    reclaim.push_back(slot.id);
                 }
             }
             if (!any_match) {
@@ -145,16 +164,35 @@ struct Runtime::Impl {
                     ? "say runtime has no execution slot"
                     : "say runtime has no slot named '" + preferred + "'");
             }
+            if (!reclaim.empty()) {
+                lock.unlock();
+                for (const auto & id : reclaim) {
+                    emit({{"type", "slot_reclaim_requested"},
+                          {"slot_id", id}, {"requested_by", owner},
+                          {"priority", priority}});
+                }
+                lock.lock();
+            }
             slot_cv.wait(lock);
         }
     }
 
-    void release(size_t index) {
+    Lease acquire(const std::string & preferred, const std::string & owner,
+                  int priority) {
+        const size_t index = acquire_index(preferred, owner, priority);
+        return Lease{this, index, owner};
+    }
+
+    void release(size_t index, const std::string & owner) {
         std::lock_guard<std::mutex> lock(slot_mu);
-        if (index < slots.size()) {
-            slots[index].busy = false;
-            slot_cv.notify_all();
-        }
+        if (index >= slots.size()) return;
+        SlotState & slot = slots[index];
+        if (!slot.owner.empty() && slot.owner != owner) return;
+        slot.busy = false;
+        slot.owner.clear();
+        slot.priority = 0;
+        slot.reclaim_requested = false;
+        slot_cv.notify_all();
     }
 
     void emit(const nlohmann::json & event) {
@@ -174,11 +212,12 @@ struct Runtime::Impl {
 
     NL::Value run_slot(const std::string & agent_id, const std::string & preferred,
                        const std::string & prompt) {
-        Lease lease = acquire(preferred);
+        Lease lease = acquire(preferred, agent_id, 0);
+        const std::string slot_id = slots[lease.index].id;
         std::string err;
         std::string out;
         try {
-            out = slots[lease.index].runner(prompt, err);
+            out = slots[lease.index].runner(agent_id, prompt, err);
         } catch (const std::exception & e) {
             err = e.what();
         } catch (...) {
@@ -188,15 +227,77 @@ struct Runtime::Impl {
             throw std::runtime_error("say runtime cancelled");
         }
         if (!err.empty()) {
-            throw std::runtime_error("slot '" + slots[lease.index].id + "': " + err);
+            throw std::runtime_error("slot '" + slot_id + "': " + err);
         }
         emit({
             {"type", "slot_result"},
             {"agent_id", agent_id},
-            {"slot_id", slots[lease.index].id},
+            {"slot_id", slot_id},
             {"prompt", prompt},
             {"result", out},
         });
+        return NL::Value(out);
+    }
+
+    // Runs on a slot already held by this agent. If the slot was reclaimed by
+    // a higher-priority request during the reply, it is released immediately
+    // after the reply so the next use must acquire again.
+    NL::Value run_held(const std::string & agent_id, const std::string & slot_id,
+                       const std::string & prompt) {
+        SlotRunner runner;
+        size_t index = SIZE_MAX;
+        {
+            std::lock_guard<std::mutex> lock(slot_mu);
+            for (size_t i = 0; i < slots.size(); ++i) {
+                if (slots[i].id == slot_id && slots[i].busy &&
+                    slots[i].owner == agent_id) {
+                    index = i;
+                    runner = slots[i].runner;
+                    break;
+                }
+            }
+        }
+        if (index == SIZE_MAX) {
+            return run_slot(agent_id, slot_id, prompt);
+        }
+
+        std::string err;
+        std::string out;
+        try {
+            out = runner(agent_id, prompt, err);
+        } catch (const std::exception & e) {
+            err = e.what();
+        } catch (...) {
+            err = "slot runner failed";
+        }
+        if (cancelled_.load()) {
+            release(index, agent_id);
+            throw std::runtime_error("say runtime cancelled");
+        }
+        if (!err.empty()) {
+            release(index, agent_id);
+            throw std::runtime_error("slot '" + slot_id + "': " + err);
+        }
+
+        bool reclaim = false;
+        {
+            std::lock_guard<std::mutex> lock(slot_mu);
+            reclaim = index < slots.size() && slots[index].busy &&
+                      slots[index].owner == agent_id &&
+                      slots[index].reclaim_requested;
+        }
+        emit({
+            {"type", "slot_result"},
+            {"agent_id", agent_id},
+            {"slot_id", slot_id},
+            {"prompt", prompt},
+            {"result", out},
+        });
+        if (reclaim) {
+            release(index, agent_id);
+            emit({{"type", "slot_reclaimed"},
+                  {"agent_id", agent_id}, {"slot_id", slot_id}});
+        }
         return NL::Value(out);
     }
 
@@ -219,9 +320,91 @@ struct Runtime::Impl {
         script.bind("slot_run", [this, agent_id](NL::RuntimeInspector &,
                                                  const std::vector<Value> & args) {
             if (args.size() >= 2) {
-                return run_slot(agent_id, args[0].asString(), args[1].asString());
+                return run_held(agent_id, args[0].asString(), args[1].asString());
             }
             return run_slot(agent_id, "", arg_string(args, 0));
+        });
+        script.bind("slot_acquire", [this, agent_id, preferred](
+                                        NL::RuntimeInspector &,
+                                        const std::vector<Value> & args) {
+            const int priority = args.empty() ? 0 : args[0].asInt();
+            const size_t index = acquire_index(preferred, agent_id, priority);
+            std::string id;
+            {
+                std::lock_guard<std::mutex> lock(slot_mu);
+                if (index < slots.size()) id = slots[index].id;
+            }
+            return Value(id);
+        });
+        script.bind("slot_release", [this, agent_id](NL::RuntimeInspector &,
+                                                     const std::vector<Value> & args) {
+            if (args.empty()) return Value(false);
+            const std::string id = args[0].asString();
+            bool ok = false;
+            std::lock_guard<std::mutex> lock(slot_mu);
+            for (size_t i = 0; i < slots.size(); ++i) {
+                if (slots[i].id == id && slots[i].busy &&
+                    slots[i].owner == agent_id) {
+                    slots[i].busy = false;
+                    slots[i].owner.clear();
+                    slots[i].priority = 0;
+                    slots[i].reclaim_requested = false;
+                    slot_cv.notify_all();
+                    ok = true;
+                    break;
+                }
+            }
+            return Value(ok);
+        });
+        script.bind("slot_valid", [this, agent_id](NL::RuntimeInspector &,
+                                                   const std::vector<Value> & args) {
+            if (args.empty()) return Value(false);
+            const std::string id = args[0].asString();
+            std::lock_guard<std::mutex> lock(slot_mu);
+            for (const auto & slot : slots) {
+                if (slot.id == id) {
+                    return Value(slot.busy && slot.owner == agent_id &&
+                                 !slot.reclaim_requested);
+                }
+            }
+            return Value(false);
+        });
+        script.bind("agent_create", [this](NL::RuntimeInspector &,
+                                           const std::vector<Value> & args) {
+            if (args.size() < 2) {
+                throw std::runtime_error(
+                    "agent_create(agent_id, script_source[, preferred_slot])");
+            }
+            const std::string preferred = args.size() >= 3
+                ? args[2].asString() : std::string();
+            std::string err;
+            const bool ok = add_agent(args[0].asString(), args[1].asString(),
+                                      "", err, preferred);
+            if (!ok) emit({{"type", "agent_create_error"},
+                           {"agent_id", args[0].asString()}, {"error", err}});
+            return Value(ok);
+        });
+        script.bind("agent_list", [this](NL::RuntimeInspector &,
+                                         const std::vector<Value> &) {
+            Value::Array out;
+            std::lock_guard<std::mutex> lock(mu);
+            for (const auto & kv : agents) out.emplace_back(kv.first);
+            return Value(std::move(out));
+        });
+        script.bind("agent_has", [this](NL::RuntimeInspector &,
+                                        const std::vector<Value> & args) {
+            if (args.empty()) return Value(false);
+            std::lock_guard<std::mutex> lock(mu);
+            return Value(agents.count(args[0].asString()) != 0);
+        });
+        script.bind("agent_reload", [this](NL::RuntimeInspector &,
+                                           const std::vector<Value> & args) {
+            if (args.size() < 2) return Value(false);
+            std::string err;
+            const bool ok = reload_agent(args[0].asString(), args[1].asString(), err);
+            if (!ok) emit({{"type", "agent_reload_error"},
+                           {"agent_id", args[0].asString()}, {"error", err}});
+            return Value(ok);
         });
         script.bind("slot_list", [this](NL::RuntimeInspector &,
                                         const std::vector<Value> &) {
@@ -229,6 +412,25 @@ struct Runtime::Impl {
             std::lock_guard<std::mutex> lock(slot_mu);
             for (const auto & slot : slots) out.emplace_back(slot.id);
             return Value(std::move(out));
+        });
+        script.bind("host_call", [this](NL::RuntimeInspector &,
+                                        const std::vector<Value> & args) {
+            if (args.empty()) {
+                throw std::runtime_error("host_call needs a function name");
+            }
+            const std::string name = args[0].asString();
+            HostJson fn;
+            {
+                std::lock_guard<std::mutex> lock(host_mu);
+                const auto it = hosts.find(name);
+                if (it != hosts.end()) fn = it->second;
+            }
+            if (!fn) {
+                throw std::runtime_error("unknown host function: " + name);
+            }
+            nlohmann::json argv = nlohmann::json::array();
+            for (size_t i = 1; i < args.size(); ++i) argv.push_back(value_to_json(args[i]));
+            return json_to_value(fn(argv));
         });
         script.bind("emit", [this, agent_id](NL::RuntimeInspector &,
                                              const std::vector<Value> & args) {
@@ -249,6 +451,59 @@ struct Runtime::Impl {
         script.bind("cancelled", [this](NL::RuntimeInspector &,
                                         const std::vector<Value> &) {
             return Value(cancelled_.load());
+        });
+        script.bind("sleep_ms", [](NL::RuntimeInspector &,
+                                   const std::vector<Value> & args) {
+            const int ms = args.empty() ? 0 : args[0].asInt();
+            if (ms > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            }
+            return Value(0);
+        });
+        script.bind("context_create", [&state](NL::RuntimeInspector &,
+                                               const std::vector<Value> & args) {
+            if (args.empty()) return Value(false);
+            const std::string name = args[0].asString();
+            if (name.empty() || name == "default" ||
+                name.find_first_of("/\\") != std::string::npos ||
+                state.contexts.count(name)) {
+                return Value(false);
+            }
+            state.contexts[name] = std::make_unique<NL::BasicEnvironment>(name, "");
+            return Value(true);
+        });
+        script.bind("context_switch", [&state, &script](NL::RuntimeInspector &,
+                                                        const std::vector<Value> & args) {
+            if (args.empty()) return Value(false);
+            const std::string name = args[0].asString();
+            NL::BasicEnvironment * env = nullptr;
+            if (name == "default") env = &state.env;
+            else {
+                const auto it = state.contexts.find(name);
+                if (it != state.contexts.end()) env = it->second.get();
+            }
+            if (!env) return Value(false);
+            script.attachEnvironment(env);
+            state.active_context = name;
+            return Value(true);
+        });
+        script.bind("context_list", [&state](NL::RuntimeInspector &,
+                                             const std::vector<Value> &) {
+            Value::Array out;
+            out.emplace_back("default");
+            for (const auto & kv : state.contexts) out.emplace_back(kv.first);
+            return Value(std::move(out));
+        });
+        script.bind("context_current", [&state](NL::RuntimeInspector &,
+                                                const std::vector<Value> &) {
+            return Value(state.active_context);
+        });
+        script.bind("context_delete", [&state](NL::RuntimeInspector &,
+                                               const std::vector<Value> & args) {
+            if (args.empty()) return Value(false);
+            const std::string name = args[0].asString();
+            if (name == "default" || name == state.active_context) return Value(false);
+            return Value(state.contexts.erase(name) != 0);
         });
     }
 
@@ -296,6 +551,65 @@ struct Runtime::Impl {
         state.has_mtime = true;
         emit({{"type", "script_reloaded"}, {"agent_id", state.id},
               {"path", state.path}});
+    }
+
+    bool add_agent(const std::string & id, const std::string & source_in,
+                   const std::string & path, std::string & err,
+                   const std::string & preferred) {
+        if (id.empty()) {
+            err = "agent id is required";
+            return false;
+        }
+        std::lock_guard<std::mutex> lock(mu);
+        if (agents.count(id)) {
+            err = "agent already exists: " + id;
+            return false;
+        }
+        auto state = std::make_unique<AgentState>(id);
+        state->path = path;
+        state->preferred_slot = preferred;
+        std::string source = source_in;
+        if (source.empty() && !path.empty()) {
+            std::string read_err;
+            source = read_file(path, read_err);
+            if (!read_err.empty()) {
+                err = read_err;
+                return false;
+            }
+        }
+        if (source.empty()) {
+            err = "agent script is empty";
+            return false;
+        }
+        bind(state->script, *state);
+        if (!load_agent_locked(*state, source, err)) {
+            return false;
+        }
+        if (!path.empty()) {
+            std::error_code ec;
+            state->mtime = std::filesystem::last_write_time(
+                std::filesystem::u8path(path), ec);
+            state->has_mtime = !ec;
+        }
+        agents.emplace(id, std::move(state));
+        return true;
+    }
+
+    bool reload_agent(const std::string & id, const std::string & source,
+                      std::string & err) {
+        if (std::find(g_run_stack.begin(), g_run_stack.end(), id) !=
+            g_run_stack.end()) {
+            err = "cannot reload a running agent: " + id;
+            return false;
+        }
+        std::lock_guard<std::mutex> map_lock(mu);
+        const auto it = agents.find(id);
+        if (it == agents.end()) {
+            err = "unknown agent: " + id;
+            return false;
+        }
+        std::lock_guard<std::mutex> agent_lock(it->second->mu);
+        return load_agent_locked(*it->second, source, err);
     }
 
     std::string run_agent(const std::string & id, const std::string & prompt) {
@@ -359,6 +673,16 @@ void Runtime::add_slot(std::string id, std::string kind, SlotRunner runner) {
     impl_->slot_cv.notify_all();
 }
 
+void Runtime::add_slot(std::string id, std::string kind, SimpleSlotRunner runner) {
+    if (!runner) return;
+    add_slot(std::move(id), std::move(kind),
+             [runner = std::move(runner)](const std::string &,
+                                          const std::string & prompt,
+                                          std::string & err) {
+                 return runner(prompt, err);
+             });
+}
+
 std::vector<SlotInfo> Runtime::slots() const {
     std::lock_guard<std::mutex> lock(impl_->slot_mu);
     std::vector<SlotInfo> out;
@@ -369,54 +693,12 @@ std::vector<SlotInfo> Runtime::slots() const {
 
 bool Runtime::add_agent(std::string id, std::string source, std::string path,
                         std::string & err, std::string preferred_slot) {
-    if (id.empty()) {
-        err = "agent id is required";
-        return false;
-    }
-    std::lock_guard<std::mutex> lock(impl_->mu);
-    if (impl_->agents.count(id)) {
-        err = "agent already exists: " + id;
-        return false;
-    }
-    auto state = std::make_unique<Impl::AgentState>(id);
-    state->path = path;
-    state->preferred_slot = std::move(preferred_slot);
-    if (source.empty() && !path.empty()) {
-        std::string read_err;
-        source = read_file(path, read_err);
-        if (!read_err.empty()) {
-            err = read_err;
-            return false;
-        }
-    }
-    if (source.empty()) {
-        err = "agent script is empty";
-        return false;
-    }
-    impl_->bind(state->script, *state);
-    if (!impl_->load_agent_locked(*state, source, err)) {
-        return false;
-    }
-    if (!path.empty()) {
-        std::error_code ec;
-        state->mtime = std::filesystem::last_write_time(
-            std::filesystem::u8path(path), ec);
-        state->has_mtime = !ec;
-    }
-    impl_->agents.emplace(std::move(id), std::move(state));
-    return true;
+    return impl_->add_agent(id, source, path, err, preferred_slot);
 }
 
 bool Runtime::reload_agent(const std::string & id, const std::string & source,
                            std::string & err) {
-    std::lock_guard<std::mutex> map_lock(impl_->mu);
-    const auto it = impl_->agents.find(id);
-    if (it == impl_->agents.end()) {
-        err = "unknown agent: " + id;
-        return false;
-    }
-    std::lock_guard<std::mutex> agent_lock(it->second->mu);
-    return impl_->load_agent_locked(*it->second, source, err);
+    return impl_->reload_agent(id, source, err);
 }
 
 bool Runtime::reload_agent_file(const std::string & id, std::string & err) {
@@ -491,6 +773,12 @@ std::string Runtime::run_agent(const std::string & id, const std::string & promp
 void Runtime::set_event_sink(std::function<void(const nlohmann::json &)> sink) {
     std::lock_guard<std::mutex> lock(impl_->sink_mu);
     impl_->sink = std::move(sink);
+}
+
+void Runtime::bind_host(std::string name, HostJson fn) {
+    if (name.empty() || !fn) return;
+    std::lock_guard<std::mutex> lock(impl_->host_mu);
+    impl_->hosts[std::move(name)] = std::move(fn);
 }
 
 void Runtime::cancel() {

@@ -1,0 +1,30 @@
+#pragma once
+
+// Real local AI slot for Say scripts. It runs the native Agent tool loop in
+// yolo mode inside the workspace assigned to the logical agent. The slot keeps
+// one context::Manager per Say agent so conversations survive across calls.
+
+#include "../agent.h"
+#include "../runtime/agent_session.h"
+
+#include <functional>
+#include <string>
+
+namespace app {
+
+class LocalAgentSlot {
+public:
+    using WorkspaceResolver = std::function<std::string(const std::string & agent_id)>;
+
+    LocalAgentSlot(AgentConfig base, WorkspaceResolver workspace_for);
+
+    std::string run(const std::string & agent_id, const std::string & prompt,
+                    std::string & err);
+
+private:
+    AgentConfig base_;
+    WorkspaceResolver workspace_for_;
+    runtime::AgentSessions sessions_;
+};
+
+} // namespace app

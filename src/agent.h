@@ -51,6 +51,7 @@ struct AgentConfig {
     int fast_port = 0;
     std::string sessions_dir; // empty = <workspace>/.turbo-agent/sessions
     std::string workspace;    // empty = process cwd at construction
+    std::string power_override; // client execution mode (e.g. duel); empty = infer from server
 
     // Framework-level execution policy. Defaults preserve the historical
     // unrestricted behavior; a slot may override these fields per task.
