@@ -59,11 +59,15 @@ AgentLane & TranscriptProjection::lane_for(const core::Event & event) {
             if (lane.role.empty() && !event.agent_role.empty()) {
                 lane.role = event.agent_role;
             }
+            if (!event.slot_id.empty()) {
+                lane.slot_id = event.slot_id;
+            }
             return lane;
         }
     }
     AgentLane lane;
     lane.agent_id = id;
+    lane.slot_id = event.slot_id;
     lane.role = event.agent_role.empty() ? "agent" : event.agent_role;
     model_.lanes.push_back(std::move(lane));
     return model_.lanes.back();

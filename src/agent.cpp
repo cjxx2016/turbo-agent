@@ -31,6 +31,7 @@ Agent::Agent(AgentConfig c, context::Manager * external_context)
       history(ctx_->history()),
       todos(ctx_->todos()) {
     tool_ctx_.checkpoint = &checkpoint_;
+    tool_ctx_.tool_policy = cfg.tool_policy;
     api_ = std::make_unique<ApiClient>(cfg.host, cfg.port, cfg.protocol);
     default_observer_ = std::make_unique<PlainObserver>();
     observer = default_observer_.get();
@@ -38,6 +39,9 @@ Agent::Agent(AgentConfig c, context::Manager * external_context)
     // The model cannot see the loop counter; describe rounds, not individual calls.
     sys_prompt += "\n\n本任务最多进行 " + std::to_string(cfg.max_iters) +
         " 轮模型/工具交互。尽早形成可验证的结果,不做无关工作。";
+    if (!cfg.system_prompt_append.empty()) {
+        sys_prompt += "\n\n" + cfg.system_prompt_append;
+    }
     // a materialized harness tree takes precedence over the legacy single-file
     // memory; it carries working agreements, guardrails, memory, tool guidance
     // and skills adopted from prior task evidence
@@ -405,7 +409,7 @@ bool Agent::warmup() {
                 {"output_config", {{"effort", "off"}}},
             };
             if (cfg.tools_enabled) {
-                payload["tools"] = build_anthropic_tools(cfg.caps.vision);
+                payload["tools"] = build_anthropic_tools(cfg.caps.vision, &cfg.tool_policy);
             }
         } else {
             payload = {
@@ -422,7 +426,7 @@ bool Agent::warmup() {
                 })},
             };
             if (cfg.tools_enabled) {
-                payload["tools"] = build_tools_schema(cfg.caps.vision);
+                payload["tools"] = build_tools_schema(cfg.caps.vision, &cfg.tool_policy);
             }
         }
         const std::string body = payload.dump(-1, ' ', false,

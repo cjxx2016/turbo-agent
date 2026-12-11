@@ -63,20 +63,39 @@ payload 是语义 JSON，不含 ANSI/颜色/按钮文案。显示层通过
   可绑定外部 context。
 - `FlowPlan` / `FlowEngine` / `StepExecutor` / `AgentStepExecutor` / `Router` /
   `Scheduler`：支持依赖排序、步骤输出展开、能力匹配。
-- `workspace::WorkspaceManager`：git worktree 创建/删除，供并行 worker 使用。
-- `EventLog`：NDJSON 事件审计/回放；`ArtifactStore`：artifact 内容存取。
+- `runtime::AgentSessions` / `SlotPool` / `TaskRunner` / `LocalSlot`：逻辑 Agent
+  与执行 Slot 解耦；本地 Slot 按 `Task.workspace` 构造 Agent 并绑定外部 context；
+  同一 Agent 串行，不同 Agent 可共享 Slot。
+- `orchestration::TaskGroup`：通用 fan-out/join，不含轮次或评审语义。
+- `workspace::GitRepo`：base/worktree/commit/diff/merge/abort/conflict/
+  update-ref CAS/tag；`WorkspaceManager` 保留兼容入口。
+- `persistence::RunStateStore`：原子 state、events.ndjson、artifact、run lock
+  （含 stale-lock 回收）。
+- `core::ToolPolicy` / `Task.output_schema` / `core::structured_output`：
+  只读/写根、工具 schema 过滤、结构化输出校验。
+- `app::FrameworkRuntime`：从 JSON 注册多 Agent/多 Slot 的组合根；普通单 Agent
+  路径仍走原 `FlowTaskExecutor`。
+- `src/say/`：内置 NLSay（C++20 静态库 `ta-say`）；`say::Runtime` 提供独立
+  agent 脚本/环境上下文、slot manager、`agent_task`/`slot_run`/`emit` 绑定与
+  文件热加载；`app::SayTaskExecutor` 将原 `FlowTaskExecutor` 作为 `native`
+  slot 接入默认脚本，普通输出保持不变。详见 `docs/SAY-RUNTIME.md`。
+- 构建目标：`ta-runtime`、`ta-workspace`、`ta-persistence`、`ta-say` 与既有
+  `ta-core`/`ta-presentation`/`ta-orchestration` 分离；`arch-tests` 覆盖新层。
 - 测试覆盖：core/flow/flow-engine/plain-view/tool-context/agent-workspace/
-  process-endpoint/workspace/observability/http-agent。
+  process-endpoint/workspace/observability/http-agent/framework。
 
 ### 0.3 尚未完成
 
 - ApprovalService/UserIntent 全面接管 TUI；`AgentUi` 仍保留旧 observer 代码，
   命令仍直接操作 `Agent`。
 - 专用 `FanOutVerifyFlow` / 并发 DAG / Scheduler 接入 FlowEngine；当前 FlowEngine
-  是顺序依赖执行。
+  是顺序依赖执行。框架层已有 `TaskGroup`/`SlotPool`，功能层可在此之上实现。
+- Duel 功能层（Spec/Review/Gate/Merge/DuelEngine）尚未实现；框架已提供
+  `TaskRunner`、`GitRepo`、`ToolPolicy`、`OutputSchema`、`RunStateStore`。
 - Process/HTTP agent 协议的 schema 版本、鉴权/TLS、NDJSON 流式事件。
 - 多视图/审计 UI、配置驱动 FlowPlan、LLM triage、远程 agent 插件注册。
-- context binding 尚未接到 CLI/app 组合根。
+- context binding 尚未接到 CLI/app 组合根（`FrameworkRuntime` 已提供多 Agent
+  组合根，普通 REPL 仍走单 Agent 路径）。
 
 ## 1. 分层
 

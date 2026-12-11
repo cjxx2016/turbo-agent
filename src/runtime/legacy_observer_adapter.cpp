@@ -32,6 +32,7 @@ void LegacyObserverAdapter::emit(core::EventKind kind, nlohmann::json payload,
     event.run_id = task_.run_id;
     event.task_id = task_.id;
     event.agent_id = task_.agent_id;
+    event.slot_id = task_.slot_id;
     event.agent_role = task_.role;
     event.seq = ++seq_;
     event.timestamp_ms = core::now_ms();

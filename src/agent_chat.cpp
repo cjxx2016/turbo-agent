@@ -22,8 +22,8 @@ int Agent::tool_token_estimate() const {
         return 0;
     }
     const nlohmann::json schema = cfg.protocol == "anthropic"
-        ? build_anthropic_tools(cfg.caps.vision)
-        : build_tools_schema(cfg.caps.vision);
+        ? build_anthropic_tools(cfg.caps.vision, &cfg.tool_policy)
+        : build_tools_schema(cfg.caps.vision, &cfg.tool_policy);
     return (int) (schema.dump().size() / 3) + 16;
 }
 
@@ -63,7 +63,7 @@ nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet, bool 
         };
         payload["system"] = sys;
         if (with_tools) {
-            payload["tools"] = build_anthropic_tools(cfg.caps.vision);
+            payload["tools"] = build_anthropic_tools(cfg.caps.vision, &cfg.tool_policy);
         }
     } else {
         payload = {
@@ -80,7 +80,7 @@ nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet, bool 
         }
         payload["messages"] = msgs;
         if (with_tools) {
-            payload["tools"] = build_tools_schema(cfg.caps.vision);
+            payload["tools"] = build_tools_schema(cfg.caps.vision, &cfg.tool_policy);
         }
     }
     // never ask for more tokens than the slot context can hold, otherwise the
@@ -109,6 +109,21 @@ nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet, bool 
         } else {
             payload["reasoning_effort"] = cfg.reasoning_effort;
         }
+    }
+    // Optional structured output. Only emitted when a task supplied a schema;
+    // the default single-agent path is unchanged. llama.cpp/OpenAI-compatible
+    // servers that do not support json_schema can ignore the hint and the
+    // runtime still validates the final answer.
+    if (cfg.response_format_enabled && !cfg.output_schema.is_null() &&
+        cfg.output_schema.is_object() && cfg.protocol != "anthropic") {
+        payload["response_format"] = {
+            {"type", "json_schema"},
+            {"json_schema", {
+                {"name", "structured_output"},
+                {"schema", cfg.output_schema},
+                {"strict", true},
+            }},
+        };
     }
     // replace invalid UTF-8 instead of throwing (tool output may be legacy-encoded)
     std::string body = payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);

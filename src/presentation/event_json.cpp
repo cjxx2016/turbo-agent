@@ -16,6 +16,7 @@ nlohmann::json event_to_json(const core::Event & event) {
         {"run_id", event.run_id},
         {"task_id", event.task_id},
         {"agent_id", event.agent_id},
+        {"slot_id", event.slot_id},
         {"agent_role", event.agent_role},
         {"seq", event.seq},
         {"timestamp_ms", event.timestamp_ms},
@@ -56,6 +57,7 @@ core::Event event_from_json(const nlohmann::json & j) {
     e.run_id = j.value("run_id", "");
     e.task_id = j.value("task_id", "");
     e.agent_id = j.value("agent_id", "");
+    e.slot_id = j.value("slot_id", "");
     e.agent_role = j.value("agent_role", "");
     e.seq = j.value("seq", (int64_t) 0);
     e.timestamp_ms = j.value("timestamp_ms", (int64_t) 0);

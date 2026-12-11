@@ -111,6 +111,28 @@ std::wstring abs_path(const std::string & path) {
     return abs_path(std::string(), path);
 }
 
+bool wpath_within(const std::wstring & path, const std::wstring & root) {
+    if (path.empty() || root.empty()) {
+        return false;
+    }
+    std::wstring r = root;
+    while (r.size() > 3 && (r.back() == L'\\' || r.back() == L'/')) {
+        r.pop_back();
+    }
+    if (path.size() < r.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < r.size(); ++i) {
+        if (towlower(path[i]) != towlower(r[i])) {
+            return false;
+        }
+    }
+    if (path.size() == r.size()) {
+        return true;
+    }
+    return path[r.size()] == L'\\' || path[r.size()] == L'/';
+}
+
 bool read_whole_file(const std::wstring & wpath, std::string & out) {
     HANDLE f = CreateFileW(wpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -242,6 +264,65 @@ bool is_binary(const std::string & data) {
 
 } // namespace
 
+bool path_allowed(const Context & ctx, const std::string & path, bool write,
+                  std::string & err) {
+    const std::vector<std::string> & roots = write
+        ? ctx.tool_policy.write_roots : ctx.tool_policy.read_roots;
+    if (roots.empty()) {
+        return true; // legacy unrestricted mode
+    }
+    const std::string base = ctx.workspace.empty() ? cwd : ctx.workspace;
+    const std::wstring resolved = abs_path(base, path.empty() ? std::string(".") : path);
+    for (const auto & root : roots) {
+        if (root.empty()) {
+            continue;
+        }
+        if (wpath_within(resolved, abs_path(base, root))) {
+            err.clear();
+            return true;
+        }
+    }
+    err = std::string(write ? "write" : "read") +
+          " path is outside the allowed roots: " + path;
+    return false;
+}
+
+bool write_allowed(const Context & ctx, std::string & err) {
+    if (!ctx.tool_policy.allow_write) {
+        err = "write tools are disabled for this task";
+        return false;
+    }
+    err.clear();
+    return true;
+}
+
+bool run_allowed(const Context & ctx, std::string & err) {
+    if (!ctx.tool_policy.allow_run) {
+        err = "command execution is disabled for this task";
+        return false;
+    }
+    err.clear();
+    return true;
+}
+
+bool web_allowed(const Context & ctx, std::string & err) {
+    if (!ctx.tool_policy.allow_web) {
+        err = "web tools are disabled for this task";
+        return false;
+    }
+    err.clear();
+    return true;
+}
+
+bool git_write_allowed(const Context & ctx, std::string & err) {
+    if (!ctx.tool_policy.allow_git_write) {
+        err = "git write operations are disabled for this task";
+        return false;
+    }
+    err.clear();
+    return true;
+}
+
 std::string truncate_middle(const std::string & s, size_t max_bytes) {
     if (s.size() <= max_bytes) {
         return s;
@@ -255,6 +336,9 @@ std::string truncate_middle(const std::string & s, size_t max_bytes) {
 
 std::string read_file(Context & ctx, const std::string & path, int offset, int limit,
                       std::string & err) {
+    if (!path_allowed(ctx, path, false, err)) {
+        return "";
+    }
     std::string data;
     if (!read_whole_file(abs_path(ctx.workspace, path), data)) {
         err = "cannot read file: " + path + " (missing, locked, or > 8MB)";
@@ -299,6 +383,9 @@ std::string read_file(Context & ctx, const std::string & path, int offset, int l
 
 bool write_file(Context & ctx, const std::string & path, const std::string & content,
                 std::string & err) {
+    if (!write_allowed(ctx, err) || !path_allowed(ctx, path, true, err)) {
+        return false;
+    }
     std::wstring wpath = abs_path(ctx.workspace, path);
     create_parent_dirs(wpath);
     if (ctx.checkpoint) {
@@ -345,6 +432,9 @@ bool write_file(Context & ctx, const std::string & path, const std::string & con
 
 bool append_file(Context & ctx, const std::string & path, const std::string & content,
                  std::string & err) {
+    if (!write_allowed(ctx, err) || !path_allowed(ctx, path, true, err)) {
+        return false;
+    }
     std::wstring wpath = abs_path(ctx.workspace, path);
     create_parent_dirs(wpath);
     if (ctx.checkpoint) {
@@ -374,6 +464,10 @@ bool append_file(Context & ctx, const std::string & path, const std::string & co
 std::string edit_file(Context & ctx, const std::string & path,
                       const std::string & old_text, const std::string & new_text,
                       bool replace_all, std::string & err) {
+    if (!write_allowed(ctx, err) || !path_allowed(ctx, path, true, err) ||
+        !path_allowed(ctx, path, false, err)) {
+        return "";
+    }
     if (old_text.empty()) {
         err = "old_text must not be empty";
         return "";
@@ -471,6 +565,10 @@ std::string edit_file(Context & ctx, const std::string & path,
 
 std::string list_dir(Context & ctx, const std::string & path) {
     std::string target = path.empty() ? ctx.workspace : path;
+    std::string policy_err;
+    if (!path_allowed(ctx, target, false, policy_err)) {
+        return "error: " + policy_err;
+    }
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((abs_path(ctx.workspace, target) + L"\\*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) {
@@ -512,6 +610,10 @@ std::string search_text(Context & ctx, const std::string & root,
         "dist", "target", ".cache", "vendor",
     };
     std::string start = root.empty() ? ctx.workspace : root;
+    std::string policy_err;
+    if (!path_allowed(ctx, start, false, policy_err)) {
+        return "error: " + policy_err;
+    }
     std::string pat = to_lower(pattern);
     if (pat.empty()) {
         return "error: empty pattern";
@@ -636,8 +738,12 @@ std::string find_files(Context & ctx, const std::string & root,
     if (pattern.empty()) {
         return "error: empty pattern";
     }
-    std::vector<std::wstring> stack{
-        abs_path(ctx.workspace, root.empty() ? ctx.workspace : root)};
+    const std::string start = root.empty() ? ctx.workspace : root;
+    std::string policy_err;
+    if (!path_allowed(ctx, start, false, policy_err)) {
+        return "error: " + policy_err;
+    }
+    std::vector<std::wstring> stack{abs_path(ctx.workspace, start)};
     std::string out;
     int results = 0, visited = 0;
 
@@ -690,6 +796,10 @@ std::string run_command(Context & ctx, const std::string & cmd, int timeout_ms) 
 
 std::string run_command_cap(Context & ctx, const std::string & cmd, int timeout_ms,
                            size_t cap) {
+    std::string policy_err;
+    if (!run_allowed(ctx, policy_err)) {
+        return "ERROR: " + policy_err;
+    }
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -849,6 +959,10 @@ std::string detect_msvc_env() {
 bool read_text_for_diff(Context & ctx, const std::string & path, size_t max_bytes,
                         std::string & out) {
     out.clear();
+    std::string policy_err;
+    if (!path_allowed(ctx, path, false, policy_err)) {
+        return false;
+    }
     std::string data;
     if (!read_whole_file(abs_path(ctx.workspace, path), data)) {
         return false;
@@ -1116,6 +1230,32 @@ std::string git_branch(const std::string & cwd) {
     return line;
 }
 
+std::string git_head(const std::string & cwd) {
+    auto safe = [](const std::string & s) {
+        return s.find_first_of("\r\n\"%") == std::string::npos;
+    };
+    if (!safe(cwd)) {
+        return {};
+    }
+    Context run_ctx(cwd);
+    const std::string r = run_command_cap(
+        run_ctx, "git -C \"" + cwd + "\" rev-parse HEAD", 8000, 4096);
+    if (r.find("[exit code 0]") == std::string::npos) {
+        return {};
+    }
+    const size_t nl = r.find('\n');
+    if (nl == std::string::npos) {
+        return {};
+    }
+    size_t start = nl + 1;
+    size_t end = r.find('\n', start);
+    std::string line = r.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
+        line.pop_back();
+    }
+    return line;
+}
+
 std::string git_run(Context & ctx, const std::string & action,
                     const std::string & path, bool staged,
                     const std::string & message,
@@ -1130,10 +1270,19 @@ std::string git_run(Context & ctx, const std::string & action,
     if (cwd.empty() || !safe(cwd)) {
         return "error: invalid git working directory";
     }
+    // Git inspection is read-only even when command execution is disabled for
+    // a task (for example a reviewer). The git tool still cannot commit unless
+    // allow_git_write is set.
+    Context run_ctx(ctx.workspace);
+    run_ctx.cancel = ctx.cancel;
+    run_ctx.checkpoint = ctx.checkpoint;
+    run_ctx.tool_policy = ctx.tool_policy;
+    run_ctx.tool_policy.allow_run = true;
+    std::string err_policy;
     const std::string base = "git -C " + quote(cwd) + " ";
     const std::string act = to_lower(action);
     if (act == "status") {
-        return run_command_cap(ctx, base + "status --short --branch", 30000, 48 * 1024);
+        return run_command_cap(run_ctx, base + "status --short --branch", 30000, 48 * 1024);
     }
     if (act == "diff") {
         std::string cmd = base + "diff ";
@@ -1146,12 +1295,15 @@ std::string git_run(Context & ctx, const std::string & action,
             }
             cmd += "-- " + quote(path);
         }
-        return run_command_cap(ctx, cmd, 30000, 48 * 1024);
+        return run_command_cap(run_ctx, cmd, 30000, 48 * 1024);
     }
     if (act == "log") {
-        return run_command_cap(ctx, base + "log --oneline -n 20", 30000, 48 * 1024);
+        return run_command_cap(run_ctx, base + "log --oneline -n 20", 30000, 48 * 1024);
     }
     if (act == "commit") {
+        if (!git_write_allowed(ctx, err_policy)) {
+            return "ERROR: " + err_policy;
+        }
         if (message.empty()) {
             return "error: git commit needs a message";
         }
@@ -1166,13 +1318,16 @@ std::string git_run(Context & ctx, const std::string & action,
             if (p.empty() || !safe(p)) {
                 return "error: unsafe commit path: " + p;
             }
+            if (!path_allowed(ctx, p, true, err_policy)) {
+                return "ERROR: " + err_policy;
+            }
             add += " " + quote(p);
         }
-        std::string r = run_command_cap(ctx, add, 60000, 16 * 1024);
+        std::string r = run_command_cap(run_ctx, add, 60000, 16 * 1024);
         if (r.find("[exit code 0]") == std::string::npos) {
             return "git add failed:\n" + r;
         }
-        r = run_command_cap(ctx, base + "commit -m " + quote(message), 120000, 32 * 1024);
+        r = run_command_cap(run_ctx, base + "commit -m " + quote(message), 120000, 32 * 1024);
         return r;
     }
     return "error: unknown git action '" + action + "' (use status, diff, log or commit)";

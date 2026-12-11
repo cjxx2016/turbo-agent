@@ -9,6 +9,14 @@ end
 
 -- Kernel contracts and event routing. This library deliberately does not link
 -- the UI, HTTP client, tools or the concrete Agent.
+-- Vendored NLSay interpreter (BluePrint-style script runtime). It is compiled
+-- as C++20 in its own static library so the existing C++17 shell is unaffected.
+target("ta-say")
+    set_kind("static")
+    set_languages("c++20")
+    add_files("src/say/nlsay/*.cc", "src/say/say_runtime.cpp")
+    add_includedirs("src/say/nlsay", "src/say/compat", "src")
+
 target("ta-core")
     set_kind("static")
     add_files("src/core/*.cpp")
@@ -28,6 +36,28 @@ target("ta-orchestration")
     add_deps("ta-core")
     add_includedirs("src")
 
+-- Execution adapters: agent sessions, slot pool, local/process/http slots.
+-- Static library so the orchestration layer cannot accidentally include them.
+target("ta-runtime")
+    set_kind("static")
+    add_files("src/runtime/*.cpp")
+    add_deps("ta-core")
+    add_includedirs("src")
+
+-- Structured git/worktree transactions.
+target("ta-workspace")
+    set_kind("static")
+    add_files("src/workspace/*.cpp")
+    add_deps("ta-core")
+    add_includedirs("src")
+
+-- Generic durable run state / event journal / lock.
+target("ta-persistence")
+    set_kind("static")
+    add_files("src/persistence/*.cpp")
+    add_deps("ta-core")
+    add_includedirs("src")
+
 target("turbo-agent")
     set_kind("binary")
     add_files("src/**.cpp")
@@ -35,6 +65,7 @@ target("turbo-agent")
     -- core/presentation/orchestration are linked as libraries so their
     -- dependency boundary is enforced by the build, not by convention.
     remove_files("src/core/event_bus.cpp", "src/core/endpoint_registry.cpp",
+                 "src/core/structured_output.cpp",
                  "src/presentation/transcript_projection.cpp",
                  "src/presentation/plain_view.cpp",
                  "src/presentation/event_json.cpp",
@@ -42,8 +73,22 @@ target("turbo-agent")
                  "src/presentation/artifact_store.cpp",
                  "src/orchestration/single_agent_flow.cpp",
                  "src/orchestration/agent_step_executor.cpp",
-                 "src/orchestration/flow_engine.cpp")
-    add_deps("ta-core", "ta-presentation", "ta-orchestration")
+                 "src/orchestration/flow_engine.cpp",
+                 "src/orchestration/task_group.cpp",
+                 "src/runtime/agent_session.cpp",
+                 "src/runtime/http_agent_endpoint.cpp",
+                 "src/runtime/legacy_observer_adapter.cpp",
+                 "src/runtime/local_agent_endpoint.cpp",
+                 "src/runtime/local_slot.cpp",
+                 "src/runtime/pool_task_runner.cpp",
+                 "src/runtime/process_agent_endpoint.cpp",
+                 "src/runtime/slot_pool.cpp",
+                 "src/workspace/git_repo.cpp",
+                 "src/workspace/workspace_manager.cpp",
+                 "src/persistence/run_state_store.cpp",
+                 "src/say/say_runtime.cpp")
+    add_deps("ta-core", "ta-presentation", "ta-orchestration",
+             "ta-runtime", "ta-workspace", "ta-persistence", "ta-say")
     if is_plat("windows") then
         add_syslinks("winhttp", "shell32", "ole32", "gdiplus", "gdi32", "user32")
     end
@@ -189,6 +234,36 @@ target("workspace-tests")
     add_includedirs("src")
     if is_plat("windows") then
         add_syslinks("winhttp")
+    end
+
+-- Say script runtime: NLSay interpreter + slot/agent flow facade
+target("say-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/say_tests.cpp", "src/app/say_task_executor.cpp")
+    add_deps("ta-say")
+    add_includedirs("src", "tests")
+
+-- framework seams: structured output, slot leases, task fan-out, sessions,
+-- git transactions, durable state and tool policy (no model server needed)
+target("framework-tests")
+    set_kind("binary")
+    set_default(false)
+    add_files("tests/framework_tests.cpp",
+              "src/app/framework_runtime.cpp",
+              "src/tools.cpp", "src/http.cpp",
+              "src/context.cpp", "src/context/store.cpp",
+              "src/agent.cpp", "src/agent_chat.cpp", "src/agent_fast.cpp",
+              "src/agent_harness.cpp", "src/agent_util.cpp",
+              "src/agent_tools.cpp", "src/agent_task.cpp",
+              "src/harness2.cpp", "src/harness2_support.cpp",
+              "src/diff.cpp", "src/policy.cpp", "src/prompts.cpp",
+              "src/screenshot.cpp", "src/image.cpp", "src/plain_observer.cpp")
+    add_deps("ta-core", "ta-orchestration", "ta-runtime",
+             "ta-workspace", "ta-persistence")
+    add_includedirs("src", "tests")
+    if is_plat("windows") then
+        add_syslinks("winhttp", "gdiplus", "gdi32", "user32", "ws2_32")
     end
 
 -- bounded, streamed budget wrap-up test

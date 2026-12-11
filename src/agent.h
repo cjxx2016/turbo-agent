@@ -4,6 +4,7 @@
 // with token-budget aware context management
 
 #include "context.h"
+#include "core/contract.h"
 #include "http.h"
 #include "image.h"
 #include "json.hpp"
@@ -50,6 +51,13 @@ struct AgentConfig {
     int fast_port = 0;
     std::string sessions_dir; // empty = <workspace>/.turbo-agent/sessions
     std::string workspace;    // empty = process cwd at construction
+
+    // Framework-level execution policy. Defaults preserve the historical
+    // unrestricted behavior; a slot may override these fields per task.
+    core::ToolPolicy tool_policy;
+    nlohmann::json output_schema;       // null = no structured-output requirement
+    bool response_format_enabled = false; // opt-in; some servers reject json_schema
+    std::string system_prompt_append;   // role/protocol instructions for this task
 };
 
 struct Agent {
