@@ -23,6 +23,7 @@ struct ModeTaskExecutor::Impl {
     AgentConfig slot_base_;
     std::unique_ptr<SayDuelRuntime> duel_;
     std::string duel_repo_;
+    int idle_limit_ = 0;
     std::function<void(const nlohmann::json &)> sink_;
 };
 
@@ -77,6 +78,7 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
         config.gate_commands.push_back("git diff --check");
     }
     config.tick_ms = tick_ms > 0 ? tick_ms : 5000;
+    config.idle_limit = impl_->idle_limit_;
     config.slot_base = slot_base;
     config.slot_base.approval_mode = "yolo";
     config.slot_base.fast_reply_enabled = false;
@@ -102,12 +104,28 @@ bool ModeTaskExecutor::leave_duel() {
     return true;
 }
 
+void ModeTaskExecutor::set_duel_idle_limit(int limit) {
+    impl_->idle_limit_ = limit > 0 ? limit : 0;
+}
+
 bool ModeTaskExecutor::duel_active() const {
     return impl_->duel_ != nullptr;
 }
 
 std::string ModeTaskExecutor::duel_repo() const {
     return impl_->duel_repo_;
+}
+
+bool ModeTaskExecutor::open_web_console(std::string & url, std::string & err) {
+    if (!impl_->duel_) {
+        err = "3槽迭代未激活";
+        return false;
+    }
+    return impl_->duel_->open_web_console(url, err);
+}
+
+void ModeTaskExecutor::stop_web_console() {
+    if (impl_->duel_) impl_->duel_->stop_web_console();
 }
 
 void ModeTaskExecutor::set_event_sink(

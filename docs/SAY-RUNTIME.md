@@ -45,12 +45,20 @@ end
 | `slot_release(slot_id)` | 显式释放租约 |
 | `slot_run(prompt)` | 在任意可用 slot 上自动获取/释放执行 |
 | `slot_list()` | 返回 slot id 数组 |
-| `agent_create(id, source[, preferred_slot])` | 从脚本动态创建一个 agent 及其独立上下文；preferred_slot 是亲和提示，忙时可改用其他空闲槽（agent:slot 不要求 1:1） |
+| `agent_create(id, source[, preferred_slot[, caps]])` | 从脚本动态创建一个 agent 及其独立上下文；preferred_slot 是亲和提示，忙时可改用其他空闲槽（agent:slot 不要求 1:1）；caps 是该 agent 的能力要求 |
+| `agent_set_caps(id, caps)` | 设置 agent 的 slot 能力要求（与 slot caps 匹配） |
 | `agent_list()` / `agent_has(id)` | agent 管理 |
 | `agent_reload(id, source)` | 替换运行中以外的 agent 脚本（下一次输入生效） |
+| `agent_remove(id[, drain])` | 删除 agent；drain=1 等待运行中的任务结束，默认 1 |
+| `slot_acquire(priority[, required_caps])` | 获取满足 required_caps 的 slot；没有匹配时排队，新增 slot 后唤醒 |
+| `slot_remove(id[, drain])` | 动态移除 slot；drain=1 先等待当前 owner 完成，默认 1 |
+| `slot_status()` | 返回 slot 的 id/kind/owner/context/busy/priority/caps |
 | `call_agent(agent_id, prompt)` | 同步调用另一个 agent 脚本（递归自调用会拒绝） |
 | `call_agent_safe(agent_id, prompt)` | 同 `call_agent`，但返回 `{ok, text, error}`，失败不终止调用者 |
-| `parallel_agents(ids, prompts)` | 每个 agent 一个线程并发执行并 join，返回 `[{agent, ok, text, error}]`；助理用它让 3 个开发真正占用 3 个 slot |
+| `task_start(ids, prompts)` | 启动 N 个 agent 任务并立即返回 token，不等待完成 |
+| `task_next(token)` | 阻塞到下一个任务完成，返回 `{done, agent, ok, text, error}`；按完成顺序 |
+| `task_release(token)` | 等待剩余任务并释放批次、清理并发标记 |
+| `task_run(ids, prompts)` / `parallel_agents` | 同步便利接口：启动并等待全部完成，返回完成顺序数组 |
 | `emit(type, payload)` | 向宿主事件 sink 发 JSON 事件 |
 | `log(text)` | 发日志事件 |
 | `cancelled()` | 当前 runtime 是否被取消 |
@@ -71,6 +79,38 @@ end
 | `project_status()` | mainline、head、workspaces 状态 |
 | `script_source(name)` | 读取脚本目录内的模板（供 assistant 生成 agent 脚本） |
 | `str_replace/contains/find/substr/len/find_any` | 脚本侧字符串工具（NLSay 本身没有字符串库） |
+| `idle_limit()` | service 配置的批次无更新上限；0=无限（默认），正数才自动停止 |
+| `requirements_reset(task)` | 开始一个新任务的 requirement 集合 |
+| `requirements_import(json_text)` | 解析并保存结构化 requirement；返回 `{count,error}`（可用字段访问） |
+| `requirements_list/for/digest/digest_all/count` | 查询全部/某 agent 的 requirement 及稳定 digest |
+| `blueprint_add/update/remove` | assistant 动态增删改蓝图节点（和网页共用同一个 store） |
+| `slot_add(spec)` / `slot_update(spec)` | 通过宿主工厂创建/更新 slot；spec 可为 JSON 对象或 JSON 字符串，含 id/kind/host/port/model/caps/tools；返回 `"ok"` 或 `"error: ..."` |
+| `slot_remove(id[, drain])` | 同脚本绑定，移除 slot |
+
+### 结构化需求与合规
+
+assistant 在 plan 之后抽取 **REQUIREMENTS**：每条带 `id`、`kind`（HARD/SOURCE/FACTUAL/FORMAT/FORBIDDEN/ACCEPTANCE）、`text`、`hard`、`scope`/`agents`。需求保存在 `run_dir/requirements.json`，每个新输入由 service 重置；节点实现、互评、judge 都会拿到对应 agent 的稳定 digest，而不是只依赖一次性 plan。judge 看到原始 `TASK` 和双方 requirements；promote 前执行 `compliance_check`：
+- 任一 HARD 项失败 → 不合并主线，把合规意见写回双方 `PEER_FEEDBACK`，下一轮继续；
+- clean-side/solo 也要过合规；
+- 合规失败是 `requirements_failed`，可重试，不计为基础设施 fatal；连续 `idle_limit` 次无合并才停止。
+
+### 槽位能力与生命周期
+
+`SlotSpec` 是通用 JSON：`id`、`kind`（local/network/remote）、`host`、`port`、`protocol`、`model`、`tools`、`n_ctx`、`caps` 等。当前 `SayDuelRuntime` 的工厂支持 local/network model slot（同一 LocalAgentSlot 工具循环，可指向不同模型端点）；HTTP/process **远程 agent 端点**还没有接入 Say slot。`caps` 做子集匹配（支持布尔/整数等价和 `min_*` 数值下限）；没有匹配时任务排队，`slot_add` 会唤醒。
+
+- `slot_add`/`slot_remove` 可以在运行中调用；remove 默认 drain：标记 retiring，拒绝新租约，等当前 owner 释放后移除。
+- `agent_remove` 同样支持 drain；运行中的调用不会被中断，任务结束后删除。
+- N 个 agent / M 个 slot 由 SlotManager 排队；`task_start/next` 按完成顺序消费。当前每个 task 仍是一个线程（N 很大时线程数=N），但不会因为 N>M 本身死锁；如果未来脚本“持有 slot 再同步等待另一个 slot/agent”，需要避免这种嵌套等待。
+- 新增 slot 会立即唤醒等待者；移除最后一个 slot 时，等待者会等待下一次 `slot_add`（或取消），不会静默丢任务。
+
+### 热更新边界
+
+- agent 脚本：下一次 `run_agent` 前检查 mtime；正在运行的调用跑完旧版本，下一次用新版本；`agent_reload` 对运行中的 agent 返回失败。
+- assistant 脚本：下一次输入或 `__tick__` 时检查 mtime。
+- 蓝图节点/脚本：assistant 每批 `ensure_nodes()`，下一批 `agent_reload`/`agent_create` 生效；网页增删改 same store。
+- slot：`slot_add`/`slot_remove` 立即可用（remove drain）；任务继续或排队。
+- agent 删除：`agent_remove` drain；网页删除节点也会尝试 drain 对应 agent。
+
 
 `say::Runtime` 还提供：
 
@@ -104,8 +144,10 @@ std::string answer = runtime.run_agent("reviewer", prompt);
 - **3 个 developer**（`developer.nl` 模板 + `{{AGENT}}/{{ROLE}}` 替换）有不同的独立机制：architect 先建模再改、minimalist 最小改动、verifier 从验收/边界/测试出发。assistant 可在后续输入中重新生成并 `agent_reload` 它们。
 - 每个 developer 有 `work` / `review` 两个 context；assistant 有 `plan` / `judge` / `default`。`LocalAgentSlot` 按 `agent@context` 保存独立模型会话。
 - 每个模型请求都走 `ask()`：`slot_acquire` → `slot_run` → `slot_release`。助理用优先级 10，开发用 1；slot 被更高优先级回收后，下一次请求会重新获取。`agent_create` 的 preferred slot 只是亲和提示：该槽忙时会落到任意空闲槽，因此 N 个 agent 可以共享 M 个 slot；显式 `slot_run("s1", ...)` 仍严格绑定。
-- 实现并发运行；`parallel_agents` 按**完成顺序**返回结果。最先完成的两个 agent 立即互评；奇数个 agent 等待，下一批最先完成的 agent 与它互评。每完成一对：双方各自拿到自己和对方的 diff/文件清单 → 互评 better/deficient/wrong/remove/missing → judge 选优 → `project_promote` 合并并跑 gate → `workspace_sync` 把新主线同步给所有候选（冲突则 `workspace_reset`）。
-- 轮次**没有固定上限**：`while 1` 持续配对，只有用户取消、或连续 `idle_limit` 批没有任何候选更新时才结束。`idle_limit` 默认 2；改成 0 表示永不自动停止（只由 `/stop` 结束）。
+- 合并冲突是候选级问题：每批开始前 best-effort `workspace_sync`（冲突用 `-X ours` 自动合并）；integration merge 冲突用 `-X theirs` 自动合并（候选侧胜出），仍失败再 `-X ours`（主线侧保留冲突块）；仍失败才尝试另一候选，两侧都失败则写回 feedback 并继续，不立即 fatal。
+- 实现并发运行：`task_start` 启动 3 个开发，`task_next` 按**完成顺序**逐个取回。最先完成的两个一到齐就立即互评，**不等第三个**；第三个继续跑，完成后再与下一批第一个完成者配对。奇数个 agent 等待。每完成一对：双方各自拿到自己和对方的 diff/文件清单 → 互评 better/deficient/wrong/remove/missing → judge 选优 → `project_promote` 合并并跑 gate → `sync_pair` 只同步这一对（第三个仍在写它的 worktree，不能被碰）。
+- 轮次**没有固定上限**：`while 1` 持续配对，只有用户取消、或连续 `idle_limit` 批没有任何候选更新时才结束。`idle_limit` 默认 0，表示永不自动停止（只由 `/stop` 结束）；正数表示连续多少批无更新后停止，由 service 配置传入，不硬编码在脚本。`no_changes`、`requirements_failed`、`merge_conflict` 是候选级可重试结果，计入 idle；`mainline_view_dirty`、`mainline_view_blocked`、`mainline_view_unreadable`、`gate_failed`、`commit_failed` 等基础设施失败显式停止，不应伪装成“没有改动”。旧脚本未区分，曾导致主线被 checkout 后两批静默退出；定位与恢复见 `docs/DUEL-ROUNDS.md`。
+- **主线视图**：干净 worktree checkout `ta/main` 是支持的。promote 成功后会对仍在该 ref 的 worktree 执行 `read-tree -u -m <before> <after>`，视图跟随新主线；tracked 修改返回 `mainline_view_dirty`，index.lock/未完成 merge 等返回 `mainline_view_operation`，新增路径与 untracked/ignored 文件冲突返回 `mainline_view_blocked`，内部候选 worktree 被切到主线返回 `mainline_view_internal`。刷新失败时主线已前进，但 promote 返回 `mainline_view_refresh_failed`（`after`/`tag` 仍有效），需修复视图后继续。只读查看也可用 `git switch --detach ta/main`。
 - 候选 diff 在进入互评/judge 前会用 `clip` 裁剪（互评 40K/24K 字符、judge 每份 32K、评审 8K），并有 `project_diff_stat` 文件清单，既避免撑爆 128K 槽，又尽量让 judge 看到完整场景。
 - 定时线程调用 `__tick__`；assistant 在该路径返回项目/agents/slots 状态并发出 `tick` 事件，不改写 agent 集合。
 - `DuelProject` 只做无策略 git 事务：bootstrap、worktree、diff、diff --stat、integration merge、gate、CAS、tag、sync/reset。
@@ -125,22 +167,49 @@ turbo-agent --duel --duel-repo D:\work\project ^
 
 也可以不带 `--task` 进入 `duel>` 交互循环，`/status` 查看状态，`/exit` 退出。
 
-测试 `duel-agent-tests` 使用真实 git、真实本地 Agent slot（yolo）和 mock 模型，覆盖空目录 bootstrap、无 commit 仓库、4 agents / 3 slots、动态创建、完成顺序两两互评、judge、gate、CAS、mainline 更新、`/power` 模式切换和 tick；`say-tests` 覆盖脚本层的主线推进、并发完成顺序、异常恢复与工作区生成。
+测试 `duel-agent-tests` 使用真实 git、真实本地 Agent slot（yolo）和 mock 模型，覆盖空目录 bootstrap、无 commit 仓库、4 agents / 3 slots、动态创建、完成顺序两两互评、judge、gate、CAS、mainline 更新、`/power` 模式切换和 tick；`say-tests` 覆盖脚本层的主线推进、并发完成顺序、异常恢复、工作区生成，以及干净主线视图 refresh、dirty 视图拒绝和 untracked 路径冲突拒绝。
+
+## 网页蓝图控制台
+
+终端里按 **Ctrl+G**（仅 3 槽迭代激活时）会打开本地蓝图面板；服务随 duel 启动，
+监听 `127.0.0.1` 的自动端口，页面 URL 会显示在 TUI 里。
+
+- 图展示 `assistant → dev 节点`（派发）、节点两两互评（双向 review 边）、
+  `assistant → mainline`（合并）以及 `mainline → 节点`（同步）；节点卡片显示
+  当前状态、环节、槽位和最近输出摘要。
+- 点击节点：可编辑标题/角色/槽位、**节点提示词** 和 **NL 脚本**，并查看最近
+  请求、最近输出、错误。保存后写入 `run_dir/blueprint.json`。
+- “添加节点”会从 `developer.nl` 模板生成独立 NL 脚本；“删除”只是从蓝图移除，
+  当前批次结束后不再参与（工作树保留）。
+- `assistant.nl` 在**每一批开始**重新读取 `blueprint_nodes()`，对新节点
+  `agent_create`、对已有节点 `agent_reload` 并按 `slot` 调 `agent_set_slot`；
+  因此网页的增删改都在**下一步/下一批**生效，运行中的批次不受影响。
+- 蓝图节点是数据，不是 C++ 策略：C++ 只提供 store、Web API、动态数组、
+  `task_*`、`agent_set_slot` 等固定接口；配对/评审/合并仍在 NL。
+
+HTTP API（同源）：
+
+```text
+GET  /api/state          节点、槽位、assistant、pair、pending、round、edges
+POST /api/nodes          添加节点（id/title/role/slot/prompt[/script]）
+POST /api/nodes/update   修改节点（id + 字段，或 regenerate=true）
+POST /api/nodes/delete   删除节点（id）
+```
 
 ## 当前边界
 
 - 默认脚本把“单 Agent 工具循环”作为一个 `native` slot 操作；内层工具循环还没有拆成细粒度脚本绑定。这样做是为了保证与改造前完全一致。
 - 尚未把 `runtime::SlotPool` 的 local/remote/process 端点自动注册为 Say slots；`say::Runtime::add_slot` 已是接入点。
-- `call_agent` 是同步嵌套调用；`parallel_agents` 是真正的 fan-out/join。并行 worker 不应回调正在等待它们的 assistant（会锁住其 agent mutex），当前脚本没有这种调用。
+- `call_agent` 是同步嵌套调用；`task_start/next/release` 是固定的异步任务接口：C++ 只负责启动任务、按完成顺序交回结果、释放；配对/评审/合并策略全部在 NL。`task_run`/`parallel_agents` 是同步 join 便利接口。并行 worker 不应回调正在等待它们的 assistant（会锁住其 agent mutex），当前脚本没有这种调用。
 - 宿主绑定抛异常会让 NLSay 的中途栈帧失效；`Runtime` 在捕获后会用最近一次 source 重建该 agent 的 Script/Context（保留命名环境和 context 对象），下一次运行从干净的入口开始。`say-tests` 覆盖了该恢复路径。
-- 3 槽 + 1 助理 + 3 开发、真实本地 Agent slot（yolo）、Git worktree/merge/gate/CAS 已可运行；远程/API/process slot 通过 `say::Runtime::add_slot` 接入，CLI 当前默认注册 3 个本地 slot。
+- 3 槽 + 1 助理 + 3 开发、真实本地 Agent slot（yolo）、Git worktree/merge/gate/CAS 已可运行；`slot_add` 的 local/network model slot 已接入，HTTP/process 远程 agent 端点尚未接入 Say slot。CLI 当前默认注册 3 个本地 slot，运行时可继续 `slot_add`/`slot_remove`。
 - `project_promote` 是一个固定事务（commit→merge→gate→CAS→tag）；脚本决定何时、由谁、是否 sync/reset。它只拒绝“候选无改动”，不会自动改写脚本策略。
 - 新建 worktree 不会初始化 submodule，也不会补齐被 `.gitignore` 的依赖/构建产物；gate 需要自包含，或由脚本在开发前执行项目自己的准备命令。
 - `parallel_agents` 的 worker 会并发触发 `slot_result` 等事件；`set_event_sink` 的回调必须线程安全（TUI 的 `show_system` 通过事件队列投递，plain 模式用 `fprintf`）。
 - 删除 NLSay context 只删除脚本环境；该 `agent@context` 的模型会话仍保留，重新创建同名 context 会延续旧对话。
 - 互评目前是自由文本 prompt；judge 通过 `str_find_any` 解析模型返回的候选 id，尚未强制逐条 AC/证据 schema。
 - `__tick__` 当前返回状态，不会自行改写 agent 集合；下一次用户输入会重新生成并 `agent_reload` 开发脚本。
-- 尚未实现网页界面；`set_event_sink` 是未来 UI 的事件入口。
+- 网页蓝图控制台已接入 `set_event_sink`（见上节）；`tick` 只刷新状态，不会自行改写 agent 集合。
 - `say` 静态库以 C++20 编译；`turbo-agent` 仍为 C++17，NLSay 头文件不暴露给 shell。
 
 ## 验证

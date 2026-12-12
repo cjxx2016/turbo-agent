@@ -24,6 +24,7 @@ struct DuelRuntimeConfig {
     std::string script_dir = "scripts/duel";
     std::vector<std::string> gate_commands;
     int tick_ms = 5000;
+    int idle_limit = 0; // 0 = run until cancelled
     AgentConfig slot_base;
 };
 
@@ -38,6 +39,12 @@ public:
     void set_event_sink(std::function<void(const nlohmann::json &)> sink);
     void cancel();
     void stop();
+
+    // Localhost blueprint console. The server starts with the runtime so it
+    // captures the whole run; this opens/returns its URL.
+    bool open_web_console(std::string & url, std::string & err);
+    void stop_web_console();
+    nlohmann::json blueprint_state();
 
 private:
     struct Impl;

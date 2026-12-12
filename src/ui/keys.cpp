@@ -258,6 +258,7 @@ bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
         switch (k.wVirtualKeyCode) {
         case 'C': out.key = Key::CtrlC; return true;
         case 'D': out.key = Key::CtrlD; return true;
+        case 'G': out.key = Key::CtrlG; return true;
         case 'O': out.key = Key::CtrlO; return true;
         case 'Y': out.key = Key::CtrlY; return true;
         case 'L': out.key = Key::CtrlL; return true;

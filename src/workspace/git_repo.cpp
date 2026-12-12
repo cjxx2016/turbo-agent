@@ -133,7 +133,11 @@ bool GitRepo::is_ancestor(const std::string & ancestor, const std::string & desc
 
 bool GitRepo::is_clean(const std::string & worktree, bool & out,
                        std::string & err) const {
-    const GitResult r = run_at(worktree, {"status", "--porcelain"}, 60000);
+    const GitResult r =
+        run_at(worktree,
+               {"status", "--porcelain", "--untracked-files=normal",
+                "--ignore-submodules=none"},
+               60000);
     if (!r.ok) {
         err = r.output;
         return false;
@@ -164,7 +168,10 @@ bool GitRepo::worktree_add(const std::string & base_ref, const std::string & bra
 bool GitRepo::worktree_add_detached(const std::string & base_ref,
                                     const std::string & path,
                                     std::string & err) const {
-    const GitResult r = run({"worktree", "add", "--detach", path, base_ref}, 120000);
+    const GitResult r =
+        run({"-c", "core.hooksPath=NUL", "worktree", "add", "--detach", path,
+             base_ref},
+            120000);
     if (!r.ok) {
         err = r.output;
         return false;
@@ -297,7 +304,10 @@ bool GitRepo::conflicts(const std::string & worktree, std::string & out,
 
 bool GitRepo::update_ref_cas(const std::string & ref, const std::string & new_commit,
                              const std::string & old_commit, std::string & err) const {
-    const GitResult r = run({"update-ref", ref, new_commit, old_commit}, 60000);
+    const GitResult r =
+        run({"-c", "core.hooksPath=NUL", "update-ref", ref, new_commit,
+             old_commit},
+            60000);
     if (!r.ok) {
         err = r.output;
         return false;

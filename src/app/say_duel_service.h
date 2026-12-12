@@ -8,6 +8,7 @@
 #include "../say/say_runtime.h"
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -15,6 +16,7 @@
 namespace app {
 
 class DuelProject;
+class BlueprintStore;
 
 class SayDuelService {
 public:
@@ -22,7 +24,8 @@ public:
                    std::string script_dir = "scripts/duel",
                    std::string run_dir = ".turbo-agent/say-duel",
                    int tick_ms = 5000,
-                   DuelProject * project = nullptr);
+                   DuelProject * project = nullptr,
+                   BlueprintStore * blueprint = nullptr);
     ~SayDuelService();
 
     bool load(std::string & err);
@@ -33,6 +36,17 @@ public:
 
     bool loaded() const;
     const std::string & run_dir() const;
+
+    // Generic slot factory. The service only forwards a JSON SlotSpec; the
+    // composition root decides whether to build a local, network or process
+    // runner. Policy remains in the NL script.
+    using SlotFactory =
+        std::function<bool(const nlohmann::json &, std::string &)>;
+    void set_slot_factory(SlotFactory factory);
+    // 0 means run until cancelled; positive values stop after that many
+    // consecutive batches without a mainline update.
+    void set_idle_limit(int limit);
+    nlohmann::json requirements_state() const;
 
 private:
     struct Impl;

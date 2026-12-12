@@ -95,6 +95,10 @@ public:
     // streamed request / child process at the next check.
     void set_cancel_handler(std::function<void()> handler);
 
+    // Ctrl+G: open the duel blueprint web console. Returns the message shown
+    // in the transcript.
+    void set_web_console_handler(std::function<std::string()> handler);
+
     // ViewModel path: the shell renders only this read model. It does not know
     // which endpoint produced it or how that endpoint was implemented.
     void consume_view_model(const presentation::ViewModel & model);
@@ -204,6 +208,7 @@ private:
     core::ApprovalDecision approval_decision_ = core::ApprovalDecision::Deny;
     core::ApprovalRequest approval_req_;
     std::function<void()> cancel_handler_;
+    std::function<std::string()> web_console_handler_;
 
     std::mutex copy_mu_;
     std::condition_variable copy_cv_;

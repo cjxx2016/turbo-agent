@@ -37,8 +37,202 @@ std::string body(const std::string & output) {
     return nl == std::string::npos ? std::string() : output.substr(nl + 1);
 }
 
+// Like body(), but normalize the "no output" marker used by run_command_cap.
+std::string output_body(const std::string & output) {
+    std::string value = body(output);
+    if (trim(value) == "(no output)") return {};
+    return value;
+}
+
 bool command_ok(const std::string & output) {
     return output.find("[exit code 0]") != std::string::npos;
+}
+
+// Worktrees that currently have the mainline branch checked out. These are
+// "mainline views": the user may deliberately keep one open to watch the
+// latest mainline while the duel promotes. They must be refreshed after a ref
+// update, otherwise their index/working tree would silently stay behind.
+bool collect_mainline_views(const workspace::GitRepo & git,
+                            const std::string & mainline_ref,
+                            std::vector<std::string> & views,
+                            std::string & err) {
+    std::string list;
+    if (!git.worktree_list(list, err)) return false;
+    views.clear();
+    struct View {
+        std::string path;
+        std::string branch;
+        bool prunable = false;
+    };
+    View current;
+    auto flush = [&]() {
+        if (!current.path.empty() && !current.prunable &&
+            current.branch == mainline_ref) {
+            views.push_back(current.path);
+        }
+        current = View{};
+    };
+    std::istringstream in(list);
+    std::string line;
+    while (std::getline(in, line)) {
+        line = trim(line);
+        if (line.rfind("worktree ", 0) == 0) {
+            flush();
+            current.path = line.substr(9);
+        } else if (line.rfind("branch ", 0) == 0) {
+            current.branch = line.substr(7);
+        } else if (line.rfind("prunable", 0) == 0) {
+            // A prunable worktree has no live index/worktree to desynchronize;
+            // skip it instead of failing on a missing directory.
+            current.prunable = true;
+        } else if (line.empty()) {
+            flush();
+        }
+    }
+    flush();
+    err.clear();
+    return true;
+}
+
+// A mainline view must be the worktree root, still on the mainline branch,
+// and free of in-progress git operations/tracked edits before we can advance
+// it. Untracked/ignored files are handled separately by added_paths_clear()
+// and read-tree.
+bool mainline_view_ready(const workspace::GitRepo & git,
+                         const std::string & path,
+                         const std::string & mainline_ref,
+                         std::string & reason, std::string & err) {
+    reason.clear();
+    const workspace::GitResult top =
+        git.run_at(path, {"rev-parse", "--show-toplevel"}, 30000);
+    if (!top.ok) {
+        reason = "mainline_view_unreadable";
+        err = "cannot resolve mainline view root " + path + ": " + top.output;
+        return false;
+    }
+    const auto top_path =
+        std::filesystem::u8path(trim(output_body(top.output)));
+    std::error_code ec;
+    const bool same_root =
+        !top_path.empty() &&
+        std::filesystem::equivalent(top_path, std::filesystem::u8path(path),
+                                    ec) &&
+        !ec;
+    if (!same_root) {
+        reason = "mainline_view_unreadable";
+        err = "mainline view path is not the worktree root: " + path;
+        return false;
+    }
+    const workspace::GitResult symbolic =
+        git.run_at(path, {"symbolic-ref", "-q", "HEAD"}, 30000);
+    if (!symbolic.ok ||
+        trim(output_body(symbolic.output)) != mainline_ref) {
+        reason = "mainline_view_unreadable";
+        err = "worktree is no longer on " + mainline_ref + ": " + path;
+        return false;
+    }
+
+    // index.lock or an in-progress merge/rebase/cherry-pick/revert/bisect can
+    // make status look clean while read-tree fails or acts on the wrong state.
+    for (const char * name :
+         {"index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD",
+          "rebase-merge", "rebase-apply", "BISECT_LOG", "sequencer"}) {
+        const workspace::GitResult marker =
+            git.run_at(path, {"rev-parse", "--git-path", name}, 30000);
+        if (!marker.ok) {
+            reason = "mainline_view_unreadable";
+            err = "cannot inspect mainline view state " + path + ": " +
+                  marker.output;
+            return false;
+        }
+        std::filesystem::path full =
+            std::filesystem::u8path(trim(output_body(marker.output)));
+        if (full.is_relative()) {
+            full = std::filesystem::u8path(path) / full;
+        }
+        std::error_code exists_ec;
+        const bool present = std::filesystem::exists(full, exists_ec);
+        if (exists_ec &&
+            exists_ec != std::errc::no_such_file_or_directory) {
+            reason = "mainline_view_unreadable";
+            err = "cannot inspect " + std::string(name) + " in " + path +
+                  ": " + exists_ec.message();
+            return false;
+        }
+        if (present) {
+            reason = "mainline_view_operation";
+            err = "mainline view " + path + " has an in-progress git state (" +
+                  name + "); finish or abort it before promotion";
+            return false;
+        }
+    }
+
+    const workspace::GitResult status = git.run_at(
+        path,
+        {"status", "--porcelain", "--untracked-files=no",
+         "--ignore-submodules=none"},
+        60000);
+    if (!status.ok) {
+        reason = "mainline_view_unreadable";
+        err = "cannot inspect mainline view worktree " + path + ": " +
+              status.output;
+        return false;
+    }
+    if (!trim(output_body(status.output)).empty()) {
+        reason = "mainline_view_dirty";
+        err = "mainline is checked out at " + path +
+              " and has uncommitted tracked changes; commit, stash, or switch "
+              "it away before promotion";
+        return false;
+    }
+    return true;
+}
+
+// A successful promotion may add/rename/typechange files whose paths already
+// exist as untracked/ignored files in a view. `git read-tree` refuses untracked
+// collisions but overwrites ignored ones, so check those paths explicitly
+// before advancing mainline. symlink_status() also sees dangling links.
+bool added_paths_clear(const workspace::GitRepo & git,
+                       const std::string & view, const std::string & before,
+                       const std::string & after, bool & blocked,
+                       std::string & err) {
+    blocked = false;
+    const workspace::GitResult changed =
+        git.run({"diff-tree", "-r", "--no-commit-id", "--diff-filter=ACRT",
+                 "--name-only", "-z", before, after},
+                60000);
+    if (!changed.ok) {
+        err = "cannot inspect mainline changes: " + changed.output;
+        return false;
+    }
+    const std::string names = output_body(changed.output);
+    size_t pos = 0;
+    while (pos < names.size()) {
+        size_t end = names.find('\0', pos);
+        if (end == std::string::npos) end = names.size();
+        const std::string rel = names.substr(pos, end - pos);
+        pos = end + 1;
+        if (rel.empty()) continue;
+        std::error_code ec;
+        const auto full = std::filesystem::u8path(view) /
+                          std::filesystem::u8path(rel);
+        const auto status = std::filesystem::symlink_status(full, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            blocked = true;
+            err = "cannot inspect '" + rel + "' in " + view + ": " +
+                  ec.message();
+            return false;
+        }
+        if (status.type() != std::filesystem::file_type::not_found) {
+            blocked = true;
+            err = "mainline adds '" + rel +
+                  "', which already exists as an untracked/ignored path in " +
+                  view + "; move it away before promotion";
+            return false;
+        }
+    }
+    err.clear();
+    return true;
 }
 
 std::string full_ref(std::string ref) {
@@ -132,6 +326,33 @@ struct DuelProject::Impl {
     std::string workspace_locked(const std::string & agent_id) const {
         const auto it = workspaces.find(agent_id);
         return it == workspaces.end() ? std::string() : it->second;
+    }
+
+    // Candidate/integration worktrees are internal to the duel transaction.
+    // If one of them has mainline checked out (an agent ran checkout), do not
+    // treat it as a user view: refreshing it could race with an agent or break
+    // an in-progress integration merge.
+    bool internal_workspace(const std::filesystem::path & path) const {
+        auto same = [&](const std::filesystem::path & candidate) {
+            if (candidate.empty()) return false;
+            std::error_code ec;
+            return std::filesystem::equivalent(path, candidate, ec) && !ec;
+        };
+        if (same(integration)) return true;
+        for (const auto & [id, ws] : workspaces) {
+            if (!ws.empty() &&
+                same(std::filesystem::u8path(ws))) {
+                return true;
+            }
+        }
+        std::error_code rel_ec;
+        const auto rel =
+            std::filesystem::relative(path, worktree_root, rel_ec);
+        if (!rel_ec && !rel.empty() &&
+            rel.string().rfind("..", 0) != 0) {
+            return true;
+        }
+        return false;
     }
 
     bool registered_worktree_locked(const std::filesystem::path & path,
@@ -546,7 +767,9 @@ std::string DuelProject::diff_stat_for(const std::string & agent_id,
 bool DuelProject::promote(const std::string & agent_id, int round,
                           const std::string & message, std::string & before,
                           std::string & after, std::string & tag,
-                          std::string & reason, std::string & err) {
+                          std::string & reason, std::string & err,
+                          bool * auto_merged) {
+    if (auto_merged) *auto_merged = false;
     // No map lock: promotion only reads the workspace map and may run long
     // gate commands. The assistant serializes project operations.
     reason.clear();
@@ -561,38 +784,71 @@ bool DuelProject::promote(const std::string & agent_id, int round,
         return false;
     }
     workspace::GitRepo git(impl_->config.repo);
-    bool clean = false;
-    if (!git.is_clean(candidate, clean, err)) return false;
-    if (clean) {
-        reason = "no_changes";
+    before = impl_->mainline_locked(err);
+    if (before.empty()) {
+        reason = "mainline_unresolved";
         return false;
     }
-    before = impl_->mainline_locked(err);
-    if (before.empty()) return false;
-    // Updating a branch that is checked out in any worktree would leave that
-    // worktree's index/HEAD desynchronized.
-    {
-        std::string list;
-        std::string list_err;
-        if (git.worktree_list(list, list_err)) {
-            std::istringstream in(list);
-            const std::string target = "branch " + impl_->config.mainline_ref;
-            std::string line;
-            while (std::getline(in, line)) {
-                if (trim(line) == target) {
-                    err = "refusing to update mainline while it is checked out "
-                          "in a worktree; switch that worktree to another branch";
-                    reason = "mainline_checked_out";
-                    return false;
-                }
-            }
+    std::string candidate_head;
+    if (!git.head_at(candidate, candidate_head, err)) {
+        reason = "candidate_unreadable";
+        return false;
+    }
+    bool clean = false;
+    if (!git.is_clean(candidate, clean, err)) {
+        reason = "candidate_unreadable";
+        return false;
+    }
+    std::string commit;
+    const bool need_commit = !clean;
+    if (clean) {
+        // A clean worktree can still contain committed changes from a previous
+        // promotion that failed after commit_all (gate/view/CAS). Compare the
+        // candidate side of the merge base; reuse HEAD instead of treating it
+        // as no_changes and stranding the work.
+        const workspace::GitResult ahead =
+            git.run_at(candidate,
+                       {"diff", "--quiet", before + "...HEAD"}, 60000);
+        if (ahead.exit_code == 0) {
+            reason = "no_changes";
+            return false;
+        }
+        if (ahead.exit_code != 1) {
+            err = "cannot compare candidate with mainline: " + ahead.output;
+            reason = "candidate_unreadable";
+            return false;
+        }
+        commit = candidate_head;
+    }
+
+    // A mainline view is a worktree that has ta/main checked out so the user
+    // can watch the latest result. It is allowed, but it must not have tracked
+    // edits: the post-CAS refresh cannot both preserve arbitrary edits and keep
+    // the view synchronized. Fail early, before committing the candidate.
+    std::vector<std::string> views;
+    if (!collect_mainline_views(git, impl_->config.mainline_ref, views, err)) {
+        reason = "mainline_view_unreadable";
+        return false;
+    }
+    for (const auto & view : views) {
+        if (impl_->internal_workspace(std::filesystem::u8path(view))) {
+            reason = "mainline_view_internal";
+            err = "internal worktree has mainline checked out: " + view;
+            return false;
+        }
+        std::string view_reason;
+        if (!mainline_view_ready(git, view, impl_->config.mainline_ref,
+                                 view_reason, err)) {
+            reason = view_reason;
+            return false;
         }
     }
 
-    std::string commit;
-    if (!git.commit_all(candidate, message, commit, err)) {
-        reason = "commit_failed";
-        return false;
+    if (need_commit) {
+        if (!git.commit_all(candidate, message, commit, err)) {
+            reason = "commit_failed";
+            return false;
+        }
     }
 
     if (!impl_->ensure_worktree_locked("integration", impl_->integration,
@@ -613,8 +869,35 @@ bool DuelProject::promote(const std::string & agent_id, int round,
     if (!git.merge(integration, commit, merge_out, err)) {
         std::string abort_err;
         git.merge_abort(integration, abort_err);
-        reason = "merge_conflict";
-        return false;
+        // A candidate-level conflict should not stop the duel. Retry the
+        // integration merge with the candidate side winning conflicting
+        // hunks (-X theirs); if Git still cannot merge, report it normally.
+        const workspace::GitResult retry = git.run_at(
+            integration,
+            {"-c", "core.hooksPath=NUL", "merge", "--no-ff", "-X", "theirs",
+             commit},
+            300000);
+        if (!retry.ok) {
+            git.merge_abort(integration, abort_err);
+            // Last resort: keep the mainline side for conflicting hunks. The
+            // rest of the candidate still merges, so mainline can advance.
+            const workspace::GitResult retry_ours = git.run_at(
+                integration,
+                {"-c", "core.hooksPath=NUL", "merge", "--no-ff", "-X", "ours",
+                 commit},
+                300000);
+            if (!retry_ours.ok) {
+                git.merge_abort(integration, abort_err);
+                reason = "merge_conflict";
+                err = retry_ours.output;
+                return false;
+            }
+            if (auto_merged) *auto_merged = true;
+            err = "auto-merged with mainline side for conflicting hunks";
+        } else {
+            if (auto_merged) *auto_merged = true;
+            err.clear();
+        }
     }
     for (const auto & command : impl_->config.gate_commands) {
         tools::Context ctx(integration);
@@ -633,21 +916,101 @@ bool DuelProject::promote(const std::string & agent_id, int round,
         reason = "integration_failed";
         return false;
     }
-    if (!git.update_ref_cas(impl_->config.mainline_ref, merge_head, before, err)) {
-        reason = "mainline_moved";
+    // Re-check immediately before moving the ref: the user may have edited or
+    // switched the view while commit/merge/gate ran. Also reject new paths that
+    // would collide with untracked/ignored files in the view; read-tree would
+    // refuse untracked collisions but overwrite ignored ones.
+    views.clear();
+    if (!collect_mainline_views(git, impl_->config.mainline_ref, views, err)) {
+        reason = "mainline_view_unreadable";
+        return false;
+    }
+    for (const auto & view : views) {
+        if (impl_->internal_workspace(std::filesystem::u8path(view))) {
+            reason = "mainline_view_internal";
+            err = "internal worktree has mainline checked out: " + view;
+            return false;
+        }
+        std::string view_reason;
+        if (!mainline_view_ready(git, view, impl_->config.mainline_ref,
+                                 view_reason, err)) {
+            reason = view_reason;
+            return false;
+        }
+        bool blocked = false;
+        if (!added_paths_clear(git, view, before, merge_head, blocked, err)) {
+            reason =
+                blocked ? "mainline_view_blocked" : "mainline_view_unreadable";
+            return false;
+        }
+    }
+    if (!git.update_ref_cas(impl_->config.mainline_ref, merge_head, before,
+                            err)) {
+        std::string current;
+        std::string resolve_err;
+        if (git.resolve_ref(impl_->config.mainline_ref, current, resolve_err) &&
+            current != before) {
+            reason = "mainline_moved";
+        } else {
+            reason = "mainline_update_failed";
+        }
         return false;
     }
     tag = "ta/duel/good/r" + std::to_string(round) + "-" + agent_id;
-    git.run({"tag", "-f", tag, merge_head}, 60000);
+    git.run({"-c", "core.hooksPath=NUL", "tag", "-f", tag, merge_head},
+            60000);
     after = merge_head;
+    reason.clear();
+
+    // The ref moved. Any worktree still on ta/main has an old index/worktree;
+    // advance it with read-tree, which (unlike reset --hard) refuses to
+    // overwrite local changes or untracked files. A refresh failure is not a
+    // clean success: `after`/`tag` remain valid (mainline advanced), but the
+    // caller must stop and surface the reason so the stale view can be repaired
+    // before the next promotion.
+    std::string warning;
+    std::vector<std::string> after_views;
+    std::string view_err;
+    if (!collect_mainline_views(git, impl_->config.mainline_ref, after_views,
+                                view_err)) {
+        warning = "mainline updated to " + merge_head +
+                  ", but worktrees could not be listed for view refresh: " +
+                  view_err;
+    } else {
+        for (const auto & view : after_views) {
+            const workspace::GitResult refresh = git.run_at(
+                view,
+                {"-c", "core.hooksPath=NUL", "read-tree", "-u", "-m", before,
+                 merge_head},
+                120000);
+            if (!refresh.ok) {
+                if (!warning.empty()) warning += "\n";
+                warning += "mainline updated to " + merge_head +
+                           ", but view " + view + " was not refreshed: " +
+                           refresh.output +
+                           " (resolve it, then run: git -C \"" + view +
+                           "\" read-tree -u -m " + before + " " + merge_head +
+                           ")";
+            }
+        }
+    }
+    if (!warning.empty()) {
+        // The ref advanced, so `after`/`tag` are valid, but the view is stale
+        // or partially refreshed. Do not report a clean success: the next
+        // promote would see the view as dirty and stop anyway.
+        reason = "mainline_view_refresh_failed";
+        err = warning;
+        return false;
+    }
     reason.clear();
     err.clear();
     return true;
 }
 
 bool DuelProject::sync_workspace(const std::string & agent_id, bool & conflict,
-                                 std::string & err) {
+                                 std::string & err, bool * auto_merged) {
     conflict = false;
+    if (auto_merged) *auto_merged = false;
     const std::string path = impl_->workspace_locked(agent_id);
     if (path.empty()) {
         err = "unknown candidate workspace: " + agent_id;
@@ -660,8 +1023,23 @@ bool DuelProject::sync_workspace(const std::string & agent_id, bool & conflict,
     if (!git.merge(path, mainline, out, err)) {
         std::string abort_err;
         git.merge_abort(path, abort_err);
-        conflict = true;
-        return false;
+        // Candidate-side conflict: keep the candidate's work in conflicting
+        // hunks and take the rest of mainline. This keeps the candidate
+        // mergeable for promotion; promote() also has a -X theirs retry.
+        const workspace::GitResult retry = git.run_at(
+            path,
+            {"-c", "core.hooksPath=NUL", "merge", "--no-ff", "-X", "ours",
+             mainline},
+            300000);
+        if (!retry.ok) {
+            git.merge_abort(path, abort_err);
+            conflict = true;
+            err = retry.output;
+            return false;
+        }
+        if (auto_merged) *auto_merged = true;
+        err.clear();
+        return true;
     }
     err.clear();
     return true;
