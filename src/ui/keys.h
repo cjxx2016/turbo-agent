@@ -36,6 +36,7 @@ enum class Key {
     Esc,
     CtrlC,
     CtrlD,
+    CtrlG,
     CtrlO,
     CtrlY,
     CtrlL,

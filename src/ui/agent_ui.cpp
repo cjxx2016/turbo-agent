@@ -435,6 +435,10 @@ void AgentUi::set_cancel_handler(std::function<void()> handler) {
     cancel_handler_ = std::move(handler);
 }
 
+void AgentUi::set_web_console_handler(std::function<std::string()> handler) {
+    web_console_handler_ = std::move(handler);
+}
+
 void AgentUi::resolve_approval(core::ApprovalDecision decision) {
     std::string summary;
     {
@@ -1184,6 +1188,13 @@ void AgentUi::handle_key(const KeyEvent & key) {
     case Key::CtrlL:
         screen_.resize();
         sync_input();
+        break;
+    case Key::CtrlG:
+        screen_.commit_line(
+            web_console_handler_
+                ? web_console_handler_()
+                : std::string("网页控制台仅在 3槽迭代模式可用（先 /power 3槽迭代）"),
+            Style::System);
         break;
     case Key::CtrlO:
         toggle_thinking_impl();

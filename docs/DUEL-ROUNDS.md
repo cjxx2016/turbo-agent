@@ -1,0 +1,314 @@
+# Duel 轮次终止、主线视图与 promote 失败诊断
+
+本文记录 Duel（3 槽迭代）的轮次语义、`idle_limit` 的退出条件、
+`project_promote` 的失败原因，以及如何在 Duel 运行期间把工作区切到
+`ta/main` 查看主线。文末附 2026-12-11 实际运行「只迭代了 2 轮就结束」的
+定位。
+
+## 1. 设计语义
+
+- Duel **没有固定轮次上限**。`assistant.nl` 的主循环是 `while 1`。
+- 默认结束条件：
+  1. 用户取消（`/stop`、`cancelled()`）；
+  2. 可选的 `idle_limit`：连续 N 个批次没有任何候选成功更新主线后停止。
+     当前默认 `idle_limit = 0`，即**无限**，只由用户 `/stop` 结束；正数才启用
+     自动停止（service 配置传入，不硬编码在脚本）。
+- “没有更新主线”包括可重试的候选级结果：`no_changes`、
+  `requirements_failed`（合规失败）、`merge_conflict`（自动合并仍失败）。
+  基础设施/git 状态失败（`mainline_view_*`、`gate_failed`、`commit_failed` 等）
+  显式停止，不伪装成 idle。
+
+产生 2026-12-11 日志的旧版（当时 `idle_limit=2`）把 **所有** `promote` 失败都当作
+`batch_promoted = 0`，因此 `mainline_checked_out`、`gate_failed` 等基础设施
+问题会像“没有改动”一样累计 `idle`，两次后就静默退出。这是当时只走了
+2 轮的直接原因之一。
+
+当前版本已经区分：
+
+- `no_changes` → 合法的 idle；
+- `mainline_view_dirty` / `mainline_view_blocked` / `mainline_view_unreadable`
+  → 显式 `promote_error`，停止循环并显示原因，不计入 idle；
+- 视图刷新失败（CAS 后）→ 主线已经前进，但返回
+  `mainline_view_refresh_failed`（`after`/`tag` 有效），停止并提示修复；
+  修复后重新提交任务即可继续。
+
+## 2. 2026-12-11 实际运行定位（旧版 guard）
+
+运行目录：
+
+```text
+D:\models\qwen4-35b-a3b\workspace
+```
+
+控制台尾部的关键行：
+
+```text
+[duel] assistant batch 2 completed: dev3 -> dev2
+[duel] assistant pair review: dev1 vs dev3
+[duel] assistant mutual review: dev1 <-> dev3
+[duel] assistant judge pair: dev1 vs dev3
+[duel] assistant pair dev1 vs dev3 -> dev3 ok=0 mainline=
+[duel] assistant batch 2 promoted=1 idle=2 pending=dev2
+```
+
+`ok=0 mainline=` 表示旧版 `project_promote` 返回失败；`mainline` 只在成功时
+赋值，所以为空。最终 `idle=2` 触发退出。状态里：
+
+```json
+"mainline_commit": "75487189dc41266d045af2ae7c16a83ceb7c3c7f",
+"merged": 1,
+"rounds": 2
+```
+
+注意：
+
+- `promoted=1` / `merged=1` 是**累计成功 promote 数**，不是本批次成功数；
+- `rounds=2` 是退出时的批次索引（脚本从 0 开始），实际执行了 batch 0/1/2；
+- 只有 batch 0 的候选真正进了主线；batch 1、2 的 promote 都失败了。
+
+### 2.1 旧版根因：主线被 checkout 就直接拒绝
+
+旧版 `DuelProject::promote` 在提交候选前有一道保护：如果 `ta/main` 正被
+任意 worktree checkout，它拒绝更新 ref，返回
+`reason=mainline_checked_out`。原因是直接 `update-ref` 只会移动 ref，不会
+更新该 worktree 的 HEAD/index/文件内容。旧逻辑在
+`src/app/duel_project.cpp` 的 `promote()` 中：
+
+```text
+git worktree list
+-> 发现 "branch refs/heads/ta/main"
+-> reason = "mainline_checked_out"
+-> return false（尚未 commit 候选）
+```
+
+本次运行的 reflog：
+
+```text
+7548718 HEAD@{2026-12-11 18:14:23 +0800}: checkout: moving from master to ta/main
+```
+
+`git worktree list` 也显示根工作区：
+
+```text
+worktree D:/models/qwen4-35b-a3b/workspace
+HEAD 75487189dc41266d045af2ae7c16a83ceb7c3c7f
+branch refs/heads/ta/main
+```
+
+因此：
+
+- 18:01 左右 batch 0 的 `dev2` promote 成功，主线变成 `7548718`
+  （tag `ta/duel/good/r0-dev2`）；此时根工作区还在 `master`。
+- 18:14:23 根工作区被切到 `ta/main`。
+- 之后 batch 1、2 的 `project_promote` 都在 commit 之前返回
+  `mainline_checked_out`；主线不再前进。
+- 旧脚本没有区分失败原因，两次 `batch_promoted=0` 让 `idle` 达到 2，循环退出。
+
+### 2.2 候选工作没有丢失，但也没有提交
+
+失败发生在 `commit_all` 之前，所以候选的改动仍在 worktree 的 index 里：
+
+```text
+dev1: M  voxel-pagoda-garden.html
+dev2: A  _check.mjs, M  voxel-pagoda-garden.html
+dev3: A  pagoda.html
+```
+
+`ta/duel/dev3` 的 HEAD 仍是 `1fe7a3c`（把主线 merge 进候选的提交），其 tree
+里没有 `pagoda.html`；这证明 promote 没有走到 commit。不要因为
+`git diff ta/main...ta/duel/dev3` 为空就认为候选没改动——改动是工作区/
+index 状态，不是分支提交。
+
+### 2.3 现在的行为：干净的主线视图可以继续 promote
+
+`ta/main` 是 ref，工作区是某次 checkout 的快照。后台 promote 用
+`update-ref` 移动 ref；如果工作区还 checkout 着 `ta/main`，它的 index/
+working tree 仍指向旧 commit。旧版因此拒绝；现在改为在 CAS 成功后把该
+工作区一起推进：
+
+1. promote 前检查所有 checkout 着 `ta/main` 的 worktree（主线视图）；
+2. 视图如果有 **tracked 未提交修改** → `mainline_view_dirty`，不提交候选；
+3. 视图干净，或只有未与新增文件冲突的 untracked/ignored 文件 → 继续
+   commit/merge/gate/CAS；
+4. CAS 成功后，对每个仍在 `ta/main` 的视图执行
+   `git read-tree -u -m <before> <merge_head>`；
+5. `read-tree` 会更新 index/worktree，但不会像 `reset --hard` 那样覆盖
+   untracked 文件；若新增路径与 untracked/ignored 文件冲突，preflight 返回
+   `mainline_view_blocked`；
+6. 如果 `read-tree` 本身失败（例如 `.git/index.lock`、文件被占用），主线已经
+   前进，但 promote 返回 `mainline_view_refresh_failed`（`after`/`tag` 有效）；
+   视图暂时落后，按提示修复后再继续。
+
+因此：
+
+- `git switch ta/main`（干净工作区）现在是受支持的查看方式；
+- 视图在每次 promote 后自动跟随新主线；
+- 不需要为了让 Duel 继续而切回 `master`；
+- 只想只读查看时，`git switch --detach ta/main` 也始终安全（detached HEAD
+  不占用 `refs/heads/ta/main`，不会被自动刷新）。
+
+## 2.4 需求切片与合规门
+
+assistant 在 plan 之后调用 requirements 提取模型，把原始 TASK 和启用节点的
+`NODE_PROMPT` 拆成结构化条目：
+
+- `kind`：HARD / SOURCE / FACTUAL / FORMAT / FORBIDDEN / ACCEPTANCE；
+- `hard`、`scope`/`agents`、`source`；
+- 保存到 `run_dir/requirements.json`，每个新输入由 service 重置；
+- 实现任务带对应 agent 的 requirements digest；互评同时看双方 digest；judge
+  看原始 TASK + 双方 digest；
+- promote 前执行 `compliance_check`：HARD 失败 → `requirements_failed`，不合并，
+  合规意见写入双方 `PEER_FEEDBACK`，下一轮继续；clean-side/solo 也要过这一步。
+
+`requirements_failed` 可重试，不会被当作基础设施 fatal；连续 `idle_limit` 次
+没有合并才停止。这样用户要求（例如指定来源、客观真实性、单文件格式、禁止项）
+不会只停留在一次性 plan 或实现提示词里。
+
+### 2.5 合并冲突处理
+
+候选冲突是候选级问题，不是 Duel 级基础设施故障：
+
+- 每个批次开始前，assistant 先对候选做 best-effort `workspace_sync`；冲突时用 `-X ours` 自动合并（保留候选侧冲突块），让候选继续可 promote；
+- winner 的 integration merge 冲突时，`project_promote` 自动 abort 后用 `-X theirs` 重试（候选侧胜出冲突块）；如果仍失败，再尝试 `-X ours`（主线侧保留冲突块），让非冲突内容继续合并；成功则继续 gate/CAS；
+- 仍无法自动合并（例如特殊文件类型）才返回 `merge_conflict`，assistant 自动尝试另一候选一次（先过它的 compliance）；
+- 两侧都失败时，不设置 fatal，把 `MERGE_CONFLICT` 追加到双方 `PEER_FEEDBACK`；
+- 该批次计入 idle；默认 `idle_limit=0` 表示无限，正数才在连续无更新后停止；
+- 失败时 integration merge 已 abort，主线不变；候选 commit 保留，下一轮可继续或人工解决。
+
+## 3. promote 失败原因表
+
+`project_promote` 返回 `{ok, reason, error, before, after, tag}`。常见 reason：
+
+| reason | 含义 | 处理 |
+|---|---|---|
+| `no_changes` | 候选工作区干净，没有可提交内容 | 合法的 idle，等待下一批 |
+| `mainline_view_dirty` | 某个 `ta/main` 视图有 tracked 未提交修改 | commit、`git stash -u`，或把该 worktree 切到别的分支 |
+| `mainline_view_blocked` | 新主线要新增的路径与视图中的 untracked/ignored 文件冲突 | 移走/重命名该文件后重试 |
+| `mainline_view_unreadable` | `git worktree list` / `git status` / 视图身份检查失败 | 看 `error`；修复 git 状态后重试 |
+| `mainline_view_operation` | 视图中存在 index.lock、merge/rebase/cherry-pick/revert/bisect 等未完成操作 | 完成或 abort 该操作；删除残留 index.lock 后重试 |
+| `mainline_view_internal` | 候选/integration 等内部 worktree 被切到了 `ta/main` | 把该内部 worktree 切回自己的分支；不要把 agent 工作区当视图 |
+| `mainline_view_refresh_failed` | CAS 已成功，但视图 `read-tree` 失败 | 主线已前进；按 `error` 中的命令修复视图后继续 |
+| `mainline_moved` | CAS 失败且主线已被其他操作推进 | 重新读取主线后重试 |
+| `mainline_update_failed` | CAS 失败但主线未变（ref 锁/权限/hook 等） | 看 `error`；修复后重试 |
+| `mainline_unresolved` | 无法解析主线 ref | 检查仓库/mainline 配置 |
+| `candidate_unreadable` | 候选 worktree/状态无法读取 | 检查候选 worktree 和 git 状态 |
+| `commit_failed` | git commit 失败（身份、钩子、权限等） | 看 `error`；修复后重试 |
+| `integration_failed` | integration worktree 创建/reset 失败 | 检查 `.turbo-agent/duel/worktrees/integration` |
+| `merge_conflict` | 自动 `-X theirs` 后仍无法合并 | 尝试另一候选；两侧都失败则写回 feedback、继续下一轮，不立即 fatal |
+| `gate_failed` | 合并后 gate 命令失败 | 看 `error` 中的 gate 输出 |
+| `mainline_checked_out` | **旧版**行为，当前代码不再返回 | 升级客户端；旧版需要把 worktree 切回非 mainline 分支 |
+
+视图刷新失败时 `ok=false`、`reason=mainline_view_refresh_failed`，但
+`after`/`tag` 仍然有效（主线已经前进）。这是唯一一种失败但 `after` 非空的
+情况；脚本会把它当作硬错误停止，修复视图后再继续。
+
+## 4. 如何查看、确认与恢复
+
+### 4.1 查看主线
+
+干净工作区直接切：
+
+```bat
+cd /d D:\models\qwen4-35b-a3b\workspace
+git switch ta/main
+```
+
+之后每次 promote 成功，工作区会自动更新到新主线。如果只想看某个历史快照、
+不想让后台更新文件，用 detached：
+
+```bat
+git switch --detach ta/main
+```
+
+也可以完全不切换：
+
+```bat
+git show ta/main:voxel-pagoda-garden.html
+git log --oneline ta/main
+```
+
+### 4.2 确认状态
+
+```bat
+cd /d D:\models\qwen4-35b-a3b\workspace
+git worktree list
+git status --short --untracked-files=no
+git reflog --date=iso -10
+git log --oneline --all --decorate -20
+```
+
+如果 `git status` 在 `ta/main` 视图里显示 tracked 修改，promote 会返回
+`mainline_view_dirty`，直到你 commit/stash/切换分支。
+
+### 4.3 恢复
+
+- **视图 dirty**：先 `git stash -u`（或 commit、或 `git switch master`），
+  再重新提交任务。
+- **视图有未完成操作（`mainline_view_operation`）**：完成或 `--abort` 当前
+  merge/rebase/cherry-pick/revert/bisect；如果是残留的 `.git/index.lock`，
+  确认没有其他 git 进程后删除。
+- **内部 worktree 占用主线（`mainline_view_internal`）**：把该候选/
+  integration worktree 切回它自己的分支；不要让 agent 工作区 checkout
+  `ta/main`。
+- **视图路径冲突**：把 `error` 里指出的 untracked/ignored 文件移走/改名，
+  再重试。
+- **`mainline_update_failed`**：主线没有移动，通常是 ref 锁/权限/hook 问题；
+  看 `error`，修复后重试。
+- **刷新失败（`mainline_view_refresh_failed`）**：主线已经前进，视图暂时
+  落后。按日志中的命令执行（把 `<before>`/`<after>` 换成实际 hash）：
+
+  ```bat
+  git -C "<view-path>" read-tree -u -m <before> <after>
+  ```
+
+  不要用 `git reset --hard` 修复：它可能覆盖 untracked 文件。修复后再继续。
+- 如果旧版已经因为 `mainline_checked_out` 退出：把根工作区切回 `master`
+  后重新输入任务；候选 worktree 中的 staged 改动会保留。
+
+**视图 worktree 不要是 turbo-agent 的安装目录**：自动刷新会改写其中的
+tracked 文件，虽然不会覆盖 untracked，但运行中的 exe/脚本不应放在被反复
+checkout 的目录里。
+
+## 5. 实现变更
+
+C++（`src/app/duel_project.cpp`）：
+
+- 解析 `git worktree list --porcelain` 的完整块，识别 checkout 着
+  `refs/heads/ta/main` 的 worktree，跳过 prunable；
+- 提交前和 CAS 前各检查一次视图：路径/仓库身份、symbolic HEAD、
+  index.lock/未完成操作、tracked 修改；CAS 前还检查新增/重命名/类型变更路径
+  是否与视图中的 untracked/ignored 文件（含 dangling symlink）冲突；
+- 候选的 `no_changes` 改为基于 `before...HEAD` 的候选侧 diff，并在候选已
+  commit（上一次 promote 在 commit 后失败）时复用 HEAD，避免候选被误判为
+  `no_changes` 而“卡住”；`is_clean` 显式使用 `--untracked-files=normal`；
+- CAS 成功后用 `read-tree -u -m` 刷新视图；刷新失败返回 false +
+  `mainline_view_refresh_failed`，但保留已推进的 `after`/`tag`；
+- 原因名：`mainline_view_dirty`、`mainline_view_blocked`、
+  `mainline_view_unreadable`、`mainline_view_operation`、
+  `mainline_view_internal`、`mainline_view_refresh_failed`、
+  `mainline_update_failed`；另有非 git 的 `requirements_failed`
+  （合规失败、可重试）；旧名 `mainline_checked_out` 仅用于兼容历史日志。
+- `RequirementStore`：`run_dir/requirements.json`，按 agent scope 过滤并生成
+  digest；assistant 通过 `requirements_import/for/digest` 使用。
+- `BlueprintNode` 增加 `enabled`/`caps`/`requirements`；`slot_add`/`slot_remove`/
+  `agent_remove` 提供动态槽位与节点生命周期（remove 默认 drain）。
+
+脚本（`scripts/duel/assistant.nl`）：
+
+- `pair` / `solo` 日志打印 `reason` 和 `error`；
+- 非 `no_changes` 失败发出 `promote_error` 并停止，不计入 idle；
+- 候选同步 best-effort，失败不再 `reset`，避免丢弃候选未提交的改动；
+- 互评前直接对当前主线求 diff。
+
+网页（`src/app/blueprint.cpp`）：
+
+- `promote_error` 显示到 assistant 节点与详情面板。
+
+## 6. 相关代码与验证
+
+- `scripts/duel/assistant.nl`：主循环、配对、`idle_limit`、promote 调用。
+- `src/app/duel_project.cpp`：`promote()` 的 git 事务、主线视图检查与刷新。
+- `src/workspace/git_repo.cpp`：`is_clean`、`commit_all`、`merge`。
+- `tests/say_tests.cpp`：干净视图 refresh、dirty 视图拒绝、untracked 冲突拒绝、
+  SayDuelService 端到端视图 promote。
+- `docs/SAY-RUNTIME.md`：Duel 脚本绑定与整体流程。

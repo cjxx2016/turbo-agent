@@ -43,7 +43,7 @@ start(task)
     context_create("work")
     context_create("review")
 
-    if host_call("str_contains", task, "REVIEW:")
+    if host_call("str_find", task, "REVIEW:") == 0
         log("{{AGENT}}: cross-review")
         let lens = "general correctness"
         if "{{ROLE}}" == "architect"

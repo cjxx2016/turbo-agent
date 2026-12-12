@@ -39,6 +39,7 @@ src/
   workspace/         git worktree 生命周期；GitRepo 结构化 git 事务
   slot.h             旧插槽框架草稿（新契约见 core/ + runtime/）
   ui/                TUI 显示层：输入、渲染、滚动、diff、审批弹窗
+  web/blueprint.html 3 槽迭代的网页蓝图控制台（单文件，无外部依赖）
   httplib.h          cpp-httplib（header-only）
   json.hpp           nlohmann/json（header-only）
 ```
@@ -97,8 +98,39 @@ integration merge、mainline CAS 和 tag。
 编排策略全部在 `scripts/duel/*.nl`：assistant 先 `project_bootstrap`（非 git
 目录自动 `git init`，无 commit 时把现有文件提交为初始 commit，空目录用
 `--allow-empty`），再按角色生成 3 份开发脚本、分配工作区。轮次没有固定上限，
-只有连续若干批没有任何候选更新（`idle_limit`）或用户停止时才结束。`__tick__`
-返回进度。C++ 只暴露无策略的项目、工作区、槽位、上下文和字符串原语。
+只有连续若干批没有任何候选更新（`idle_limit`，默认 0：只由 `/stop` 结束；正数表示连续多少批无更新后停止）或用户停止时才结束。
+`__tick__` 返回进度。C++ 只暴露无策略的项目、工作区、槽位、上下文和字符串
+原语。
+
+候选合并冲突不再立即终止 Duel：批次开始前先 best-effort 同步主线，候选侧冲突用 `-X ours` 自动合并；winner 的 integration 冲突用 `-X theirs` 自动合并（候选侧胜出），仍失败再尝试 `-X ours`（主线侧保留冲突块）；仍失败才尝试另一候选，两侧都失败则写回 MERGE_CONFLICT feedback 并继续下一轮。
+
+assistant 在 plan 之后把用户要求抽取成结构化 REQUIREMENTS（HARD/SOURCE/
+FACTUAL/FORMAT/FORBIDDEN/ACCEPTANCE，带全局或节点 scope），保存在
+`run_dir/requirements.json`。实现、互评、judge 都引用对应 agent 的稳定
+digest；judge 看到原始 TASK 和双方 requirements；promote 前执行合规检查，
+HARD 失败不合并并把意见反馈到下一轮（clean-side/solo 也检查）。这样后续迭代
+不会被评审反馈带偏。
+
+蓝图节点可以声明 `caps`（模型/工具/vision/上下文/网络等能力要求）；assistant
+可用 `slot_add` 动态增加 local/network model slot，`slot_remove` 默认 drain
+等待当前任务完成，`agent_remove` 删除节点对应 agent。N 个 agent 共享 M 个 slot
+时由 SlotManager 排队，新增 slot 会唤醒等待者；脚本在下一次运行/下一批热
+更新，运行中的调用不会被中断。
+
+Duel 运行期间可以把任意**干净**的 worktree 切到 `ta/main` 作为主线视图：
+promote 成功后会把该 worktree 同步到新主线（`read-tree`，保留 untracked/
+ignored 文件；新增路径冲突会拒绝并返回 `mainline_view_blocked`）。如果视图有
+未提交的 tracked 修改，promote 返回 `mainline_view_dirty`；存在 index.lock/
+未完成 merge、rebase 等操作时返回 `mainline_view_operation`。先 commit/stash、
+完成或 abort 操作，或切回 `master`；视图刷新失败时主线仍然前进，但 promote 返回
+`mainline_view_refresh_failed`（`after`/`tag` 有效），修复视图后再继续。只想只读查看时，`git switch --detach ta/main` 也始终安全。`project_promote` 的失败原因、本次只迭代 2 轮的定位与
+恢复步骤见 [`docs/DUEL-ROUNDS.md`](docs/DUEL-ROUNDS.md)。
+
+终端里按 **Ctrl+G** 打开本地网页蓝图控制台：展示 assistant / dev / mainline
+节点与派发、两两互评、合并、同步边；节点卡片显示当前环节和输出摘要。点击节点
+可编辑标题、角色、槽位、节点提示词和 NL 脚本，也可添加/删除节点。蓝图保存在
+`run_dir/blueprint.json`，assistant 在下一批开始重新读取并 `agent_reload`，
+因此改动在下一步生效。页面资源在 `web/blueprint.html`。
 
 ```bat
 turbo-agent --duel --duel-repo D:\work\project ^
@@ -310,6 +342,7 @@ HTTP 退避重试、预算耗尽强制收尾，以及 `AGENTS.md`/`CLAUDE.md` �
 - 独立输入框，支持多行输入、历史记录和斜线命令；
 - 正文、思考、工具、成功/警告/错误分色；
 - 思考内容可 `Ctrl+O` 展开/收起，并在最新输出下方保留一行空行；
+- 3 槽迭代模式下 `Ctrl+G` 打开网页蓝图控制台（节点、边、提示词/脚本编辑）；
 - 状态行上下各固定一行空行；
 - 工具调用和文件 diff 显示前保留一行空行；
 - 鼠标滚轮、`PageUp`/`PageDown` 回滚历史；右侧显示应用内滚动条，位置与滚轮同步，

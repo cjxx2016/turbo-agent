@@ -1,6 +1,8 @@
 #include "say_duel_service.h"
 
+#include "blueprint.h"
 #include "duel_project.h"
+#include "requirement_store.h"
 
 #include <chrono>
 #include <filesystem>
@@ -54,11 +56,20 @@ nlohmann::json status_json(DuelProject & project) {
 
 struct SayDuelService::Impl {
     Impl(say::Runtime & runtime, std::string scripts, std::string run, int tick,
-         DuelProject * project)
+         DuelProject * project, BlueprintStore * blueprint)
         : runtime_(runtime), script_dir_(std::move(scripts)),
-          run_dir_(std::move(run)), tick_ms_(tick), project_(project) {
+          run_dir_(std::move(run)), tick_ms_(tick), project_(project),
+          blueprint_(blueprint) {
         std::error_code ec;
         std::filesystem::create_directories(std::filesystem::u8path(run_dir_), ec);
+        if (!blueprint_) {
+            owned_blueprint_ =
+                std::make_unique<BlueprintStore>(run_dir_, script_dir_);
+            std::string bp_err;
+            owned_blueprint_->load(bp_err);
+            blueprint_ = owned_blueprint_.get();
+        }
+        requirements_ = std::make_unique<RequirementStore>(run_dir_);
     }
 
     ~Impl() { stop(); }
@@ -71,6 +82,151 @@ struct SayDuelService::Impl {
     }
 
     void bind_hosts() {
+        runtime_.bind_host("blueprint_nodes",
+            [this](const nlohmann::json &) {
+                return blueprint_ ? blueprint_->nodes_json()
+                                  : nlohmann::json::array();
+            });
+        runtime_.bind_host("node_prompt",
+            [this](const nlohmann::json & args) {
+                return nlohmann::json(
+                    blueprint_ ? blueprint_->node_prompt(arg_string(args, 0))
+                               : std::string());
+            });
+        runtime_.bind_host("blueprint_has",
+            [this](const nlohmann::json & args) {
+                return nlohmann::json(
+                    blueprint_ && blueprint_->has(arg_string(args, 0)));
+            });
+        runtime_.bind_host("blueprint_add",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const bool ok = blueprint_ &&
+                                args.is_array() && !args.empty() &&
+                                blueprint_->add_node(args[0], err);
+                return nlohmann::json({{"ok", ok}, {"error", err}});
+            });
+        runtime_.bind_host("blueprint_update",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const bool ok = blueprint_ && args.is_array() &&
+                                args.size() >= 2 &&
+                                blueprint_->update_node(
+                                    arg_string(args, 0), args[1], err);
+                return nlohmann::json({{"ok", ok}, {"error", err}});
+            });
+        runtime_.bind_host("blueprint_remove",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const bool ok = blueprint_ &&
+                                blueprint_->remove_node(
+                                    arg_string(args, 0), err);
+                return nlohmann::json({{"ok", ok}, {"error", err}});
+            });
+        runtime_.bind_host("requirements_reset",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const bool ok = requirements_ &&
+                                requirements_->reset(arg_string(args, 0), err);
+                return nlohmann::json({{"ok", ok},
+                                       {"count", requirements_
+                                                     ? requirements_->count()
+                                                     : 0},
+                                       {"error", err}});
+            });
+        runtime_.bind_host("requirements_import",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const int count = requirements_
+                                      ? requirements_->import_json(
+                                            arg_string(args, 0), err)
+                                      : 0;
+                return nlohmann::json({{"count", count}, {"error", err}});
+            });
+        runtime_.bind_host("requirements_list",
+            [this](const nlohmann::json &) {
+                return requirements_ ? requirements_->list_json()
+                                     : nlohmann::json::array();
+            });
+        runtime_.bind_host("requirements_for",
+            [this](const nlohmann::json & args) {
+                return requirements_
+                           ? requirements_->for_agent(arg_string(args, 0))
+                           : nlohmann::json::array();
+            });
+        runtime_.bind_host("requirements_digest",
+            [this](const nlohmann::json & args) {
+                return nlohmann::json(
+                    requirements_ ? requirements_->digest(arg_string(args, 0))
+                                  : std::string());
+            });
+        runtime_.bind_host("requirements_digest_all",
+            [this](const nlohmann::json &) {
+                return nlohmann::json(
+                    requirements_ ? requirements_->digest_all()
+                                  : std::string());
+            });
+        runtime_.bind_host("requirements_count",
+            [this](const nlohmann::json &) {
+                return nlohmann::json(requirements_ ? requirements_->count()
+                                                    : 0);
+            });
+        runtime_.bind_host("idle_limit",
+            [this](const nlohmann::json &) {
+                return nlohmann::json(idle_limit_);
+            });
+        auto slot_spec = [](const nlohmann::json & args,
+                            nlohmann::json & spec, std::string & err) {
+            if (!args.is_array() || args.empty()) {
+                err = "slot spec is missing";
+                return false;
+            }
+            // Accept a JSON object or a JSON string. The string form keeps the
+            // NLSay host_call boundary simple for dynamic scripts.
+            if (args[0].is_object()) {
+                spec = args[0];
+                err.clear();
+                return true;
+            }
+            if (args[0].is_string()) {
+                spec = nlohmann::json::parse(args[0].get<std::string>(),
+                                             nullptr, false);
+                if (spec.is_discarded() || !spec.is_object()) {
+                    err = "slot spec string is not a JSON object";
+                    return false;
+                }
+                err.clear();
+                return true;
+            }
+            err = "slot spec must be an object or JSON string";
+            return false;
+        };
+        runtime_.bind_host("slot_add",
+            [this, slot_spec](const nlohmann::json & args) {
+                if (!slot_factory_) return nlohmann::json("error: no slot factory");
+                nlohmann::json spec;
+                std::string err;
+                if (!slot_spec(args, spec, err)) {
+                    return nlohmann::json("error: " + err);
+                }
+                if (!slot_factory_(spec, err)) {
+                    return nlohmann::json("error: " + err);
+                }
+                return nlohmann::json("ok");
+            });
+        runtime_.bind_host("slot_update",
+            [this, slot_spec](const nlohmann::json & args) {
+                if (!slot_factory_) return nlohmann::json("error: no slot factory");
+                nlohmann::json spec;
+                std::string err;
+                if (!slot_spec(args, spec, err)) {
+                    return nlohmann::json("error: " + err);
+                }
+                if (!slot_factory_(spec, err)) {
+                    return nlohmann::json("error: " + err);
+                }
+                return nlohmann::json("ok");
+            });
         runtime_.bind_host("project_bootstrap",
             [this](const nlohmann::json &) {
                 std::string err;
@@ -113,11 +269,14 @@ struct SayDuelService::Impl {
         runtime_.bind_host("workspace_sync",
             [this](const nlohmann::json & args) {
                 bool conflict = false;
+                bool auto_merged = false;
                 std::string err;
                 const bool ok = project().sync_workspace(
-                    arg_string(args, 0), conflict, err);
-                return nlohmann::json(
-                    {{"ok", ok}, {"conflict", conflict}, {"error", err}});
+                    arg_string(args, 0), conflict, err, &auto_merged);
+                return nlohmann::json({{"ok", ok},
+                                       {"conflict", conflict},
+                                       {"auto_merged", auto_merged},
+                                       {"error", err}});
             });
 
         runtime_.bind_host("workspace_reset",
@@ -163,14 +322,17 @@ struct SayDuelService::Impl {
                 std::string tag;
                 std::string reason;
                 std::string err;
+                bool auto_merged = false;
                 const bool ok = project().promote(agent, round, message, before,
-                                                  after, tag, reason, err);
+                                                  after, tag, reason, err,
+                                                  &auto_merged);
                 return nlohmann::json({{"ok", ok},
                                        {"reason", reason},
                                        {"error", err},
                                        {"before", before},
                                        {"after", after},
-                                       {"tag", tag}});
+                                       {"tag", tag},
+                                       {"auto_merged", auto_merged}});
             });
 
         runtime_.bind_host("project_status",
@@ -292,6 +454,11 @@ struct SayDuelService::Impl {
     std::string run_dir_;
     int tick_ms_ = 5000;
     DuelProject * project_ = nullptr;
+    BlueprintStore * blueprint_ = nullptr;
+    std::unique_ptr<BlueprintStore> owned_blueprint_;
+    std::unique_ptr<RequirementStore> requirements_;
+    SayDuelService::SlotFactory slot_factory_;
+    int idle_limit_ = 0;
     std::atomic<bool> loaded_{false};
     std::atomic<bool> running_{false};
     std::thread worker_;
@@ -299,9 +466,10 @@ struct SayDuelService::Impl {
 
 SayDuelService::SayDuelService(say::Runtime & runtime, std::string script_dir,
                                std::string run_dir, int tick_ms,
-                               DuelProject * project)
+                               DuelProject * project, BlueprintStore * blueprint)
     : impl_(std::make_unique<Impl>(runtime, std::move(script_dir),
-                                   std::move(run_dir), tick_ms, project)) {}
+                                   std::move(run_dir), tick_ms, project,
+                                   blueprint)) {}
 
 SayDuelService::~SayDuelService() = default;
 
@@ -320,6 +488,9 @@ bool SayDuelService::load(std::string & err) {
     if (!err.empty()) {
         return false;
     }
+    if (!impl_->requirements_->load(err)) {
+        return false;
+    }
     impl_->bind_hosts();
     if (!impl_->runtime_.add_agent("assistant", source,
                                    assistant_path.u8string(), err)) {
@@ -336,6 +507,9 @@ bool SayDuelService::submit(const std::string & input, std::string & out,
         return false;
     }
     try {
+        if (!impl_->requirements_->reset(input, err)) {
+            return false;
+        }
         out = impl_->runtime_.run_agent("assistant", input);
         err.clear();
         return true;
@@ -363,6 +537,24 @@ bool SayDuelService::loaded() const {
 
 const std::string & SayDuelService::run_dir() const {
     return impl_->run_dir_;
+}
+
+void SayDuelService::set_slot_factory(SlotFactory factory) {
+    impl_->slot_factory_ = std::move(factory);
+}
+
+void SayDuelService::set_idle_limit(int limit) {
+    impl_->idle_limit_ = limit > 0 ? limit : 0;
+}
+
+nlohmann::json SayDuelService::requirements_state() const {
+    return {
+        {"count", impl_->requirements_ ? impl_->requirements_->count() : 0},
+        {"task", impl_->requirements_ ? impl_->requirements_->task()
+                                      : std::string()},
+        {"items", impl_->requirements_ ? impl_->requirements_->list_json()
+                                       : nlohmann::json::array()},
+    };
 }
 
 } // namespace app

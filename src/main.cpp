@@ -529,6 +529,21 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     });
     std::unique_ptr<app::TaskExecutor> executor = std::move(mode_executor);
     ui.set_cancel_handler([&executor]() { executor->cancel(); });
+    ui.set_web_console_handler([mode]() -> std::string {
+        std::string url;
+        std::string err;
+        if (!mode->open_web_console(url, err)) {
+            return "网页控制台不可用: " + err;
+        }
+        const int n = MultiByteToWideChar(CP_UTF8, 0, url.data(),
+                                          (int) url.size(), nullptr, 0);
+        std::wstring wide((size_t) n, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, url.data(), (int) url.size(), wide.data(),
+                            n);
+        ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr,
+                      SW_SHOWNORMAL);
+        return "网页蓝图控制台: " + url + "（Ctrl+G 可再次打开）";
+    });
     ui.show_system(banner, false);
 
     ReplServices svc;
@@ -1164,8 +1179,9 @@ int main(int argc, char ** argv) {
     if (warmup_enabled && task.empty() && server_healthy) {
         banner << "prompt cache: warming system+tools in background\n";
     }
-    banner << "输入任务；Ctrl+J/Shift+Enter 换行；/ 命令；Ctrl+O 收起思考；滚轮/PageUp 回滚；"
-              "Shift+拖动选择；Ctrl+Y/F2 复制全文；Ctrl+D 退出";
+    banner << "输入任务；Ctrl+J/Shift+Enter 换行；/ 命令；Ctrl+O 收起思考；"
+              "Ctrl+G 网页蓝图；滚轮/PageUp 回滚；Shift+拖动选择；"
+              "Ctrl+Y/F2 复制全文；Ctrl+D 退出";
 
     if (use_tui) {
         ui::AgentUiOptions uo;

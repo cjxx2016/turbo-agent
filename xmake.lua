@@ -90,7 +90,8 @@ target("turbo-agent")
     add_deps("ta-core", "ta-presentation", "ta-orchestration",
              "ta-runtime", "ta-workspace", "ta-persistence", "ta-say")
     if is_plat("windows") then
-        add_syslinks("winhttp", "shell32", "ole32", "gdiplus", "gdi32", "user32")
+        add_syslinks("winhttp", "shell32", "ole32", "gdiplus", "gdi32",
+                     "user32", "ws2_32")
     end
 
 -- renderer-independent unit tests (xmake build ui-tests)
@@ -242,11 +243,12 @@ target("say-tests")
     set_default(false)
     add_files("tests/say_tests.cpp", "src/app/say_task_executor.cpp",
               "src/app/say_duel_service.cpp", "src/app/duel_project.cpp",
+              "src/app/blueprint.cpp", "src/app/requirement_store.cpp",
               "src/tools.cpp", "src/http.cpp")
     add_deps("ta-say", "ta-workspace")
     add_includedirs("src", "tests")
     if is_plat("windows") then
-        add_syslinks("winhttp")
+        add_syslinks("winhttp", "ws2_32")
     end
 
 -- end-to-end duel: real local Agent slots (yolo), git worktrees/merge/CAS,
@@ -260,6 +262,7 @@ target("duel-agent-tests")
               "src/app/say_duel_service.cpp",
               "src/app/say_duel_runtime.cpp",
               "src/app/mode_task_executor.cpp",
+              "src/app/blueprint.cpp", "src/app/requirement_store.cpp",
               "src/runtime/agent_session.cpp",
               "src/context.cpp", "src/context/store.cpp",
               "src/agent.cpp", "src/agent_chat.cpp", "src/agent_fast.cpp",

@@ -54,17 +54,27 @@ public:
 
     // Commits the candidate, merges it in an integration worktree, runs the
     // gate commands, updates mainline by compare-and-swap, and tags the merge.
+    // A candidate/mainline merge conflict is retried with "-X theirs" so the
+    // reviewed candidate can still advance mainline; `auto_merged` reports it.
     // Returns false with reason "no_changes" when the candidate is clean; other
-    // failures fill `err` and reason. Does NOT sync other candidates.
+    // failures fill `err` and reason. A clean worktree that has mainline
+    // checked out is a supported "mainline view": after the CAS it is advanced
+    // with read-tree. A dirty view returns "mainline_view_dirty"; an added path
+    // colliding with an untracked/ignored view path returns
+    // "mainline_view_blocked"; an unreadable view returns
+    // "mainline_view_unreadable". If the view refresh itself fails after the
+    // ref has moved, promote returns false with reason
+    // "mainline_view_refresh_failed" but still fills `after`/`tag` (mainline
+    // did advance). Does NOT sync other candidates.
     bool promote(const std::string & agent_id, int round,
                  const std::string & message, std::string & before,
                  std::string & after, std::string & tag, std::string & reason,
-                 std::string & err);
+                 std::string & err, bool * auto_merged = nullptr);
 
     // Merge mainline into a candidate worktree. `conflict` is true when the
     // merge failed and was aborted.
     bool sync_workspace(const std::string & agent_id, bool & conflict,
-                        std::string & err);
+                        std::string & err, bool * auto_merged = nullptr);
     // Hard reset a candidate to mainline and remove untracked files.
     bool reset_workspace(const std::string & agent_id, std::string & err);
 
