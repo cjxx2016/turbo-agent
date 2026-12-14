@@ -129,7 +129,7 @@ runtime.set_event_sink([](const nlohmann::json& event) { /* web/UI later */ });
 std::string answer = runtime.run_agent("reviewer", prompt);
 ```
 
-多个 agent 各自持有独立 `BasicEnvironment`；每个命名 context 在 `LocalAgentSlot` 中有独立的模型会话（`agent@context`），因此 work/self-review/cross-review 不会互相污染。`SlotManager` 负责可用性/互斥/排队。
+多个 agent 各自持有独立 `BasicEnvironment`；每个命名 context 在 `LocalAgentSlot` 中有独立的模型会话（`agent@context`），因此 work/cross-review 不会互相污染。`SlotManager` 负责可用性/互斥/排队。
 
 ## 热加载
 
@@ -147,9 +147,9 @@ std::string answer = runtime.run_agent("reviewer", prompt);
   worktree 中综合 A/B/主线、提交并验证、同步候选、响应 `__tick__`。
 - **3 个 developer**（`developer.nl` 模板 + `{{AGENT}}/{{ROLE}}` 替换）不是三种
   固定职能，而是三个实现视角（architect / minimalist / detailer）。身份由
-  context 决定：`work` = 功能开发者，`review` = 校验者，`self` = 自检；
-  `{{ROLE}}` 只影响实现策略和 review lens，不会把节点变成纯验证员或另一种交付物。
-- 每个 developer 有 `work` / `review` / `self` 三个 context；assistant 有
+  context 决定：`work` = 功能开发者，`review` = 校验者；没有独立自评环节，
+  互评就是第一次外部评估；`{{ROLE}}` 只影响实现策略和 review lens，不会把节点变成纯验证员或另一种交付物。
+- 每个 developer 有 `work` / `review` 两个 context；assistant 有
   `plan` / `requirements` / `synthesize` / `compliance` / `verify` / `default`。
   `LocalAgentSlot` 按 `agent@context` 保存独立模型会话；workspace 也按 context
   解析，`assistant@synthesize` 编辑 synthesis worktree，而不是助理自己的 worktree。
@@ -160,7 +160,7 @@ std::string answer = runtime.run_agent("reviewer", prompt);
 - 两两互评后，assistant 用 `synthesize` context 在干净的 synthesis worktree
   （从当前主线 reset）中直接读取 A/B worktree、diff、review、主线、TASK/PLAN/
   requirements，合并双方优点、修复弱点、删除坏内容，生成一份新实现；不再用
-  git merge 选一个 winner。synthesis 必须输出 `SYNTHESIS=READY` 或 `SYNTHESIS=MAINLINE`；EVIDENCE
+  git merge 选一个 winner。synthesis 后由 pre-verify 做一次合并验收；synthesis 必须输出 `SYNTHESIS=READY` 或 `SYNTHESIS=MAINLINE`；EVIDENCE
   由独立 pre-verify 负责，synthesis 本身的证据是可选的。模型忘了标记时 assistant
   会追问一次协议行。
 - `project_synthesis_commit` 接受未提交编辑或模型自己提交的 commit，**不移动
@@ -171,8 +171,8 @@ std::string answer = runtime.run_agent("reviewer", prompt);
   `-X theirs/-X ours` 自动决定内容。
 - 实现并发运行：`task_start` 启动本批开发，`task_next` 按**完成顺序**逐个取回。
   最先完成的两个一到齐就立即互评，**不等第三个**；第三个继续跑，完成后再与下一批
-  第一个完成者配对。每完成一对：双方拿到 diff/文件清单 → 互评 →
-  assistant synthesis → compliance → pre-verify → CAS → post-verify →
+  第一个完成者配对。每完成一对：双方拿到 diff/文件清单 → 互评（只做 diff 级优缺点/增删改，
+  不读整文件、不跑浏览器）→ assistant synthesis → compliance → pre-verify → CAS → post-verify →
   `sync_pair` 只同步这一对（第三个仍在写它的 worktree，不能被碰）。
 - 轮次**没有固定上限**：`while 1` 持续配对，只有用户取消、`--duel-max-rounds N` / `--duel-target-promotions N`
   （测试/运维上限，0 = 无限）或连续 `idle_limit` 批没有主线更新时才结束。

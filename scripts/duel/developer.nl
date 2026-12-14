@@ -2,7 +2,7 @@
 // developer by replacing {{AGENT}} and {{ROLE}}.
 //
 // Each agent owns two NLSay contexts:
-//   work   - implementation and self-review conversation
+//   work   - implementation conversation
 //   review - cross-review conversation (kept separate so it stays critical)
 // Every model request acquires a slot, holds it while thinking, and releases
 // it after that single reply.
@@ -49,9 +49,12 @@ start(task)
         return host_call("str_substr", task, rpos + 6, rlen - rpos - 6)
     end
 
-    context_create("work")
-    context_create("review")
-    context_create("self")
+    let sid = host_call("submission_id")
+    let round = round_of(task)
+    let work_ctx = "work-" + sid
+    let review_ctx = "review-" + sid + "-" + round
+    context_create(work_ctx)
+    context_create(review_ctx)
 
     if host_call("str_find", task, "REVIEW:") == 0
         log("{{AGENT}}: cross-review")
@@ -71,15 +74,14 @@ start(task)
         if "{{ROLE}}" == "optimizer"
             lens = "performance, robustness, regressions"
         end
-        context_switch("review")
-        let verdict = ask("AGENT={{AGENT}} You are now the verifier for this pair, not the feature developer. REVIEW ONLY, do not edit files. Lens: " + lens + ". Compare your own candidate with the peer candidate and the acceptance criteria. Report BETTER=<what is better>, DEFICIENT=<what is missing>, WRONG=<what is incorrect>, REMOVE=<what should go>, MISSING=<not covered>, VERDICT=<KEEP|IMPROVE>.\n" + task)
-        context_switch("work")
+        context_switch(review_ctx)
+        let verdict = ask("AGENT={{AGENT}} You are now the verifier for this pair, not the feature developer. REVIEW ONLY, do not edit files. Use the provided diffs, file lists, and requirements; do not read whole files or run browser/commands; the independent pre-verify performs acceptance. One targeted check is allowed only if a requirement is ambiguous. Lens: " + lens + ". First judge whether the implementation achieves the core user goal stated by the TASK (not just checklist compliance), then the explicit requirements. Compare your own candidate with the peer candidate. Report BETTER=<what is better>, DEFICIENT=<what is missing>, WRONG=<what is incorrect>, REMOVE=<what should go>, MISSING=<not covered>, ADD=<what should be added>, MODIFY=<what should change>, VERDICT=<KEEP|IMPROVE>.\n" + task)
+        context_switch(work_ctx)
         return verdict
     end
 
-    context_switch("work")
+    context_switch(work_ctx)
     env_set("task", task)
-    let round = round_of(task)
     env_set("round", round)
     let round_note = ""
     if round != "0"
@@ -101,15 +103,9 @@ start(task)
         prep = ask("PREP {{AGENT}} IMPACT PLAN ONLY, no file edits. List the fewest files or functions to touch and what must not change.")
     end
     let status = host_call("project_status")
-    let impl = "AGENT={{AGENT}} round=" + round + "\nYou are the feature developer for this round; the perspective below is only an implementation lens, not a different job or deliverable.\nPERSPECTIVE={{ROLE}}\nSTRATEGY: " + strategy("{{ROLE}}") + "\nPREP:\n" + prep + "\nMAINLINE: " + status["mainline_commit"] + "\nROUND_NOTE: " + round_note + "\nTASK:\n" + task + "\nPREVIOUS_FEEDBACK:\n" + focus + "\nInspect the repository and the current mainline deliverable before editing. All enabled nodes target the same user-visible deliverable and acceptance criteria; choose your own implementation approach and file layout when the task permits, but do not replace the deliverable with a test harness, a partial fallback, or a different product. Make targeted improvements to the existing deliverable. If the file is large because it inlines a library, do not rewrite or re-read the library; locate and edit only the scene/app code. Honor every explicit constraint in TASK (for example: a single HTML file). For large outputs, use write_file and append_file in chunks; never emit a truncated tool call. Then verify the result with whatever commands, tests, browser checks, or tools you judge appropriate for this task, and fix what fails before finishing. Do not claim success without evidence. Do not commit; the assistant promotes the winner."
+    let impl = "AGENT={{AGENT}} round=" + round + "\nYou are the feature developer for this round; the perspective below is only an implementation lens, not a different job or deliverable.\nPERSPECTIVE={{ROLE}}\nSTRATEGY: " + strategy("{{ROLE}}") + "\nPREP:\n" + prep + "\nMAINLINE: " + status["mainline_commit"] + "\nROUND_NOTE: " + round_note + "\nTASK:\n" + task + "\nPREVIOUS_FEEDBACK:\n" + focus + "\nInspect the repository and the current mainline deliverable before editing. All enabled nodes target the same user-visible deliverable and acceptance criteria; choose your own implementation approach and file layout when the task permits, but do not replace the deliverable with a test harness, a partial fallback, or a different product. Make targeted improvements to the existing deliverable. If the file is large because it inlines a library, do not rewrite or re-read the library; locate and edit only the scene/app code. Honor every explicit constraint in TASK (for example: a single HTML file). For large outputs, use write_file and append_file in chunks; never emit a truncated tool call. After writing the deliverable, run at most one quick syntax/smoke check; do not run headless browser suites, long test loops, or repeated full-file reads. The independent pre-verify performs acceptance. Stop as soon as the deliverable is written and the quick check passes. Do not commit; the assistant promotes the winner."
     log("{{AGENT}}: implementing round " + round)
     let out = ask(impl)
-    log("{{AGENT}}: self-review")
-    context_switch("self")
-    let self = ask("AGENT={{AGENT}} VERIFIER CONTEXT. Self-check the implementation against the task. Report VERDICT=<KEEP|IMPROVE>, MISSING=<items>, RISK=<items>, SUMMARY=<one line>.\nTASK:\n" + task + "\nIMPLEMENTATION:\n" + out)
-    context_switch("work")
     env_set("last_impl", out)
-    env_set("last_review", self)
-    env_set("focus", self)
-    return "AGENT={{AGENT}} round=" + round + "\nIMPLEMENTATION:\n" + out + "\nSELF_REVIEW:\n" + self
+    return "AGENT={{AGENT}} round=" + round + "\nIMPLEMENTATION:\n" + out
 end
