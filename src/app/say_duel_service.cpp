@@ -184,6 +184,10 @@ struct SayDuelService::Impl {
             [this](const nlohmann::json &) {
                 return nlohmann::json(target_promotions_);
             });
+        runtime_.bind_host("submission_id",
+            [this](const nlohmann::json &) {
+                return nlohmann::json(submission_id_);
+            });
         auto slot_spec = [](const nlohmann::json & args,
                             nlohmann::json & spec, std::string & err) {
             if (!args.is_array() || args.empty()) {
@@ -552,6 +556,7 @@ struct SayDuelService::Impl {
     int idle_limit_ = 0;
     int max_rounds_ = 0;
     int target_promotions_ = 0;
+    unsigned long long submission_id_ = 0;
     std::atomic<bool> loaded_{false};
     std::atomic<bool> running_{false};
     std::thread worker_;
@@ -600,6 +605,7 @@ bool SayDuelService::submit(const std::string & input, std::string & out,
         return false;
     }
     try {
+        ++impl_->submission_id_;
         if (!impl_->requirements_->reset(input, err)) {
             return false;
         }

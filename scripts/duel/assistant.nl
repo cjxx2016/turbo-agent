@@ -11,12 +11,15 @@
 //     exact synthesis tree is checked by a verify agent before mainline moves
 //     and confirmed again after the CAS.
 // Developer identity is context-scoped: work = feature developer,
-// review = verifier, self = self-check. The node role is only a perspective.
+// review = verifier. The node role is only a perspective.
 // There is no fixed round cap. The loop stops only when several consecutive
 // batches produce no change (or the user cancels); idle_limit and the role
 // table below are editable without touching C++.
 
 start(input)
+    let sid = host_call("submission_id")
+    env_set("sid", sid)
+
     func ensure_workspace(id)
         let ws_info = host_call("workspace_alloc", id)
         return ws_info["path"]
@@ -46,6 +49,7 @@ start(input)
 
     func dev_task(task_text, node_id, peer_text, round_value)
         return "IMPL:\n" + task_text +
+            "\nCORE_GOAL:\n" + env_get("core_goal") +
             "\nNODE_PROMPT:\n" + host_call("node_prompt", node_id) +
             "\nREQUIREMENTS:\n" + host_call("requirements_digest", node_id) +
             "\nPEER_FEEDBACK:\n" + peer_text +
@@ -90,20 +94,22 @@ start(input)
         return prefix +
             ". The previous mainline is " + before +
             "; the proposed/new mainline is " + after +
-            ". Inspect the actual tree and all current candidate worktrees; run whatever commands, tests, browser checks, or other tools you judge necessary. Keep each command bounded (set timeout_sec) and do not start background servers or pipelines that keep stdin open. Compare it with the previous mainline and every candidate. For each concrete check write a line EVIDENCE=<command or inspection> => <observed result>. Reject it unless it is clearly better than the previous mainline in at least one concrete, verifiable dimension (new feature, fixed defect, stronger validation, passing new tests, measurable performance/accessibility); equality or cosmetic-only changes are not enough. If it is not clearly the best current implementation, or it does not actually work, reject it. End with exactly VERDICT=KEEP or VERDICT=ROLLBACK." +
+            ". Inspect the actual tree and all current candidate worktrees; run the checks/tests you judge necessary, but consolidate them into one acceptance run rather than separate calls per requirement. Keep each command bounded (set timeout_sec) and do not start background servers or pipelines that keep stdin open. Compare it with the previous mainline and every candidate. For each concrete check write a line EVIDENCE=<command or inspection> => <observed result>. Reject it unless it is clearly better than the previous mainline in at least one concrete, verifiable dimension (new feature, fixed defect, stronger validation, passing new tests, measurable performance/accessibility); equality or cosmetic-only changes are not enough. If it is not clearly the best current implementation, or it does not actually work, reject it. End with exactly VERDICT=KEEP or VERDICT=ROLLBACK." +
+            "\nCORE_GOAL:\n" + env_get("core_goal") +
             "\nTASK:\n" + task_text +
             "\nPLAN:\n" + plan_text +
             "\nREQUIREMENTS:\n" + req
     end
 
     func verify_mainline(before, after, candidate, plan_text, task_text, review_round)
+        let sid = env_get("sid")
         let status = host_call("project_status")
         let repo = status["repo"]
         let prefix = "POST-MERGE VERIFY. Candidate " + candidate +
             " was promoted from " + before + " to " + after +
             " on mainline in " + repo
         let vprompt = verify_prompt(prefix, before, after, plan_text, task_text)
-        let verdict = ask_slot(vprompt, "verify-post-" + review_round)
+        let verdict = ask_slot(vprompt, "verify-post-" + sid + "-" + review_round)
         if verdict_is_keep(verdict) == 1
             return {"rollback": 0, "text": verdict}
         end
@@ -111,6 +117,7 @@ start(input)
     end
 
     func verify_proposal(proposal, candidate, plan_text, task_text, review_round)
+        let sid = env_get("sid")
         let before = proposal["before"]
         let merge_commit = proposal["merge_commit"]
         let integration = proposal["integration"]
@@ -119,7 +126,7 @@ start(input)
             " and would be committed as " + merge_commit +
             " from mainline " + before
         let vprompt = verify_prompt(prefix, before, merge_commit, plan_text, task_text)
-        let verdict = ask_slot(vprompt, "verify-pre-" + review_round)
+        let verdict = ask_slot(vprompt, "verify-pre-" + sid + "-" + review_round)
         if verdict_is_keep(verdict) == 1
             return {"keep": 1, "text": verdict}
         end
@@ -152,6 +159,7 @@ start(input)
     // Requirements are scoped per agent by the RequirementStore; an empty
     // digest means this task had no extracted requirements.
     func compliance_check(agent, review_round, plan_text, task_text)
+        let sid = env_get("sid")
         let req = host_call("requirements_digest", agent)
         if agent == "@synthesis"
             req = host_call("requirements_digest_all")
@@ -168,7 +176,7 @@ start(input)
             "PLAN:" + "\n" + plan_text + "\n" +
             "FILES:" + "\n" + c_stat + "\n" +
             "DIFF:" + "\n" + clip(c_diff, 32000)
-        let c_context = "compliance-" + review_round
+        let c_context = "compliance-" + sid + "-" + review_round
         let c_verdict = ask_slot(c_prompt, c_context)
         let c_decision = host_call("str_token_after_last", c_verdict, "VERDICT=")
         if c_decision != "PASS" && c_decision != "REJECT"
@@ -178,7 +186,7 @@ start(input)
                 "REQUIREMENTS:" + "\n" + req + "\n" +
                 "FILES:" + "\n" + c_stat + "\n" +
                 "DIFF:" + "\n" + clip(c_diff, 16000)
-            c_verdict = ask_slot(retry_prompt, "compliance-retry-" + review_round)
+            c_verdict = ask_slot(retry_prompt, "compliance-retry-" + sid + "-" + review_round)
             c_decision = host_call("str_token_after_last", c_verdict, "VERDICT=")
         end
         if c_decision != "PASS"
@@ -243,8 +251,9 @@ start(input)
         end
         return "SYNTHESIZE. You are the assistant agent and you own the mainline update. Compare the " +
             scope + " and the CURRENT MAINLINE at " + repo +
-            " (mainline commit " + mainline + "). Your current workspace is a clean synthesis worktree based on mainline; edit the deliverable there with your tools. Build ONE synthesized implementation that is better than every input: keep the strengths of each candidate, merge compatible improvements, fix weaknesses found in either candidate and in the mainline, and remove bad content. Do not simply copy one candidate. Do not replace the deliverable with a test harness or a different product; remove temporary test artifacts before finishing so the synthesis tree contains only intended deliverable changes; never include __pycache__, .pyc, screenshots, logs, or test-only artifacts in the committed tree. This must be a strict improvement over the previous mainline: add a verified capability, fix a real defect, or measurably improve quality; merely rewriting/cosmetic changes are not enough. If the mainline is already the best, make no changes and answer SYNTHESIS=MAINLINE. Otherwise make the changes; run any checks you judge useful (optional), and answer SYNTHESIS=READY. The separate pre-verify agent will run the independent checks. Use the candidate worktree paths below to read their actual files; do not trust only the diffs. The TASK/PLAN/REQUIREMENTS and candidate blocks are already supplied here; do not spend time re-reading requirements.json or blueprint.json. Keep each command bounded (set timeout_sec); do not start background servers or pipelines that keep stdin open." +
+            " (mainline commit " + mainline + "). Your current workspace is a clean synthesis worktree based on mainline; edit the deliverable there with your tools. Build ONE synthesized implementation that is better than every input: keep the strengths of each candidate, merge compatible improvements, fix weaknesses found in either candidate and in the mainline, and remove bad content. Do not simply copy one candidate. Do not replace the deliverable with a test harness or a different product; remove temporary test artifacts before finishing so the synthesis tree contains only intended deliverable changes; never include __pycache__, .pyc, screenshots, logs, or test-only artifacts in the committed tree. This must be a strict improvement over the previous mainline: add a verified capability, fix a real defect, or measurably improve quality; merely rewriting/cosmetic changes are not enough. If the mainline is already the best, make no changes and answer SYNTHESIS=MAINLINE. Otherwise make the changes; run any checks you judge useful (optional), and answer SYNTHESIS=READY. The separate pre-verify agent will run the independent checks. Use the candidate worktree paths below only for targeted reads when a diff is insufficient; do not read entire files. Do not run long browser/command suites; at most one bounded smoke check; the independent pre-verify performs acceptance. The TASK/PLAN/REQUIREMENTS and candidate blocks are already supplied here; do not spend time re-reading requirements.json or blueprint.json. Keep each command bounded (set timeout_sec); do not start background servers or pipelines that keep stdin open." +
             a_block + b_block + review_text +
+            "\nCORE_GOAL:\n" + env_get("core_goal") +
             "\nTASK:\n" + task_text +
             "\nPLAN:\n" + plan_text +
             "\nREQUIREMENTS:\n" + req +
@@ -253,20 +262,21 @@ start(input)
     end
 
     func synthesize_update(first, second, review_round, plan_text, task_text, review_a, review_b)
+        let sid = env_get("sid")
         let prep = host_call("project_synthesis_prepare")
         if !prep["ok"]
             return {"ok": 0, "promoted": 0, "reason": "synthesis_prepare_failed",
                 "error": prep["error"], "note": prep["error"]}
         end
         let prompt = synthesis_prompt(first, second, review_a, review_b, plan_text, task_text, review_round)
-        let text = ask_slot(prompt, "synthesize")
+        let text = ask_slot(prompt, "synthesize-" + sid + "-" + review_round)
         let marker = host_call("str_token_after_last", text, "SYNTHESIS=")
         if marker != "READY"
             // The model may have edited/committed the tree but forgotten the
             // required final token. Ask once for the protocol line; never
             // promote without it.
             let fix = "You are still the synthesis agent. Your synthesis worktree is " + prep["path"] + ". Do not run git commit; the host commits it. Reply with a short summary and end with exactly SYNTHESIS=READY. If you made no change and mainline is already best, end with exactly SYNTHESIS=MAINLINE. The separate pre-verify agent will run the independent checks."
-            text = ask_slot(fix, "synthesize")
+            text = ask_slot(fix, "synthesize-" + sid + "-" + review_round)
             marker = host_call("str_token_after_last", text, "SYNTHESIS=")
         end
         if marker != "READY"
@@ -377,8 +387,8 @@ start(input)
         end
 
         log("mutual review: " + first + " <-> " + second)
-        let pair_q1 = "REVIEW:\nYOURS (" + first + "):\n" + clip(pair_d1, 24000) + "\nPEER (" + second + "):\n" + clip(pair_d2, 40000) + "\nPEER_FILES:\n" + pair_s2 + "\nPLAN:\n" + plan_text + "\nTASK:\n" + task_text + "\nREQUIREMENTS_YOURS:\n" + req_first + "\nREQUIREMENTS_PEER:\n" + req_second + "\nNODE_PROMPT_YOURS:\n" + np_first + "\nNODE_PROMPT_PEER:\n" + np_second + "\nCheck both candidates against every explicit requirement. For SOURCE/FACTUAL requirements, verify citations and evidence (use web tools when available). Report BETTER/DEFICIENT/WRONG/REMOVE/MISSING/VERDICT; for missing requirements include the R# id."
-        let pair_q2 = "REVIEW:\nYOURS (" + second + "):\n" + clip(pair_d2, 24000) + "\nPEER (" + first + "):\n" + clip(pair_d1, 40000) + "\nPEER_FILES:\n" + pair_s1 + "\nPLAN:\n" + plan_text + "\nTASK:\n" + task_text + "\nREQUIREMENTS_YOURS:\n" + req_second + "\nREQUIREMENTS_PEER:\n" + req_first + "\nNODE_PROMPT_YOURS:\n" + np_second + "\nNODE_PROMPT_PEER:\n" + np_first + "\nCheck both candidates against every explicit requirement. For SOURCE/FACTUAL requirements, verify citations and evidence (use web tools when available). Report BETTER/DEFICIENT/WRONG/REMOVE/MISSING/VERDICT; for missing requirements include the R# id."
+        let pair_q1 = "REVIEW:\nround=" + review_round + "\nYOURS (" + first + "):\n" + clip(pair_d1, 24000) + "\nPEER (" + second + "):\n" + clip(pair_d2, 40000) + "\nPEER_FILES:\n" + pair_s2 + "\nPLAN:\n" + plan_text + "\nTASK:\n" + task_text + "\nCORE_GOAL:\n" + env_get("core_goal") + "\nREQUIREMENTS_YOURS:\n" + req_first + "\nREQUIREMENTS_PEER:\n" + req_second + "\nNODE_PROMPT_YOURS:\n" + np_first + "\nNODE_PROMPT_PEER:\n" + np_second + "\nFirst judge whether the implementation achieves the core user goal stated by the TASK (not just checklist compliance), then the explicit requirements. Review from the provided diffs, file lists, requirements, plan, and task only. Do not read whole files or run commands/browsers; the independent pre-verify will run the acceptance checks. For explicit SOURCE requirements only, a single targeted web check is allowed. Focus on requirement violations, regressions, and concrete differences. Report BETTER/DEFICIENT/WRONG/REMOVE/MISSING/ADD/MODIFY/VERDICT; for missing requirements include the R# id."
+        let pair_q2 = "REVIEW:\nround=" + review_round + "\nYOURS (" + second + "):\n" + clip(pair_d2, 24000) + "\nPEER (" + first + "):\n" + clip(pair_d1, 40000) + "\nPEER_FILES:\n" + pair_s1 + "\nPLAN:\n" + plan_text + "\nTASK:\n" + task_text + "\nCORE_GOAL:\n" + env_get("core_goal") + "\nREQUIREMENTS_YOURS:\n" + req_second + "\nREQUIREMENTS_PEER:\n" + req_first + "\nNODE_PROMPT_YOURS:\n" + np_second + "\nNODE_PROMPT_PEER:\n" + np_first + "\nFirst judge whether the implementation achieves the core user goal stated by the TASK (not just checklist compliance), then the explicit requirements. Review from the provided diffs, file lists, requirements, plan, and task only. Do not read whole files or run commands/browsers; the independent pre-verify will run the acceptance checks. For explicit SOURCE requirements only, a single targeted web check is allowed. Focus on requirement violations, regressions, and concrete differences. Report BETTER/DEFICIENT/WRONG/REMOVE/MISSING/ADD/MODIFY/VERDICT; for missing requirements include the R# id."
         let pair_rvs = parallel_agents([first, second], [pair_q1, pair_q2])
         let pair_rv1 = ""
         let pair_rv2 = ""
@@ -442,14 +452,17 @@ start(input)
     ensure_workspace("assistant")
     let initial_nodes = ensure_nodes()
     log("planning the task...")
-    let plan = ask_slot("PLAN this task for the enabled nodes. All enabled developer nodes must target the same user-visible deliverable and acceptance criteria. Give each node a different implementation approach or improvement perspective (for example architecture, visual detail, performance/robustness); different file layouts or architectures are allowed when the task permits. Never assign a node a different deliverable, a partial fallback that is not the full deliverable, or a verification-only role. If the task requires a specific file/layout, all nodes must honor it. Define shared acceptance criteria, a shared implementation outline, and merge risks. Keep it concise." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "TASK:" + "\n" + input, "plan")
+    let plan = ask_slot("PLAN this task for the enabled nodes. All enabled developer nodes must target the same user-visible deliverable and acceptance criteria. Give each node a different implementation approach or improvement perspective (for example architecture, visual detail, performance/robustness); different file layouts or architectures are allowed when the task permits. Never assign a node a different deliverable, a partial fallback that is not the full deliverable, or a verification-only role. If the task requires a specific file/layout, all nodes must honor it. Define shared acceptance criteria, a shared implementation outline, and merge risks. Keep it concise." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "TASK:" + "\n" + input, "plan-" + sid)
+    let core_prompt = "CORE GOAL. From TASK and PLAN, state the single user-visible goal in 1-2 sentences, then the quality bar: 3-5 dimensions that define an excellent result beyond a feature checklist. Return exactly two labeled lines: CORE_GOAL=<...> and QUALITY_BAR=<...>." + "\n" + "TASK:" + "\n" + input + "\n" + "PLAN:" + "\n" + plan
+    let core_goal = ask_slot(core_prompt, "coregoal-" + sid)
+    env_set("core_goal", core_goal)
     log("plan ready")
     env_set("plan", plan)
     env_set("task", input)
 
     log("extracting requirements...")
-    let req_prompt = "EXTRACT REQUIREMENTS from the USER TASK and the shared acceptance criteria only. Return ONLY a JSON array. Each object must have: kind (HARD|SOURCE|FACTUAL|FORMAT|FORBIDDEN|ACCEPTANCE), text, hard (boolean), scope (global or agents), agents (array of node ids that need it), source. Split compound requirements. Preserve explicit URLs, sources, truthfulness/evidence rules, forbidden actions, output format, and acceptance checks. Do NOT turn plan role assignments, per-node strategies, architecture choices, execution order, or 'node X does Y' statements into requirements. Requirements describe the user-visible deliverable and acceptance criteria, not which node uses which files or architecture. Do not require identical files unless the user explicitly did. Use scope global for all nodes unless the user explicitly assigned a distinct requirement to one node." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "PLAN:" + "\n" + plan + "\n" + "TASK:" + "\n" + input
-    let req_json = ask_slot(req_prompt, "requirements")
+    let req_prompt = "EXTRACT REQUIREMENTS from the USER TASK and the shared acceptance criteria only. Return ONLY a JSON array with 4-8 grouped items: group related points into one item; do not split every routine feature. Each object must have: kind (HARD|SOURCE|FACTUAL|FORMAT|FORBIDDEN|ACCEPTANCE), text, hard (boolean), scope (global or agents), agents (array of node ids that need it), source. Each item may contain multiple related clauses; keep each item compact but preserve explicit URLs, sources, truthfulness/evidence rules, forbidden actions, output format, and acceptance checks. Do NOT turn plan role assignments, per-node strategies, architecture choices, execution order, or 'node X does Y' statements into requirements. Requirements describe the user-visible deliverable and acceptance criteria, not which node uses which files or architecture. Do not require identical files unless the user explicitly did. Use scope global for all nodes unless the user explicitly assigned a distinct requirement to one node." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "PLAN:" + "\n" + plan + "\n" + "TASK:" + "\n" + input
+    let req_json = ask_slot(req_prompt, "requirements-" + sid)
     let req_res = host_call("requirements_import", req_json)
     let req_count = req_res["count"]
     let req_error = req_res["error"]
