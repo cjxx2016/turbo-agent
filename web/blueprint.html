@@ -379,7 +379,7 @@ function renderGraph() {
   addCard('assistant', 'Assistant', 'orchestrator', positions['assistant'], {
     status: (state.assistant && state.assistant.status) || 'active',
     stage: (state.assistant && state.assistant.stage) || 'planning',
-    preview: (state.assistant && (state.assistant.last_output || state.assistant.last_prompt)) || '计划 / 配对 / judge',
+    preview: (state.assistant && (state.assistant.last_output || state.assistant.last_prompt)) || '计划 / 配对 / 综合',
     slot: '', kind: 'assistant'
   });
   nodes.forEach((n) => {

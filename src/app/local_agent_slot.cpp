@@ -17,8 +17,8 @@ LocalAgentSlot::LocalAgentSlot(AgentConfig base, WorkspaceResolver workspace_for
 std::string LocalAgentSlot::run(const std::string & agent_id,
                                 const std::string & context,
                                 const std::string & prompt, std::string & err) {
-    const std::string workspace = workspace_for_ ? workspace_for_(agent_id)
-                                                 : std::string();
+    const std::string workspace =
+        workspace_for_ ? workspace_for_(agent_id, context) : std::string();
     if (workspace.empty()) {
         err = "no workspace for agent: " + agent_id;
         return {};

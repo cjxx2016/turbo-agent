@@ -46,6 +46,10 @@ public:
     // 0 means run until cancelled; positive values stop after that many
     // consecutive batches without a mainline update.
     void set_idle_limit(int limit);
+    // 0 = infinite (default); positive values stop after that many batches.
+    void set_max_rounds(int limit);
+    // 0 = infinite; positive values stop after that many successful CAS.
+    void set_target_promotions(int limit);
     nlohmann::json requirements_state() const;
 
 private:

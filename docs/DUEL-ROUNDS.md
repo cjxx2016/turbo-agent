@@ -1,7 +1,9 @@
 # Duel 轮次终止、主线视图与 promote 失败诊断
 
-本文记录 Duel（3 槽迭代）的轮次语义、`idle_limit` 的退出条件、
-`project_promote` 的失败原因，以及如何在 Duel 运行期间把工作区切到
+本文记录 Duel（多槽迭代）的轮次语义、`idle_limit` 的退出条件、
+synthesis 更新主线（`project_synthesis_prepare` / `project_synthesis_commit` /
+`project_finalize`，以及仅保留给测试/旧调用的 `project_promote` C++ 包装）
+失败原因，以及如何在 Duel 运行期间把工作区切到
 `ta/main` 查看主线。文末附 2026-12-11 实际运行「只迭代了 2 轮就结束」的
 定位。
 
@@ -142,7 +144,7 @@ working tree 仍指向旧 commit。旧版因此拒绝；现在改为在 CAS 成�
 因此：
 
 - `git switch ta/main`（干净工作区）现在是受支持的查看方式；
-- 视图在每次 promote 后自动跟随新主线；
+- 视图在每次 finalize 后自动跟随新主线；
 - 不需要为了让 Duel 继续而切回 `master`；
 - 只想只读查看时，`git switch --detach ta/main` 也始终安全（detached HEAD
   不占用 `refs/heads/ta/main`，不会被自动刷新）。
@@ -155,29 +157,78 @@ assistant 在 plan 之后调用 requirements 提取模型，把原始 TASK 和�
 - `kind`：HARD / SOURCE / FACTUAL / FORMAT / FORBIDDEN / ACCEPTANCE；
 - `hard`、`scope`/`agents`、`source`；
 - 保存到 `run_dir/requirements.json`，每个新输入由 service 重置；
-- 实现任务带对应 agent 的 requirements digest；互评同时看双方 digest；judge
-  看原始 TASK + 双方 digest；
-- promote 前执行 `compliance_check`：HARD 失败 → `requirements_failed`，不合并，
-  合规意见写入双方 `PEER_FEEDBACK`，下一轮继续；clean-side/solo 也要过这一步。
+- 实现任务带对应 agent 的 requirements digest；互评同时看双方 digest；
+  synthesis 看原始 TASK + 双方 digest + 当前主线，并在综合树中处理双方和主线
+  的弱点；
+- synthesis commit 后执行 `compliance_check`（@synthesis 使用全局+节点要求）：
+  HARD 失败 → `requirements_failed`，不 CAS，合规意见写入双方 `PEER_FEEDBACK`；
+  clean-side/solo 也走同一流程。
 
 `requirements_failed` 可重试，不会被当作基础设施 fatal；连续 `idle_limit` 次
 没有合并才停止。这样用户要求（例如指定来源、客观真实性、单文件格式、禁止项）
 不会只停留在一次性 plan 或实现提示词里。
 
-### 2.5 合并冲突处理
+### 2.5 差异与冲突处理
 
-候选冲突是候选级问题，不是 Duel 级基础设施故障：
+候选级的差异不是 Duel 级基础设施故障：
 
-- 每个批次开始前，assistant 先对候选做 best-effort `workspace_sync`；冲突时用 `-X ours` 自动合并（保留候选侧冲突块），让候选继续可 promote；
-- winner 的 integration merge 冲突时，`project_promote` 自动 abort 后用 `-X theirs` 重试（候选侧胜出冲突块）；如果仍失败，再尝试 `-X ours`（主线侧保留冲突块），让非冲突内容继续合并；成功则继续 gate/CAS；
-- 仍无法自动合并（例如特殊文件类型）才返回 `merge_conflict`，assistant 自动尝试另一候选一次（先过它的 compliance）；
-- 两侧都失败时，不设置 fatal，把 `MERGE_CONFLICT` 追加到双方 `PEER_FEEDBACK`；
-- 该批次计入 idle；默认 `idle_limit=0` 表示无限，正数才在连续无更新后停止；
-- 失败时 integration merge 已 abort，主线不变；候选 commit 保留，下一轮可继续或人工解决。
+- 每个批次开始前，assistant 先对候选做 best-effort `workspace_sync`；冲突时用
+  `-X ours` 自动合并（保留候选侧冲突块），让候选继续可合成。
+- 主线更新不再用 git merge 选一个 winner。synthesis 上下文直接读取 A/B 的
+  worktree 和当前主线，在 synthesis worktree 中按内容合并/取舍/删除；A、B 与
+  主线之间的差异由 assistant 显式处理，而不是 `-X theirs`/`-X ours` 自动决定。
+- synthesis 失败、无变化或 pre-verify 拒绝时主线不变，候选 commit 保留；
+  意见写回双方 `PEER_FEEDBACK`，继续下一轮。
+- C++ 兼容路径 `project_promote` 仍保留旧的 auto-merge（`-X theirs` 再
+  `-X ours`）供测试/旧调用，但 NL 流程不使用它。
+
+### 2.6 互评、synthesis 与合并后确认
+
+质量判定不在 C++ 里做，也没有预置的检查脚本。流程是：
+
+1. 两个候选完成互评后，不再由 judge 选一个赢家。assistant 的 `synthesize`
+   上下文拿到 A/B 的 worktree 路径、diff、双方 review、当前主线、TASK/PLAN/
+   requirements，在一个干净的 synthesis worktree（从当前主线 reset）里直接用
+   工具编辑交付物：合并双方优点、修复双方和主线的弱点、删除坏内容。它不能简单
+   复制一个候选，也不能把交付物换成测试工具或另一种产品。
+2. synthesis 结束时必须给出：
+   - `SYNTHESIS=MAINLINE`（主线已经最好，不改）；或
+   - `SYNTHESIS=READY`（synthesis 树已修改；EVIDENCE 可选，独立 pre-verify
+     会负责证据检查）。
+   模型不应自行 `git commit`；host 会提交。若模型忘了最终标记，assistant 会就同一
+   synthesis 会话追问一次协议行；仍缺失则按 MAINLINE 保留，不冒险推进。
+3. READY 后 `project_synthesis_commit` 接受两种形态：未提交的编辑，或模型已经
+   在 synthesis 分支上自行提交的 commit；**不移动主线**；
+   然后按全局+节点 requirements 做 compliance，再过 pre-verify：
+   - pre-verify 检查 synthesis 的精确树、旧主线和所有候选 worktree，实际运行它
+     选择的命令/测试/浏览器；只有新树比旧主线在具体维度上明确更好才 KEEP；
+     最终行必须是精确的 `VERDICT=KEEP` 或 `VERDICT=ROLLBACK`；
+   - 只有 KEEP 才调用 `project_finalize` 做 view 复查、mainline CAS、tag 和视图
+     刷新。拒绝时 `ta/main` 从未移动，候选 commit 保留在 worktree 中。
+4. CAS 成功后 assistant 再跑一次 **合并后确认**（同一套 evidence/VERDICT 格式）。
+   如果第二次确认返回 ROLLBACK，调用 `project_rollback` 把主线 CAS 回 `before`，
+   打 `ta/duel/rollback/<short>` 标签，并把意见写回双方 `PEER_FEEDBACK`。
+   因为主线只在 pre-verify KEEP 后才移动，即使第二次确认期间被取消、模型报错或
+   回滚失败，`ta/main` 上留下的也是已经被 agent 明确确认过的精确树。
+5. clean-side 和 solo 也走同一个 synthesis 流程（一个候选 + 主线），不再使用
+   winner-takes-all 的 merge。
+
+节点角色是上下文决定的：同一个 developer 在 `work` 上下文实现完整交付物，在
+`review` 上下文互评，在 `self` 上下文自检；节点 role 只影响实现视角和 review
+lens，不会让某个节点变成纯验证员或另一种交付物。所有 developer 竞争同一个用户
+可见交付物和验收标准；文件布局/架构可以不同（除非任务明确要求同一文件）。
+
+“提交到主线”的完整流程是：互评 → assistant synthesis → requirements 合规 →
+对精确 synthesis 树的 agent KEEP → CAS → 合并后再确认。C++ 只提供
+prepare/commit/finalize/rollback 这些无策略原语。
 
 ## 3. promote 失败原因表
 
-`project_promote` 返回 `{ok, reason, error, before, after, tag}`。常见 reason：
+`project_synthesis_prepare` 返回 `{ok, before, path, error}`；
+`project_synthesis_commit` 返回 `{ok, commit, reason, error}`；
+`project_finalize` 返回 `{ok, reason, error, before, after, tag}`。
+C++ 兼容路径 `project_promote` 仍保留给测试/旧调用，但 NL host 不再暴露一步
+CAS 的 promote。常见 host reason：
 
 | reason | 含义 | 处理 |
 |---|---|---|
@@ -201,6 +252,11 @@ assistant 在 plan 之后调用 requirements 提取模型，把原始 TASK 和�
 视图刷新失败时 `ok=false`、`reason=mainline_view_refresh_failed`，但
 `after`/`tag` 仍然有效（主线已经前进）。这是唯一一种失败但 `after` 非空的
 情况；脚本会把它当作硬错误停止，修复视图后再继续。
+
+NL 层还会返回 `synthesis_mainline`（模型判断主线已最好）、
+`synthesis_no_changes`（synthesis 树没有变化）、`proposal_rejected`（pre-verify 拒绝）、`rolled_back`
+（post-verify 回滚成功）和 `rollback_failed`。前四者主线和候选不变，写入双方
+`PEER_FEEDBACK` 并计 idle；`rolled_back` 也计 idle；`rollback_failed` 是硬错误。
 
 ## 4. 如何查看、确认与恢复
 

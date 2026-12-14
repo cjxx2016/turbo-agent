@@ -39,7 +39,7 @@ src/
   workspace/         git worktree 生命周期；GitRepo 结构化 git 事务
   slot.h             旧插槽框架草稿（新契约见 core/ + runtime/）
   ui/                TUI 显示层：输入、渲染、滚动、diff、审批弹窗
-  web/blueprint.html 3 槽迭代的网页蓝图控制台（单文件，无外部依赖）
+  web/blueprint.html 多槽迭代的网页蓝图控制台（单文件，无外部依赖）
   httplib.h          cpp-httplib（header-only）
   json.hpp           nlohmann/json（header-only）
 ```
@@ -89,27 +89,50 @@ shell -> FlowTaskExecutor -> SingleAgentFlow -> AgentEndpoint
 
 ### Duel 模式
 
-`--duel` 启动脚本化的 3 槽 / 4 agent 竞争开发机制：1 个 assistant + 3 个
+`--duel` 启动脚本化的多槽 / 4 agent 竞争开发机制：1 个 assistant + 3 个
 developer，开发 agent 在独立 git worktree 中 yolo 执行。实现按完成顺序两两
-配对互评：最先完成的两个互评，奇数个等待下一次完成；每次配对后由 judge 选优、
-评估 gate 并更新 mainline，然后继续下一对。`DuelProject` 负责 gate、
-integration merge、mainline CAS 和 tag。
+配对互评：最先完成的两个互评，奇数个等待下一次完成。互评后**不再由 judge 选一个
+赢家**，而是由 assistant 的 synthesis 上下文在一个干净的 synthesis worktree 中
+同时读取 A、B 和当前主线，合并双方优点、修复双方和主线的弱点、删除坏内容，
+生成一份新的综合实现。synthesis 提交后由 pre-verify 节点检查这棵**尚未提交到
+主线**的精确树，明确 `VERDICT=KEEP` 后才 CAS 主线；随后再做一次合并后确认，
+确认失败则回滚。clean-side 和 solo 也走同一个 synthesis 流程。
+
+节点可以有角色/视角，但身份由上下文决定：同一个 developer 在 `work` 上下文是
+功能开发者，在 `review` 上下文是校验者，在 `self` 上下文做自检，然后回到
+`work`。节点角色只影响实现视角和 review lens，不会把某个节点变成“纯验证员”或
+“另一个交付物”。所有启用的 developer 必须竞争**同一个用户可见交付物和同一套
+验收标准**；文件布局和实现架构可以不同（除非任务明确要求特定文件）。plan 只给
+各节点分配不同实现思路；requirements 不会把 plan 的角色分工/架构选择转成
+per-agent 要求。默认视角是 Architect / Minimalist / Detailer；旧版
+`dev3=verifier` 默认蓝图会在加载时迁移为 Detailer。
 
 编排策略全部在 `scripts/duel/*.nl`：assistant 先 `project_bootstrap`（非 git
 目录自动 `git init`，无 commit 时把现有文件提交为初始 commit，空目录用
-`--allow-empty`），再按角色生成 3 份开发脚本、分配工作区。轮次没有固定上限，
-只有连续若干批没有任何候选更新（`idle_limit`，默认 0：只由 `/stop` 结束；正数表示连续多少批无更新后停止）或用户停止时才结束。
-`__tick__` 返回进度。C++ 只暴露无策略的项目、工作区、槽位、上下文和字符串
-原语。
+`--allow-empty`），再按 blueprint 生成开发脚本、分配工作区。轮次没有固定上限，
+只有连续若干批没有任何主线更新（`idle_limit`，默认 0：只由 `/stop` 结束；正数表示连续多少批无更新后停止）、
+`--duel-max-rounds N`（0 = 无限）、`--duel-target-promotions N`（成功 CAS
+次数达到 N 后停止，0 = 无限）或用户停止时才结束。`__tick__` 返回进度。
+C++ 只暴露无策略的项目、工作区、槽位、上下文和字符串原语。
 
-候选合并冲突不再立即终止 Duel：批次开始前先 best-effort 同步主线，候选侧冲突用 `-X ours` 自动合并；winner 的 integration 冲突用 `-X theirs` 自动合并（候选侧胜出），仍失败再尝试 `-X ours`（主线侧保留冲突块）；仍失败才尝试另一候选，两侧都失败则写回 MERGE_CONFLICT feedback 并继续下一轮。
+槽位可以全部指向同一个远端 llama-server/Strata 兼容服务：`--url HOST:PORT` +
+`--duel-slots N` 会创建 N 个共享该端点的槽位（服务端负责并发上限，例如 5）。
+`--duel-max-rounds` / `--duel-target-promotions` 用于可复现的集成测试；默认仍是无限迭代。
 
 assistant 在 plan 之后把用户要求抽取成结构化 REQUIREMENTS（HARD/SOURCE/
 FACTUAL/FORMAT/FORBIDDEN/ACCEPTANCE，带全局或节点 scope），保存在
-`run_dir/requirements.json`。实现、互评、judge 都引用对应 agent 的稳定
-digest；judge 看到原始 TASK 和双方 requirements；promote 前执行合规检查，
-HARD 失败不合并并把意见反馈到下一轮（clean-side/solo 也检查）。这样后续迭代
-不会被评审反馈带偏。
+`run_dir/requirements.json`。实现、互评、synthesis、verify 都引用对应的稳定
+digest；synthesis 后的整棵树按全局+节点 requirements 做合规检查，HARD 失败不
+合并并把意见反馈到下一轮。这样后续迭代不会被评审反馈带偏。
+
+质量验证全部由 agent 上下文完成：互评、synthesis、pre/post verify 可以自行决定
+读 diff、运行候选、跑测试/浏览器或调用其它工具，没有预置的“检查脚本”。
+`compliance_check` 只接受精确的 `VERDICT=PASS`/`VERDICT=REJECT`，verify 只接受
+精确的 `VERDICT=KEEP`/`VERDICT=ROLLBACK`；verify 必须确认新树在至少一个
+具体维度上比上一代主线更好（新能力、修缺陷、更强校验、新测试通过、可测的性能/
+可访问性提升），相等或纯改写不保留。`EVIDENCE=` 是提示词要求，但不会用
+子串误判（例如 “无 HARD FAIL” 不会被当成 REJECT）。缺失或含糊按“保留主线/拒绝”
+处理，失败则 `project_rollback` 退回上一提交并打 `ta/duel/rollback/<short>` 标签。
 
 蓝图节点可以声明 `caps`（模型/工具/vision/上下文/网络等能力要求）；assistant
 可用 `slot_add` 动态增加 local/network model slot，`slot_remove` 默认 drain
@@ -117,13 +140,16 @@ HARD 失败不合并并把意见反馈到下一轮（clean-side/solo 也检查�
 时由 SlotManager 排队，新增 slot 会唤醒等待者；脚本在下一次运行/下一批热
 更新，运行中的调用不会被中断。
 
+`developer.nl` 是非自定义节点脚本的来源，模板变化会通过 `blueprint.json` 中的
+`template_hash` 自动重新生成对应脚本，不需要手工删除蓝图。
+
 Duel 运行期间可以把任意**干净**的 worktree 切到 `ta/main` 作为主线视图：
-promote 成功后会把该 worktree 同步到新主线（`read-tree`，保留 untracked/
+finalize 成功后会把该 worktree 同步到新主线（`read-tree`，保留 untracked/
 ignored 文件；新增路径冲突会拒绝并返回 `mainline_view_blocked`）。如果视图有
 未提交的 tracked 修改，promote 返回 `mainline_view_dirty`；存在 index.lock/
 未完成 merge、rebase 等操作时返回 `mainline_view_operation`。先 commit/stash、
 完成或 abort 操作，或切回 `master`；视图刷新失败时主线仍然前进，但 promote 返回
-`mainline_view_refresh_failed`（`after`/`tag` 有效），修复视图后再继续。只想只读查看时，`git switch --detach ta/main` 也始终安全。`project_promote` 的失败原因、本次只迭代 2 轮的定位与
+`mainline_view_refresh_failed`（`after`/`tag` 有效），修复视图后再继续。只想只读查看时，`git switch --detach ta/main` 也始终安全。`project_synthesis_*` / `project_finalize` 的失败原因、本次只迭代 2 轮的定位与
 恢复步骤见 [`docs/DUEL-ROUNDS.md`](docs/DUEL-ROUNDS.md)。
 
 终端里按 **Ctrl+G** 打开本地网页蓝图控制台：展示 assistant / dev / mainline
@@ -137,6 +163,12 @@ turbo-agent --duel --duel-repo D:\work\project ^
   --duel-mainline ta/main ^
   --duel-gate "cmake --build build" --duel-gate "ctest --test-dir build" ^
   --task "实现功能 X"
+
+REM 5 个槽位共用一个远端 llama-server/Strata 端点，只跑 2 个 batch 做验证
+turbo-agent --duel --duel-repo D:\work\mini ^
+  --duel-slots 5 --duel-max-rounds 2 ^
+  --url 192.168.1.10:9005 --model qwen4-35b-a3b ^
+  --task "Create counter.html ..."
 ```
 
 不带 `--task` 会进入 `duel>` 交互循环；`/status`、`/exit` 可用。
@@ -342,7 +374,7 @@ HTTP 退避重试、预算耗尽强制收尾，以及 `AGENTS.md`/`CLAUDE.md` �
 - 独立输入框，支持多行输入、历史记录和斜线命令；
 - 正文、思考、工具、成功/警告/错误分色；
 - 思考内容可 `Ctrl+O` 展开/收起，并在最新输出下方保留一行空行；
-- 3 槽迭代模式下 `Ctrl+G` 打开网页蓝图控制台（节点、边、提示词/脚本编辑）；
+- 多槽迭代模式下 `Ctrl+G` 打开网页蓝图控制台（节点、边、提示词/脚本编辑）；
 - 状态行上下各固定一行空行；
 - 工具调用和文件 diff 显示前保留一行空行；
 - 鼠标滚轮、`PageUp`/`PageDown` 回滚历史；右侧显示应用内滚动条，位置与滚轮同步，

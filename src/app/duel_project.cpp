@@ -321,6 +321,7 @@ struct DuelProject::Impl {
             run_dir = std::filesystem::u8path(config.run_dir);
         }
         integration = worktree_root / "integration";
+        synthesis = worktree_root / "synthesis";
     }
 
     std::string workspace_locked(const std::string & agent_id) const {
@@ -650,11 +651,13 @@ struct DuelProject::Impl {
     std::filesystem::path worktree_root;
     std::filesystem::path run_dir;
     std::filesystem::path integration;
+    std::filesystem::path synthesis;
     mutable std::mutex mu;
     bool bootstrapped = false;
     bool nested_repo = false;
     std::map<std::string, std::string> workspaces;
     std::string integration_branch = "ta/duel/integration";
+    std::string synthesis_branch = "ta/duel/synthesis";
 };
 
 DuelProject::DuelProject(DuelProjectConfig config)
@@ -764,11 +767,13 @@ std::string DuelProject::diff_stat_for(const std::string & agent_id,
     return body(r.output);
 }
 
-bool DuelProject::promote(const std::string & agent_id, int round,
-                          const std::string & message, std::string & before,
-                          std::string & after, std::string & tag,
-                          std::string & reason, std::string & err,
-                          bool * auto_merged) {
+bool DuelProject::propose_promotion(const std::string & agent_id, int round,
+                                    const std::string & message,
+                                    std::string & before,
+                                    std::string & merge_commit,
+                                    std::string & integration_path,
+                                    std::string & reason, std::string & err,
+                                    bool * auto_merged) {
     if (auto_merged) *auto_merged = false;
     // No map lock: promotion only reads the workspace map and may run long
     // gate commands. The assistant serializes project operations.
@@ -944,6 +949,59 @@ bool DuelProject::promote(const std::string & agent_id, int round,
             return false;
         }
     }
+
+    // Phase 1 is complete: the integration worktree now holds the exact tree
+    // that would land on mainline. Do not move the ref yet.
+    merge_commit = merge_head;
+    integration_path = impl_->integration.u8string();
+    reason.clear();
+    err.clear();
+    return true;
+}
+
+bool DuelProject::commit_promotion(const std::string & before,
+                                   const std::string & merge_commit, int round,
+                                   const std::string & agent_id,
+                                   std::string & after, std::string & tag,
+                                   std::string & reason, std::string & err) {
+    reason.clear();
+    err.clear();
+    if (!impl_->bootstrapped) {
+        err = "duel project is not bootstrapped";
+        return false;
+    }
+    if (before.empty() || merge_commit.empty()) {
+        err = "commit_promotion needs before and merge_commit";
+        return false;
+    }
+    workspace::GitRepo git(impl_->config.repo);
+    const std::string & merge_head = merge_commit;
+    // Re-check immediately before moving the ref: verify may have taken a
+    // while and the user/agents may have touched a mainline view since phase 1.
+    std::vector<std::string> views;
+    if (!collect_mainline_views(git, impl_->config.mainline_ref, views, err)) {
+        reason = "mainline_view_unreadable";
+        return false;
+    }
+    for (const auto & view : views) {
+        if (impl_->internal_workspace(std::filesystem::u8path(view))) {
+            reason = "mainline_view_internal";
+            err = "internal worktree has mainline checked out: " + view;
+            return false;
+        }
+        std::string view_reason;
+        if (!mainline_view_ready(git, view, impl_->config.mainline_ref,
+                                 view_reason, err)) {
+            reason = view_reason;
+            return false;
+        }
+        bool blocked = false;
+        if (!added_paths_clear(git, view, before, merge_head, blocked, err)) {
+            reason =
+                blocked ? "mainline_view_blocked" : "mainline_view_unreadable";
+            return false;
+        }
+    }
     if (!git.update_ref_cas(impl_->config.mainline_ref, merge_head, before,
                             err)) {
         std::string current;
@@ -1004,6 +1062,164 @@ bool DuelProject::promote(const std::string & agent_id, int round,
     }
     reason.clear();
     err.clear();
+    return true;
+}
+
+bool DuelProject::promote(const std::string & agent_id, int round,
+                          const std::string & message, std::string & before,
+                          std::string & after, std::string & tag,
+                          std::string & reason, std::string & err,
+                          bool * auto_merged) {
+    std::string merge_commit;
+    std::string integration_path;
+    if (!propose_promotion(agent_id, round, message, before, merge_commit,
+                           integration_path, reason, err, auto_merged)) {
+        return false;
+    }
+    return commit_promotion(before, merge_commit, round, agent_id, after, tag,
+                            reason, err);
+}
+
+bool DuelProject::prepare_synthesis(std::string & before, std::string & path,
+                                    std::string & err) {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    if (!impl_->bootstrapped) {
+        err = "duel project is not bootstrapped";
+        return false;
+    }
+    before = impl_->mainline_locked(err);
+    if (before.empty()) return false;
+    if (!impl_->ensure_worktree_locked("synthesis", impl_->synthesis,
+                                       impl_->synthesis_branch, before, err)) {
+        return false;
+    }
+    workspace::GitRepo git(impl_->config.repo);
+    const workspace::GitResult reset = git.run_at(
+        impl_->synthesis.u8string(), {"reset", "--hard", before}, 120000);
+    if (!reset.ok) {
+        err = "synthesis reset failed: " + reset.output;
+        return false;
+    }
+    git.run_at(impl_->synthesis.u8string(), {"clean", "-fd"}, 120000);
+    impl_->workspaces["@synthesis"] = impl_->synthesis.u8string();
+    path = impl_->synthesis.u8string();
+    err.clear();
+    return true;
+}
+
+std::string DuelProject::synthesis_workspace() const {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    const auto it = impl_->workspaces.find("@synthesis");
+    return it == impl_->workspaces.end() ? std::string() : it->second;
+}
+
+bool DuelProject::commit_synthesis(const std::string & before, int round,
+                                   const std::string & message,
+                                   std::string & commit, std::string & reason,
+                                   std::string & err) {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    reason.clear();
+    err.clear();
+    if (before.empty()) {
+        err = "commit_synthesis needs the mainline base commit";
+        return false;
+    }
+    const auto it = impl_->workspaces.find("@synthesis");
+    if (it == impl_->workspaces.end() || it->second.empty()) {
+        err = "synthesis workspace is not prepared";
+        return false;
+    }
+    const std::string path = it->second;
+    workspace::GitRepo git(impl_->config.repo);
+    const workspace::GitResult add = git.run_at(path, {"add", "-A"}, 120000);
+    if (!add.ok) {
+        err = "synthesis git add failed: " + add.output;
+        return false;
+    }
+    std::string head;
+    if (!git.head_at(path, head, err)) {
+        reason = "candidate_unreadable";
+        return false;
+    }
+    const bool head_moved = !head.empty() && head != before;
+    const workspace::GitResult changed =
+        git.run_at(path, {"diff", "--quiet", "HEAD"}, 120000);
+    if (changed.exit_code != 0 && changed.exit_code != 1) {
+        err = "cannot inspect synthesis changes: " + changed.output;
+        return false;
+    }
+    const bool dirty = changed.exit_code == 1;
+    if (!head_moved && !dirty) {
+        reason = "no_changes";
+        return false;
+    }
+    for (const auto & command : impl_->config.gate_commands) {
+        tools::Context ctx(path);
+        const std::string result = tools::run_command_cap(
+            ctx, command, impl_->config.gate_timeout_sec * 1000, 64 * 1024);
+        if (!command_ok(result)) {
+            err = "gate failed: " + command + "\n" + result;
+            reason = "gate_failed";
+            return false;
+        }
+    }
+    if (dirty) {
+        if (!git.commit_all(path, message, commit, err)) {
+            reason = "commit_failed";
+            return false;
+        }
+    } else {
+        commit = head;
+    }
+    reason.clear();
+    err.clear();
+    (void) round;
+    return true;
+}
+
+bool DuelProject::rollback_mainline(const std::string & after,
+                                   const std::string & before,
+                                   std::string & err) {
+    err.clear();
+    if (!impl_->bootstrapped) {
+        err = "duel project is not bootstrapped";
+        return false;
+    }
+    if (after.empty() || before.empty()) {
+        err = "rollback needs both commits";
+        return false;
+    }
+    workspace::GitRepo git(impl_->config.repo);
+    const std::string current = impl_->mainline_locked(err);
+    if (current.empty()) return false;
+    if (current != after) {
+        err = "mainline moved; rollback expected " + after + " but found " + current;
+        return false;
+    }
+    if (!git.update_ref_cas(impl_->config.mainline_ref, before, after, err)) {
+        return false;
+    }
+    const std::string tag = "ta/duel/rollback/" + after.substr(0, 8);
+    git.run({"-c", "core.hooksPath=NUL", "tag", "-f", tag, before}, 60000);
+    std::vector<std::string> views;
+    std::string view_err;
+    if (!collect_mainline_views(git, impl_->config.mainline_ref, views,
+                                view_err)) {
+        err = "mainline rolled back but views could not be listed: " + view_err;
+        return true;
+    }
+    for (const auto & view : views) {
+        const workspace::GitResult refresh = git.run_at(
+            view,
+            {"-c", "core.hooksPath=NUL", "read-tree", "-u", "-m", after,
+             before},
+            120000);
+        if (!refresh.ok) {
+            if (!err.empty()) err += "\n";
+            err += "mainline rolled back but view " + view +
+                   " was not refreshed: " + refresh.output;
+        }
+    }
     return true;
 }
 

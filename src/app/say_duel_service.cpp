@@ -4,6 +4,7 @@
 #include "duel_project.h"
 #include "requirement_store.h"
 
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -175,6 +176,14 @@ struct SayDuelService::Impl {
             [this](const nlohmann::json &) {
                 return nlohmann::json(idle_limit_);
             });
+        runtime_.bind_host("max_rounds",
+            [this](const nlohmann::json &) {
+                return nlohmann::json(max_rounds_);
+            });
+        runtime_.bind_host("target_promotions",
+            [this](const nlohmann::json &) {
+                return nlohmann::json(target_promotions_);
+            });
         auto slot_spec = [](const nlohmann::json & args,
                             nlohmann::json & spec, std::string & err) {
             if (!args.is_array() || args.empty()) {
@@ -304,39 +313,77 @@ struct SayDuelService::Impl {
                 return nlohmann::json(stat);
             });
 
-        runtime_.bind_host("project_promote",
+        // The assistant writes the synthesized tree first; finalize only moves
+        // mainline after the NL pre-verify node accepted that exact commit.
+        runtime_.bind_host("project_finalize",
             [this](const nlohmann::json & args) {
-                const std::string agent = arg_string(args, 0);
-                const int round = args.is_array() && args.size() > 1 &&
-                                          args[1].is_number()
-                                      ? static_cast<int>(args[1].get<double>())
+                const std::string before = arg_string(args, 0);
+                const std::string merge_commit = arg_string(args, 1);
+                const int round = args.is_array() && args.size() > 2 &&
+                                          args[2].is_number()
+                                      ? static_cast<int>(args[2].get<double>())
                                       : 0;
-                const std::string message = args.is_array() && args.size() > 2 &&
-                                                    args[2].is_string()
-                                                ? args[2].get<std::string>()
-                                                : "duel round " +
-                                                      std::to_string(round) + " " +
-                                                      agent;
-                std::string before;
+                const std::string agent = arg_string(args, 3);
                 std::string after;
                 std::string tag;
                 std::string reason;
                 std::string err;
-                bool auto_merged = false;
-                const bool ok = project().promote(agent, round, message, before,
-                                                  after, tag, reason, err,
-                                                  &auto_merged);
+                const bool ok = project().commit_promotion(
+                    before, merge_commit, round, agent, after, tag, reason,
+                    err);
                 return nlohmann::json({{"ok", ok},
                                        {"reason", reason},
                                        {"error", err},
                                        {"before", before},
                                        {"after", after},
-                                       {"tag", tag},
-                                       {"auto_merged", auto_merged}});
+                                       {"tag", tag}});
+            });
+
+        runtime_.bind_host("project_synthesis_prepare",
+            [this](const nlohmann::json &) {
+                std::string before;
+                std::string path;
+                std::string err;
+                const bool ok =
+                    project().prepare_synthesis(before, path, err);
+                return nlohmann::json({{"ok", ok},
+                                       {"before", before},
+                                       {"path", path},
+                                       {"error", err}});
+            });
+
+        runtime_.bind_host("project_synthesis_commit",
+            [this](const nlohmann::json & args) {
+                const std::string before = arg_string(args, 0);
+                const int round = args.is_array() && args.size() > 1 &&
+                                          args[1].is_number()
+                                      ? static_cast<int>(args[1].get<double>())
+                                      : 0;
+                const std::string message =
+                    args.is_array() && args.size() > 2 && args[2].is_string()
+                        ? args[2].get<std::string>()
+                        : "assistant synthesis round " +
+                              std::to_string(round);
+                std::string commit;
+                std::string reason;
+                std::string err;
+                const bool ok = project().commit_synthesis(
+                    before, round, message, commit, reason, err);
+                return nlohmann::json({{"ok", ok},
+                                       {"commit", commit},
+                                       {"reason", reason},
+                                       {"error", err}});
             });
 
         runtime_.bind_host("project_status",
             [this](const nlohmann::json &) { return status_json(project()); });
+        runtime_.bind_host("project_rollback",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const bool ok = project().rollback_mainline(
+                    arg_string(args, 0), arg_string(args, 1), err);
+                return nlohmann::json({{"ok", ok}, {"error", err}});
+            });
 
         runtime_.bind_host("script_source",
             [this](const nlohmann::json & args) {
@@ -422,6 +469,50 @@ struct SayDuelService::Impl {
                 }
                 return nlohmann::json(best);
             });
+
+        // Generic suffix helper: return the text after the LAST occurrence of
+        // `marker`, or "" when the marker is absent. Scripts use it to read a
+        // final verdict line without policy living in C++.
+        runtime_.bind_host("str_after_last",
+            [](const nlohmann::json & args) {
+                const std::string text = arg_string(args, 0);
+                const std::string marker = arg_string(args, 1);
+                if (marker.empty()) return nlohmann::json(text);
+                const size_t pos = text.rfind(marker);
+                if (pos == std::string::npos) {
+                    return nlohmann::json(std::string());
+                }
+                return nlohmann::json(text.substr(pos + marker.size()));
+            });
+
+        // Exact-token suffix helper: after the LAST `marker`, skip whitespace
+        // and return the first [A-Za-z0-9_-] token. Scripts use this to parse
+        // WINNER=/VERDICT= without substring false positives ("NOT KEEP",
+        // "ab" matching "a", or echoing the instruction text).
+        runtime_.bind_host("str_token_after_last",
+            [](const nlohmann::json & args) {
+                const std::string text = arg_string(args, 0);
+                const std::string marker = arg_string(args, 1);
+                if (marker.empty()) return nlohmann::json(std::string());
+                const size_t pos = text.rfind(marker);
+                if (pos == std::string::npos) {
+                    return nlohmann::json(std::string());
+                }
+                size_t i = pos + marker.size();
+                while (i < text.size() &&
+                       std::isspace(static_cast<unsigned char>(text[i]))) {
+                    ++i;
+                }
+                size_t begin = i;
+                while (i < text.size()) {
+                    const unsigned char c = static_cast<unsigned char>(text[i]);
+                    if (!std::isalnum(c) && text[i] != '_' && text[i] != '-') {
+                        break;
+                    }
+                    ++i;
+                }
+                return nlohmann::json(text.substr(begin, i - begin));
+            });
     }
 
     void tick_once() {
@@ -459,6 +550,8 @@ struct SayDuelService::Impl {
     std::unique_ptr<RequirementStore> requirements_;
     SayDuelService::SlotFactory slot_factory_;
     int idle_limit_ = 0;
+    int max_rounds_ = 0;
+    int target_promotions_ = 0;
     std::atomic<bool> loaded_{false};
     std::atomic<bool> running_{false};
     std::thread worker_;
@@ -545,6 +638,14 @@ void SayDuelService::set_slot_factory(SlotFactory factory) {
 
 void SayDuelService::set_idle_limit(int limit) {
     impl_->idle_limit_ = limit > 0 ? limit : 0;
+}
+
+void SayDuelService::set_max_rounds(int limit) {
+    impl_->max_rounds_ = limit > 0 ? limit : 0;
+}
+
+void SayDuelService::set_target_promotions(int limit) {
+    impl_->target_promotions_ = limit > 0 ? limit : 0;
 }
 
 nlohmann::json SayDuelService::requirements_state() const {

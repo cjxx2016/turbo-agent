@@ -1,12 +1,17 @@
 // Assistant agent: the orchestration policy lives here.
 //
 // It bootstraps the project (empty directory, git repo without commits, or an
-// existing repo), generates one NL script per competing developer role, then
-// runs a continuous pairwise pipeline:
+// existing repo), generates one NL script per competing developer perspective,
+// then runs a continuous pairwise pipeline:
 //   - implementations finish concurrently and are paired in completion order;
 //   - the first two finishers review each other, the odd one waits and pairs
 //     with the next completion;
-//   - after every pair review the better candidate is promoted to mainline.
+//   - the assistant synthesizes both candidates with the current mainline in a
+//     clean synthesis worktree (merge strengths, remove weaknesses), then the
+//     exact synthesis tree is checked by a verify agent before mainline moves
+//     and confirmed again after the CAS.
+// Developer identity is context-scoped: work = feature developer,
+// review = verifier, self = self-check. The node role is only a perspective.
 // There is no fixed round cap. The loop stops only when several consecutive
 // batches produce no change (or the user cancels); idle_limit and the role
 // table below are editable without touching C++.
@@ -69,12 +74,69 @@ start(input)
         return clip_head + "\n... [truncated " + clip_omit + " chars] ...\n" + clip_tail
     end
 
-    func choose_pair(judge_text, first, second)
-        let pair_pick = host_call("str_find_any", judge_text, [first, second])
-        if pair_pick == ""
-            return first
+    func verdict_is_keep(verdict)
+        // The final exact token is the agent confirmation. Evidence is
+        // requested by the prompt but not a separate gate: a verifier that
+        // says KEEP after inspecting the tree has confirmed it.
+        let decision = host_call("str_token_after_last", verdict, "VERDICT=")
+        if decision == "KEEP"
+            return 1
         end
-        return pair_pick
+        return 0
+    end
+
+    func verify_prompt(prefix, before, after, plan_text, task_text)
+        let req = host_call("requirements_digest_all")
+        return prefix +
+            ". The previous mainline is " + before +
+            "; the proposed/new mainline is " + after +
+            ". Inspect the actual tree and all current candidate worktrees; run whatever commands, tests, browser checks, or other tools you judge necessary. Keep each command bounded (set timeout_sec) and do not start background servers or pipelines that keep stdin open. Compare it with the previous mainline and every candidate. For each concrete check write a line EVIDENCE=<command or inspection> => <observed result>. Reject it unless it is clearly better than the previous mainline in at least one concrete, verifiable dimension (new feature, fixed defect, stronger validation, passing new tests, measurable performance/accessibility); equality or cosmetic-only changes are not enough. If it is not clearly the best current implementation, or it does not actually work, reject it. End with exactly VERDICT=KEEP or VERDICT=ROLLBACK." +
+            "\nTASK:\n" + task_text +
+            "\nPLAN:\n" + plan_text +
+            "\nREQUIREMENTS:\n" + req
+    end
+
+    func verify_mainline(before, after, candidate, plan_text, task_text, review_round)
+        let status = host_call("project_status")
+        let repo = status["repo"]
+        let prefix = "POST-MERGE VERIFY. Candidate " + candidate +
+            " was promoted from " + before + " to " + after +
+            " on mainline in " + repo
+        let vprompt = verify_prompt(prefix, before, after, plan_text, task_text)
+        let verdict = ask_slot(vprompt, "verify-post-" + review_round)
+        if verdict_is_keep(verdict) == 1
+            return {"rollback": 0, "text": verdict}
+        end
+        return {"rollback": 1, "text": verdict}
+    end
+
+    func verify_proposal(proposal, candidate, plan_text, task_text, review_round)
+        let before = proposal["before"]
+        let merge_commit = proposal["merge_commit"]
+        let integration = proposal["integration"]
+        let prefix = "PRE-MERGE VERIFY. Candidate " + candidate +
+            " is not on mainline yet. Its exact merge result is checked out in the integration worktree " + integration +
+            " and would be committed as " + merge_commit +
+            " from mainline " + before
+        let vprompt = verify_prompt(prefix, before, merge_commit, plan_text, task_text)
+        let verdict = ask_slot(vprompt, "verify-pre-" + review_round)
+        if verdict_is_keep(verdict) == 1
+            return {"keep": 1, "text": verdict}
+        end
+        return {"keep": 0, "text": verdict}
+    end
+
+    func recoverable_promote_reason(reason)
+        if reason == "merge_conflict"
+            return 1
+        end
+        if reason == "gate_failed"
+            return 1
+        end
+        if reason == "requirements_failed"
+            return 1
+        end
+        return 0
     end
 
     func node_specs(nodes)
@@ -91,21 +153,35 @@ start(input)
     // digest means this task had no extracted requirements.
     func compliance_check(agent, review_round, plan_text, task_text)
         let req = host_call("requirements_digest", agent)
+        if agent == "@synthesis"
+            req = host_call("requirements_digest_all")
+        end
         if req == ""
             return {"ok": 1, "reason": "", "text": ""}
         end
         let c_diff = host_call("project_diff", agent)
         let c_stat = host_call("project_diff_stat", agent)
-        let c_prompt = "COMPLIANCE CHECK for " + agent + ". Check the candidate against every requirement. For each requirement report R# PASS/FAIL/UNKNOWN and evidence. For SOURCE requirements, actually use web_fetch/web_search to verify the specified URL or material and include the URL; if it cannot be verified, mark UNKNOWN, not PASS. For FACTUAL requirements, require concrete evidence. If any HARD requirement fails, answer REJECT; otherwise PASS." + "\n" +
+        let c_prompt = "COMPLIANCE CHECK for " + agent + ". Check the candidate against every requirement. For each requirement report R# PASS/FAIL/UNKNOWN and evidence. For SOURCE requirements, actually use web_fetch/web_search to verify the specified URL or material and include the URL; if it cannot be verified, mark UNKNOWN, not PASS. For FACTUAL requirements, require concrete evidence. If any HARD requirement fails, answer REJECT; otherwise PASS. Do not run commands or tests; the independent pre-verify handles runtime checks. End with exactly one final line: VERDICT=PASS or VERDICT=REJECT." + "\n" +
             "REQUIREMENTS:" + "\n" + req + "\n" +
             "NODE_PROMPT:" + "\n" + host_call("node_prompt", agent) + "\n" +
             "TASK:" + "\n" + task_text + "\n" +
             "PLAN:" + "\n" + plan_text + "\n" +
             "FILES:" + "\n" + c_stat + "\n" +
             "DIFF:" + "\n" + clip(c_diff, 32000)
-        let c_verdict = ask_slot(c_prompt, "compliance")
-        let c_reject = host_call("str_find_any", c_verdict, ["REJECT", "reject", "HARD FAIL", "hard fail"])
-        if c_reject != ""
+        let c_context = "compliance-" + review_round
+        let c_verdict = ask_slot(c_prompt, c_context)
+        let c_decision = host_call("str_token_after_last", c_verdict, "VERDICT=")
+        if c_decision != "PASS" && c_decision != "REJECT"
+            // A detailed report may use "HARD FAIL" in prose (including
+            // "no HARD FAIL"); require the explicit final token once.
+            let retry_prompt = "COMPLIANCE CHECK FINAL VERDICT for " + agent + ". If any HARD requirement below failed, answer VERDICT=REJECT; otherwise answer VERDICT=PASS. Use the provided material only; do not run commands. End with exactly one final line: VERDICT=PASS or VERDICT=REJECT." + "\n" +
+                "REQUIREMENTS:" + "\n" + req + "\n" +
+                "FILES:" + "\n" + c_stat + "\n" +
+                "DIFF:" + "\n" + clip(c_diff, 16000)
+            c_verdict = ask_slot(retry_prompt, "compliance-retry-" + review_round)
+            c_decision = host_call("str_token_after_last", c_verdict, "VERDICT=")
+        end
+        if c_decision != "PASS"
             return {"ok": 0, "reason": "requirements_failed", "text": c_verdict}
         end
         return {"ok": 1, "reason": "", "text": c_verdict}
@@ -133,6 +209,116 @@ start(input)
         return 0
     end
 
+    func synthesis_block(label, id)
+        if id == ""
+            return ""
+        end
+        let st = host_call("project_status")
+        let wss = st["workspaces"]
+        let d = host_call("project_diff", id)
+        let s = host_call("project_diff_stat", id)
+        return "\n" + label + "=" + id +
+            "\n" + label + "_WORKTREE=" + wss[id] +
+            "\n" + label + "_FILES:\n" + s +
+            "\n" + label + "_DIFF:\n" + clip(d, 30000)
+    end
+
+    func synthesis_prompt(first, second, review_a, review_b, plan_text, task_text, review_round)
+        let st = host_call("project_status")
+        let req = host_call("requirements_digest_all")
+        let mainline = st["mainline_commit"]
+        let repo = st["repo"]
+        let a_block = synthesis_block("A", first)
+        let b_block = synthesis_block("B", second)
+        let review_text = ""
+        if review_a != ""
+            review_text = review_text + "\nA_REVIEW_OF_B:\n" + clip(review_a, 12000)
+        end
+        if review_b != ""
+            review_text = review_text + "\nB_REVIEW_OF_A:\n" + clip(review_b, 12000)
+        end
+        let scope = "two candidates (A and B)"
+        if first == "" || second == ""
+            scope = "one candidate"
+        end
+        return "SYNTHESIZE. You are the assistant agent and you own the mainline update. Compare the " +
+            scope + " and the CURRENT MAINLINE at " + repo +
+            " (mainline commit " + mainline + "). Your current workspace is a clean synthesis worktree based on mainline; edit the deliverable there with your tools. Build ONE synthesized implementation that is better than every input: keep the strengths of each candidate, merge compatible improvements, fix weaknesses found in either candidate and in the mainline, and remove bad content. Do not simply copy one candidate. Do not replace the deliverable with a test harness or a different product; remove temporary test artifacts before finishing so the synthesis tree contains only intended deliverable changes; never include __pycache__, .pyc, screenshots, logs, or test-only artifacts in the committed tree. This must be a strict improvement over the previous mainline: add a verified capability, fix a real defect, or measurably improve quality; merely rewriting/cosmetic changes are not enough. If the mainline is already the best, make no changes and answer SYNTHESIS=MAINLINE. Otherwise make the changes; run any checks you judge useful (optional), and answer SYNTHESIS=READY. The separate pre-verify agent will run the independent checks. Use the candidate worktree paths below to read their actual files; do not trust only the diffs. The TASK/PLAN/REQUIREMENTS and candidate blocks are already supplied here; do not spend time re-reading requirements.json or blueprint.json. Keep each command bounded (set timeout_sec); do not start background servers or pipelines that keep stdin open." +
+            a_block + b_block + review_text +
+            "\nTASK:\n" + task_text +
+            "\nPLAN:\n" + plan_text +
+            "\nREQUIREMENTS:\n" + req +
+            "\nround=" + review_round +
+            "\nDo not run git commit; the host commits the synthesis tree. Your FINAL line must be exactly SYNTHESIS=READY or SYNTHESIS=MAINLINE. READY means the synthesis tree has been changed."
+    end
+
+    func synthesize_update(first, second, review_round, plan_text, task_text, review_a, review_b)
+        let prep = host_call("project_synthesis_prepare")
+        if !prep["ok"]
+            return {"ok": 0, "promoted": 0, "reason": "synthesis_prepare_failed",
+                "error": prep["error"], "note": prep["error"]}
+        end
+        let prompt = synthesis_prompt(first, second, review_a, review_b, plan_text, task_text, review_round)
+        let text = ask_slot(prompt, "synthesize")
+        let marker = host_call("str_token_after_last", text, "SYNTHESIS=")
+        if marker != "READY"
+            // The model may have edited/committed the tree but forgotten the
+            // required final token. Ask once for the protocol line; never
+            // promote without it.
+            let fix = "You are still the synthesis agent. Your synthesis worktree is " + prep["path"] + ". Do not run git commit; the host commits it. Reply with a short summary and end with exactly SYNTHESIS=READY. If you made no change and mainline is already best, end with exactly SYNTHESIS=MAINLINE. The separate pre-verify agent will run the independent checks."
+            text = ask_slot(fix, "synthesize")
+            marker = host_call("str_token_after_last", text, "SYNTHESIS=")
+        end
+        if marker != "READY"
+            return {"ok": 1, "promoted": 0, "reason": "synthesis_mainline",
+                "error": text, "note": text, "before": prep["before"], "after": ""}
+        end
+        let sc = host_call("project_synthesis_commit", prep["before"], review_round)
+        if !sc["ok"]
+            if sc["reason"] == "no_changes"
+                return {"ok": 1, "promoted": 0, "reason": "synthesis_no_changes",
+                    "error": text, "note": text, "before": prep["before"], "after": ""}
+            end
+            return {"ok": 0, "promoted": 0, "reason": sc["reason"],
+                "error": sc["error"], "note": sc["error"], "before": prep["before"], "after": ""}
+        end
+        let comp = compliance_check("@synthesis", review_round, plan_text, task_text)
+        if !comp["ok"]
+            return {"ok": 0, "promoted": 0, "reason": "requirements_failed",
+                "error": comp["text"], "note": comp["text"], "before": prep["before"], "after": ""}
+        end
+        let proposal = {"before": prep["before"], "merge_commit": sc["commit"], "integration": prep["path"]}
+        let pre = verify_proposal(proposal, "synthesis", plan_text, task_text, review_round)
+        if pre["keep"] == 0
+            return {"ok": 1, "promoted": 0, "reason": "proposal_rejected",
+                "error": pre["text"], "note": pre["text"], "before": prep["before"],
+                "after": "", "commit": sc["commit"]}
+        end
+        let fin = host_call("project_finalize", prep["before"], sc["commit"], review_round, "synthesis")
+        fin["best"] = "synthesis"
+        if fin["after"] == ""
+            fin["note"] = fin["error"]
+            return fin
+        end
+        let post = verify_mainline(fin["before"], fin["after"], "synthesis", plan_text, task_text, review_round)
+        if post["rollback"]
+            let rb = host_call("project_rollback", fin["after"], fin["before"])
+            if rb["ok"]
+                return {"ok": 1, "promoted": 0, "best": "synthesis",
+                    "reason": "rolled_back", "error": post["text"], "note": post["text"],
+                    "before": fin["before"], "after": fin["after"], "tag": fin["tag"]}
+            end
+            return {"ok": 0, "promoted": 0, "best": "synthesis",
+                "reason": "rollback_failed", "error": rb["error"], "note": rb["error"],
+                "before": fin["before"], "after": fin["after"], "tag": fin["tag"]}
+        end
+        fin["ok"] = 1
+        fin["promoted"] = 1
+        fin["reason"] = "synthesized"
+        fin["note"] = text
+        return fin
+    end
+
     // One pair review + mainline evaluation/commit. Returns the promote result
     // with "best" and both review texts attached.
     func pair_review(first, second, review_round, plan_text, task_text)
@@ -151,59 +337,43 @@ start(input)
         if (pair_d1 == "") && (pair_d2 == "")
             return {"ok": 0, "reason": "no_changes", "best": "", "error": ""}
         end
-        // A clean side loses without needing a review, but the non-empty
-        // candidate still has to satisfy its requirements.
+        // Clean side: no peer to review, but the assistant still synthesizes
+        // the changed candidate with the current mainline.
         if pair_d1 == ""
-            let comp2 = compliance_check(second, review_round, plan_text, task_text)
-            if !comp2["ok"]
-                env_set("peer_" + first, comp2["text"])
-                env_set("peer_" + second, comp2["text"])
-                log("compliance failed: " + second)
-                return {"ok": 0, "reason": "requirements_failed", "best": second,
-                    "error": comp2["text"]}
-            end
-            let pair_p2 = host_call("project_promote", second, review_round)
-            if pair_p2["ok"]
+            log("synthesizing: " + second + " + mainline")
+            let synth2 = synthesize_update("", second, review_round, plan_text, task_text, "", "")
+            let note2 = "\nSYNTHESIS(" + synth2["reason"] + "):\n" +
+                clip(synth2["note"], 6000)
+            env_set("peer_" + first, env_get("peer_" + first) + note2)
+            env_set("peer_" + second, env_get("peer_" + second) + note2)
+            if synth2["promoted"] == 1
                 sync_pair(first, second)
             end
-            if !pair_p2["ok"] && pair_p2["reason"] == "merge_conflict"
-                let conflict_note2 = "\nMERGE_CONFLICT:\n" + pair_p2["error"]
-                env_set("peer_" + first, env_get("peer_" + first) + conflict_note2)
-                env_set("peer_" + second, env_get("peer_" + second) + conflict_note2)
-            end
-            pair_p2["best"] = second
-            log("pair " + first + " vs " + second + " -> " + second +
-                " clean-side ok=" + pair_p2["ok"] +
-                " reason=" + pair_p2["reason"] +
-                " auto_merged=" + pair_p2["auto_merged"] +
-                " mainline=" + pair_p2["after"])
-            return pair_p2
+            synth2["best"] = "synthesis"
+            log("pair " + first + " vs " + second + " clean-side -> synthesis" +
+                " ok=" + synth2["ok"] +
+                " promoted=" + synth2["promoted"] +
+                " reason=" + synth2["reason"] +
+                " mainline=" + synth2["after"])
+            return synth2
         end
         if pair_d2 == ""
-            let comp1 = compliance_check(first, review_round, plan_text, task_text)
-            if !comp1["ok"]
-                env_set("peer_" + first, comp1["text"])
-                env_set("peer_" + second, comp1["text"])
-                log("compliance failed: " + first)
-                return {"ok": 0, "reason": "requirements_failed", "best": first,
-                    "error": comp1["text"]}
-            end
-            let pair_p1 = host_call("project_promote", first, review_round)
-            if pair_p1["ok"]
+            log("synthesizing: " + first + " + mainline")
+            let synth1 = synthesize_update(first, "", review_round, plan_text, task_text, "", "")
+            let note1 = "\nSYNTHESIS(" + synth1["reason"] + "):\n" +
+                clip(synth1["note"], 6000)
+            env_set("peer_" + first, env_get("peer_" + first) + note1)
+            env_set("peer_" + second, env_get("peer_" + second) + note1)
+            if synth1["promoted"] == 1
                 sync_pair(first, second)
             end
-            if !pair_p1["ok"] && pair_p1["reason"] == "merge_conflict"
-                let conflict_note1 = "\nMERGE_CONFLICT:\n" + pair_p1["error"]
-                env_set("peer_" + first, env_get("peer_" + first) + conflict_note1)
-                env_set("peer_" + second, env_get("peer_" + second) + conflict_note1)
-            end
-            pair_p1["best"] = first
-            log("pair " + first + " vs " + second + " -> " + first +
-                " clean-side ok=" + pair_p1["ok"] +
-                " reason=" + pair_p1["reason"] +
-                " auto_merged=" + pair_p1["auto_merged"] +
-                " mainline=" + pair_p1["after"])
-            return pair_p1
+            synth1["best"] = "synthesis"
+            log("pair " + first + " vs " + second + " clean-side -> synthesis" +
+                " ok=" + synth1["ok"] +
+                " promoted=" + synth1["promoted"] +
+                " reason=" + synth1["reason"] +
+                " mainline=" + synth1["after"])
+            return synth1
         end
 
         log("mutual review: " + first + " <-> " + second)
@@ -222,65 +392,32 @@ start(input)
             end
             pair_ri = pair_ri + 1
         end
-        // Feedback each agent receives: the other agent's review of it.
+        // Each agent first gets the peer's review, then the assistant's
+        // synthesis result. Both are relative strengths/weaknesses for the
+        // next iteration.
         env_set("peer_" + first, pair_rv2)
         env_set("peer_" + second, pair_rv1)
 
-        log("judge pair: " + first + " vs " + second)
-        let pair_judge_prompt = "JUDGE this pair. Prefer the candidate that is complete, correct, minimal-risk, and mergeable; respect every explicit task requirement. Use FILES to check scope. Answer with exactly one id: " + first + " or " + second + ".\nTASK:\n" + task_text + "\nPLAN:\n" + plan_text + "\nREQUIREMENTS_A:\n" + req_first + "\nA=" + first + "\nFILES:\n" + pair_s1 + "\nDIFF:\n" + clip(pair_d1, 32000) + "\nREVIEW:\n" + clip(pair_rv2, 8000) + "\nREQUIREMENTS_B:\n" + req_second + "\nNODE_PROMPT_A:\n" + np_first + "\nNODE_PROMPT_B:\n" + np_second + "\nB=" + second + "\nFILES:\n" + pair_s2 + "\nDIFF:\n" + clip(pair_d2, 32000) + "\nREVIEW:\n" + clip(pair_rv1, 8000)
-        let pair_judge = ask_slot(pair_judge_prompt, "judge")
-        let pair_best = choose_pair(pair_judge, first, second)
-        let pair_comp = compliance_check(pair_best, review_round, plan_text, task_text)
-        if !pair_comp["ok"]
-            env_set("peer_" + first, pair_rv2 + "\nCOMPLIANCE:\n" + pair_comp["text"])
-            env_set("peer_" + second, pair_rv1 + "\nCOMPLIANCE:\n" + pair_comp["text"])
-            log("compliance failed: " + pair_best)
-            return {"ok": 0, "reason": "requirements_failed", "best": pair_best,
-                "error": pair_comp["text"], "review_first": pair_rv1,
-                "review_second": pair_rv2}
-        end
-        let pair_promo = host_call("project_promote", pair_best, review_round)
-        // A merge conflict is candidate-specific, not a reason to stop the
-        // whole duel. Try the other reviewed candidate once.
-        if !pair_promo["ok"] && pair_promo["reason"] == "merge_conflict"
-            let alternate = first
-            if pair_best == first
-                alternate = second
-            end
-            log("promote conflict; trying alternate: " + alternate)
-            let alt_comp = compliance_check(alternate, review_round, plan_text, task_text)
-            if alt_comp["ok"]
-                let alt_promo = host_call("project_promote", alternate, review_round)
-                if alt_promo["ok"]
-                    pair_best = alternate
-                    pair_promo = alt_promo
-                    pair_promo["fallback"] = 1
-                else
-                    log("alternate promote failed: " + alternate +
-                        " reason=" + alt_promo["reason"])
-                end
-            else
-                log("alternate compliance failed: " + alternate)
-            end
-        end
-        if pair_promo["ok"]
+        log("synthesizing: " + first + " + " + second)
+        let synth = synthesize_update(first, second, review_round, plan_text,
+                                      task_text, pair_rv1, pair_rv2)
+        let synth_note = "\nSYNTHESIS(" + synth["reason"] + "):\n" +
+            clip(synth["note"], 8000)
+        env_set("peer_" + first, env_get("peer_" + first) + synth_note)
+        env_set("peer_" + second, env_get("peer_" + second) + synth_note)
+        if synth["promoted"] == 1
             sync_pair(first, second)
         end
-        if !pair_promo["ok"] && pair_promo["reason"] == "merge_conflict"
-            let conflict_note = "\nMERGE_CONFLICT:\n" + pair_promo["error"]
-            env_set("peer_" + first, env_get("peer_" + first) + conflict_note)
-            env_set("peer_" + second, env_get("peer_" + second) + conflict_note)
-        end
-        pair_promo["best"] = pair_best
-        pair_promo["review_first"] = pair_rv1
-        pair_promo["review_second"] = pair_rv2
-        log("pair " + first + " vs " + second + " -> " + pair_best +
-            " ok=" + pair_promo["ok"] +
-            " reason=" + pair_promo["reason"] +
-            " auto_merged=" + pair_promo["auto_merged"] +
-            " mainline=" + pair_promo["after"] +
-            " error=" + clip(pair_promo["error"], 400))
-        return pair_promo
+        synth["best"] = "synthesis"
+        synth["review_first"] = pair_rv1
+        synth["review_second"] = pair_rv2
+        log("pair " + first + " vs " + second + " -> synthesis" +
+            " ok=" + synth["ok"] +
+            " promoted=" + synth["promoted"] +
+            " reason=" + synth["reason"] +
+            " mainline=" + synth["after"] +
+            " error=" + clip(synth["error"], 400))
+        return synth
     end
 
     if input == "__tick__"
@@ -305,13 +442,13 @@ start(input)
     ensure_workspace("assistant")
     let initial_nodes = ensure_nodes()
     log("planning the task...")
-    let plan = ask_slot("PLAN this task for the enabled nodes. Define acceptance criteria, contrast implementation strategies, and list merge risks. Keep it concise." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "TASK:" + "\n" + input, "plan")
+    let plan = ask_slot("PLAN this task for the enabled nodes. All enabled developer nodes must target the same user-visible deliverable and acceptance criteria. Give each node a different implementation approach or improvement perspective (for example architecture, visual detail, performance/robustness); different file layouts or architectures are allowed when the task permits. Never assign a node a different deliverable, a partial fallback that is not the full deliverable, or a verification-only role. If the task requires a specific file/layout, all nodes must honor it. Define shared acceptance criteria, a shared implementation outline, and merge risks. Keep it concise." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "TASK:" + "\n" + input, "plan")
     log("plan ready")
     env_set("plan", plan)
     env_set("task", input)
 
     log("extracting requirements...")
-    let req_prompt = "EXTRACT REQUIREMENTS from the user task and the enabled node prompts. Return ONLY a JSON array. Each object must have: kind (HARD|SOURCE|FACTUAL|FORMAT|FORBIDDEN|ACCEPTANCE), text, hard (boolean), scope (global or agents), agents (array of node ids that need it), source. Split compound requirements. Preserve explicit URLs, sources, truthfulness/evidence rules, forbidden actions, output format, and acceptance checks. Use global when every node needs it." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "PLAN:" + "\n" + plan + "\n" + "TASK:" + "\n" + input
+    let req_prompt = "EXTRACT REQUIREMENTS from the USER TASK and the shared acceptance criteria only. Return ONLY a JSON array. Each object must have: kind (HARD|SOURCE|FACTUAL|FORMAT|FORBIDDEN|ACCEPTANCE), text, hard (boolean), scope (global or agents), agents (array of node ids that need it), source. Split compound requirements. Preserve explicit URLs, sources, truthfulness/evidence rules, forbidden actions, output format, and acceptance checks. Do NOT turn plan role assignments, per-node strategies, architecture choices, execution order, or 'node X does Y' statements into requirements. Requirements describe the user-visible deliverable and acceptance criteria, not which node uses which files or architecture. Do not require identical files unless the user explicitly did. Use scope global for all nodes unless the user explicitly assigned a distinct requirement to one node." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "PLAN:" + "\n" + plan + "\n" + "TASK:" + "\n" + input
     let req_json = ask_slot(req_prompt, "requirements")
     let req_res = host_call("requirements_import", req_json)
     let req_count = req_res["count"]
@@ -325,6 +462,8 @@ start(input)
     // 0 (default) = run until cancelled; positive = stop after that many
     // consecutive batches without a mainline update.
     let idle_limit = host_call("idle_limit")
+    let max_rounds = host_call("max_rounds")
+    let target_promotions = host_call("target_promotions")
     let pending = ""
     let idle = 0
     let promoted = 0
@@ -332,6 +471,14 @@ start(input)
     let fatal = ""
     while 1
         if cancelled()
+            break
+        end
+        if max_rounds > 0 && round >= max_rounds
+            log("max rounds reached: " + max_rounds)
+            break
+        end
+        if target_promotions > 0 && promoted >= target_promotions
+            log("target promotions reached: " + promoted)
             break
         end
         // Re-read the blueprint every batch: node add/delete/edit and script
@@ -417,8 +564,10 @@ start(input)
                         log("pair review: " + pending + " vs " + agent)
                         let pr = pair_review(pending, agent, round, plan, input)
                         if pr["ok"]
-                            batch_promoted = batch_promoted + 1
-                            promoted = promoted + 1
+                            if pr["promoted"] == 1
+                                batch_promoted = batch_promoted + 1
+                                promoted = promoted + 1
+                            end
                         else
                             let pr_reason = pr["reason"]
                             log("pair promote failed: " + pending + " vs " +
@@ -435,10 +584,15 @@ start(input)
                                     "best": pr["best"], "reason": pr_reason,
                                     "error": pr["error"]})
                             else
-                                if pr_reason == "merge_conflict"
-                                    log("merge conflict blocked: " + pending +
-                                        " vs " + agent)
-                                    emit("promote_conflict", {"round": round,
+                                if recoverable_promote_reason(pr_reason) == 1
+                                    log("promote blocked: " + pending +
+                                        " vs " + agent + " reason=" +
+                                        pr_reason)
+                                    let event_type = "promote_conflict"
+                                    if pr_reason == "gate_failed"
+                                        event_type = "promote_gate_failed"
+                                    end
+                                    emit(event_type, {"round": round,
                                         "agent_a": pending, "agent_b": agent,
                                         "best": pr["best"], "reason": pr_reason,
                                         "error": pr["error"]})
@@ -468,42 +622,41 @@ start(input)
         // If nobody else produced a change, the waiting candidate is
         // evaluated alone instead of being stuck forever without a partner.
         if batch_changed == 0 && pending != ""
-            let solo_comp = compliance_check(pending, round, plan, input)
-            if !solo_comp["ok"]
-                env_set("peer_" + pending, solo_comp["text"])
-                log("compliance failed: " + pending)
-            else
-                let solo = host_call("project_promote", pending, round)
-                if solo["ok"]
+            log("synthesizing: " + pending + " + mainline")
+            let solo = synthesize_update("", pending, round, plan, input, "", "")
+            let solo_note = "\nSYNTHESIS(" + solo["reason"] + "):\n" +
+                clip(solo["note"], 8000)
+            env_set("peer_" + pending,
+                    env_get("peer_" + pending) + solo_note)
+            if solo["ok"]
+                if solo["promoted"] == 1
                     batch_promoted = batch_promoted + 1
                     promoted = promoted + 1
                     sync_all(node_ids)
+                end
+            else
+                let solo_reason = solo["reason"]
+                log("solo " + pending + " failed reason=" + solo_reason +
+                    " error=" + clip(solo["error"], 400))
+                if recoverable_promote_reason(solo_reason) == 1
+                    emit("promote_conflict", {"round": round,
+                        "agent_a": pending, "agent_b": "",
+                        "best": "synthesis", "reason": solo_reason,
+                        "error": solo["error"]})
                 else
-                    let solo_reason = solo["reason"]
-                    log("solo " + pending + " failed reason=" + solo_reason +
-                        " error=" + clip(solo["error"], 400))
-                    if solo_reason == "merge_conflict"
-                        let solo_conflict = "\nMERGE_CONFLICT:\n" + solo["error"]
-                        env_set("peer_" + pending,
-                                env_get("peer_" + pending) + solo_conflict)
-                        emit("promote_conflict", {"round": round,
+                    if solo_reason != "no_changes"
+                        emit("promote_error", {"round": round,
                             "agent_a": pending, "agent_b": "",
-                            "best": pending, "reason": solo_reason,
+                            "best": "synthesis", "reason": solo_reason,
                             "error": solo["error"]})
-                    else
-                        if solo_reason != "no_changes"
-                            emit("promote_error", {"round": round,
-                                "agent_a": pending, "agent_b": "",
-                                "best": pending, "reason": solo_reason,
-                                "error": solo["error"]})
-                            fatal = solo_reason
-                        end
+                        fatal = solo_reason
                     end
                 end
-                log("solo " + pending + " ok=" + solo["ok"] +
-                    " reason=" + solo["reason"] +
-                    " auto_merged=" + solo["auto_merged"])
             end
+            log("solo " + pending + " synthesis ok=" + solo["ok"] +
+                " promoted=" + solo["promoted"] +
+                " reason=" + solo["reason"] +
+                " mainline=" + solo["after"])
             pending = ""
         end
 
@@ -519,8 +672,13 @@ start(input)
         else
             idle = idle + 1
         end
-        log("batch " + round + " promoted=" + promoted + " idle=" + idle +
+        log("batch " + round + " batch_promoted=" + batch_promoted +
+            " promoted_total=" + promoted + " idle=" + idle +
             " pending=" + pending)
+        if target_promotions > 0 && promoted >= target_promotions
+            log("target promotions reached: " + promoted)
+            break
+        end
         if idle_limit > 0 && idle >= idle_limit
             break
         end

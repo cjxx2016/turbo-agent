@@ -73,10 +73,9 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
     DuelRuntimeConfig config;
     config.repo = target;
     config.mainline_ref = "ta/main";
+    // Empty gates are intentional: the NL judge/verify nodes decide how to
+    // validate a candidate. Explicit --duel-gate commands remain supported.
     config.gate_commands = gates;
-    if (config.gate_commands.empty()) {
-        config.gate_commands.push_back("git diff --check");
-    }
     config.tick_ms = tick_ms > 0 ? tick_ms : 5000;
     config.idle_limit = impl_->idle_limit_;
     config.slot_base = slot_base;

@@ -2,6 +2,7 @@
 
 #include "blueprint.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <mutex>
 #include <stdexcept>
@@ -125,7 +126,6 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
         impl_->config.run_dir = (std::filesystem::u8path(impl_->config.repo) /
                                  ".turbo-agent" / "duel").u8string();
     }
-
     impl_->blueprint = std::make_unique<BlueprintStore>(
         impl_->config.run_dir, impl_->config.script_dir);
     std::string blueprint_err;
@@ -158,13 +158,18 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
         base.sessions_dir = (std::filesystem::u8path(run_dir) / "sessions").u8string();
     }
     impl_->local_slot = std::make_unique<LocalAgentSlot>(
-        std::move(base), [this](const std::string & agent) {
+        std::move(base), [this](const std::string & agent,
+                                const std::string & context) {
+            if (agent == "assistant" && context == "synthesize") {
+                return impl_->project->synthesis_workspace();
+            }
             return impl_->project->workspace_for(agent);
         });
 
     impl_->runtime = std::make_unique<say::Runtime>();
-    for (const char * id : {"s0", "s1", "s2"}) {
-        impl_->runtime->add_slot(id, "local",
+    const int slot_count = std::max(1, impl_->config.slot_count);
+    for (int i = 0; i < slot_count; ++i) {
+        impl_->runtime->add_slot("s" + std::to_string(i), "remote",
             [this](const std::string & agent, const std::string & context,
                    const std::string & prompt, std::string & slot_err) {
                 return impl_->local_slot->run(agent, context, prompt, slot_err);
@@ -191,6 +196,8 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
         *impl_->runtime, impl_->config.script_dir, impl_->config.run_dir,
         impl_->config.tick_ms, impl_->project.get(), impl_->blueprint.get());
     impl_->service->set_idle_limit(impl_->config.idle_limit);
+    impl_->service->set_max_rounds(impl_->config.max_rounds);
+    impl_->service->set_target_promotions(impl_->config.target_promotions);
     impl_->service->set_slot_factory(
         [this](const nlohmann::json & spec, std::string & err) {
             if (!spec.is_object()) {
@@ -241,7 +248,11 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
             bool_field("tools", cfg.tools_enabled);
             string_field("skills_dir", cfg.skills_dir);
             auto slot = std::make_unique<LocalAgentSlot>(
-                std::move(cfg), [this](const std::string & agent) {
+                std::move(cfg), [this](const std::string & agent,
+                                       const std::string & context) {
+                    if (agent == "assistant" && context == "synthesize") {
+                        return impl_->project->synthesis_workspace();
+                    }
                     return impl_->project->workspace_for(agent);
                 });
             LocalAgentSlot * raw = slot.get();
