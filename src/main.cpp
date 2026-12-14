@@ -234,9 +234,12 @@ void print_help() {
         "  --duel-repo D     repository for the duel (required with --duel)\n"
         "  --duel-base REF   base ref (default HEAD)\n"
         "  --duel-mainline B mainline branch (default ta/main)\n"
-        "  --duel-gate CMD   gate command, repeatable (default git diff --check)\n"
+        "  --duel-gate CMD   optional trusted gate command, repeatable\n"
         "  --duel-run-dir D  run/worktree state directory\n"
         "  --duel-script-dir D assistant/developer NL scripts (default scripts/duel)\n"
+        "  --duel-slots N    execution slots sharing --url (default 3)\n"
+        "  --duel-max-rounds N  stop after N batches (default 0 = infinite)\n"
+        "  --duel-target-promotions N  stop after N successful mainline CAS (default 0)\n"
         "  --no-color        disable ANSI colours in the TUI (NO_COLOR also works)\n"
         "\n"
         "REPL commands: /help lists them all (also /status /serverlog /thinking)\n");
@@ -704,6 +707,9 @@ int run_duel(const AgentConfig & base,
              const std::string & script_dir,
              const std::vector<std::string> & gates,
              int tick_ms,
+             int slot_count,
+             int max_rounds,
+             int target_promotions,
              const std::string & task) {
     if (repo.empty()) {
         fprintf(stderr, "[duel] --duel-repo is required\n");
@@ -716,11 +722,14 @@ int run_duel(const AgentConfig & base,
     config.worktree_root = worktree_root;
     config.run_dir = run_dir;
     config.script_dir = script_dir.empty() ? "scripts/duel" : script_dir;
+    // Gate commands are an optional, explicit operator choice. Quality
+    // decisions belong to the NL review/judge/verify nodes, not to a built-in
+    // checker.
     config.gate_commands = gates;
-    if (config.gate_commands.empty()) {
-        config.gate_commands.push_back("git diff --check");
-    }
     config.tick_ms = tick_ms > 0 ? tick_ms : 5000;
+    config.slot_count = slot_count > 0 ? slot_count : 3;
+    config.max_rounds = max_rounds > 0 ? max_rounds : 0;
+    config.target_promotions = target_promotions > 0 ? target_promotions : 0;
     config.slot_base = base;
     config.slot_base.approval_mode = "yolo";
     config.slot_base.fast_reply_enabled = false;
@@ -830,6 +839,9 @@ int main(int argc, char ** argv) {
     std::string duel_script_dir = "scripts/duel";
     std::vector<std::string> duel_gates;
     int duel_tick_ms = 5000;
+    int duel_slots = 3;
+    int duel_max_rounds = 0;
+    int duel_target_promotions = 0;
     bool no_env = false;
     bool harness2 = false;
     std::string flow_opt;
@@ -958,6 +970,12 @@ int main(int argc, char ** argv) {
             duel_gates.push_back(next("--duel-gate"));
         } else if (a == "--duel-tick-ms") {
             duel_tick_ms = atoi(next("--duel-tick-ms").c_str());
+        } else if (a == "--duel-slots") {
+            duel_slots = atoi(next("--duel-slots").c_str());
+        } else if (a == "--duel-max-rounds") {
+            duel_max_rounds = atoi(next("--duel-max-rounds").c_str());
+        } else if (a == "--duel-target-promotions") {
+            duel_target_promotions = atoi(next("--duel-target-promotions").c_str());
         } else if (a == "--plain" || a == "--no-ui") {
             plain_flag = true;
         } else if (a == "--no-color") {
@@ -1048,7 +1066,8 @@ int main(int argc, char ** argv) {
     if (duel_flag) {
         return run_duel(cfg, duel_repo, duel_base, duel_mainline,
                         duel_worktree_root, duel_run_dir, duel_script_dir,
-                        duel_gates, duel_tick_ms, task);
+                        duel_gates, duel_tick_ms, duel_slots,
+                        duel_max_rounds, duel_target_promotions, task);
     }
 
     context::Store context_store;

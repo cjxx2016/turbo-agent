@@ -52,6 +52,30 @@ public:
     std::string diff_stat_for(const std::string & agent_id,
                               std::string & err) const;
 
+    // First phase of a promotion: commits the candidate, merges it in the
+    // integration worktree, and runs optional gate commands, but does NOT move
+    // mainline. The returned integration worktree holds the exact tree that
+    // would be promoted, so an NL verify agent can accept/reject it before the
+    // ref advances. `before`/`merge_commit` feed commit_promotion().
+    bool propose_promotion(const std::string & agent_id, int round,
+                           const std::string & message, std::string & before,
+                           std::string & merge_commit,
+                           std::string & integration_path, std::string & reason,
+                           std::string & err, bool * auto_merged = nullptr);
+
+    // Second phase: re-checks mainline views, compare-and-swaps mainline to
+    // merge_commit, tags the merge, and refreshes views. Call only after the NL
+    // verify agent accepted the integration tree. A view-refresh failure still
+    // fills `after`/`tag` (mainline advanced) and returns false with
+    // "mainline_view_refresh_failed".
+    bool commit_promotion(const std::string & before,
+                          const std::string & merge_commit, int round,
+                          const std::string & agent_id, std::string & after,
+                          std::string & tag, std::string & reason,
+                          std::string & err);
+
+    // Convenience wrapper: propose + commit without an intermediate agent
+    // review. Used by older callers/tests; the duel policy uses the two phases.
     // Commits the candidate, merges it in an integration worktree, runs the
     // gate commands, updates mainline by compare-and-swap, and tags the merge.
     // A candidate/mainline merge conflict is retried with "-X theirs" so the
@@ -77,6 +101,27 @@ public:
                         std::string & err, bool * auto_merged = nullptr);
     // Hard reset a candidate to mainline and remove untracked files.
     bool reset_workspace(const std::string & agent_id, std::string & err);
+
+    // Assistant-owned synthesis workspace. prepare_synthesis() resets a clean
+    // worktree to the current mainline and returns its path; the NL synthesis
+    // context edits that worktree with its tools. commit_synthesis() commits
+    // the edited tree without moving mainline, so the normalize/verify/CAS
+    // steps can still reject it.
+    bool prepare_synthesis(std::string & before, std::string & path,
+                           std::string & err);
+    std::string synthesis_workspace() const;
+    // Accepts both shapes: the agent left uncommitted edits, or the agent
+    // committed its own synthesis on the synthesis branch. `before` is the
+    // mainline commit the synthesis started from. Never moves mainline.
+    bool commit_synthesis(const std::string & before, int round,
+                          const std::string & message, std::string & commit,
+                          std::string & reason, std::string & err);
+
+    // Undo one promotion after the assistant's post-merge verification says
+    // the new mainline is worse/broken. Generic CAS + view refresh; the
+    // decision is entirely NL/agent policy.
+    bool rollback_mainline(const std::string & after, const std::string & before,
+                           std::string & err);
 
     std::string status_json(std::string & err) const;
 

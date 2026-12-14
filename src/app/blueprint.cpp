@@ -60,9 +60,24 @@ BlueprintStore::BlueprintStore(std::string run_dir, std::string script_dir)
 
 BlueprintStore::~BlueprintStore() = default;
 
+namespace {
+
+std::string template_signature(const std::string & text) {
+    unsigned long long hash = 1469598103934665603ULL;
+    for (const unsigned char c : text) {
+        hash ^= c;
+        hash *= 1099511628211ULL;
+    }
+    return std::to_string(hash);
+}
+
+} // namespace
+
 bool BlueprintStore::load(std::string & err) {
     std::lock_guard<std::mutex> lock(mu_);
     template_ = read_text(std::filesystem::u8path(script_dir_) / "developer.nl");
+    const std::string current_signature =
+        template_.empty() ? std::string() : template_signature(template_);
     nodes_.clear();
     if (std::filesystem::exists(path_)) {
         std::ifstream in(path_, std::ios::binary);
@@ -71,13 +86,18 @@ bool BlueprintStore::load(std::string & err) {
         const nlohmann::json root = nlohmann::json::parse(text, nullptr, false);
         if (!root.is_discarded() && root.is_object() &&
             root.contains("nodes") && root["nodes"].is_array()) {
+            const std::string stored_signature =
+                root.value("template_hash", std::string());
+            const bool template_changed =
+                !current_signature.empty() &&
+                stored_signature != current_signature;
             for (const auto & item : root["nodes"]) {
                 if (!item.is_object()) continue;
                 BlueprintNode node;
                 node.id = json_string(item, "id", "");
                 if (!valid_node_id(node.id)) continue;
                 node.title = json_string(item, "title", node.id);
-                node.role = json_string(item, "role", "verifier");
+                node.role = json_string(item, "role", "detailer");
                 node.slot = json_string(item, "slot", "s0");
                 node.prompt = json_string(item, "prompt", "");
                 node.script = json_string(item, "script", "");
@@ -94,7 +114,22 @@ bool BlueprintStore::load(std::string & err) {
                         }
                     }
                 }
-                if (node.script.empty()) {
+                // Migrate the old built-in default (dev3 was a verification-
+                // only node, which made one competitor produce a test harness
+                // instead of the shared deliverable). Custom scripts are left
+                // untouched.
+                if (!node.custom_script && node.id == "dev3" &&
+                    node.role == "verifier" && node.title == "Verifier") {
+                    node.role = "detailer";
+                    node.title = "Detailer";
+                    node.script.clear();
+                }
+                // developer.nl is the source of truth for non-custom nodes;
+                // regenerate when the template changes so NL edits hot-reload
+                // instead of being frozen inside blueprint.json.
+                if (template_changed && !node.custom_script) {
+                    node.script = generate_script_locked(node.id, node.role);
+                } else if (node.script.empty()) {
                     node.script = generate_script_locked(node.id, node.role);
                 }
                 if (!node.script.empty()) nodes_.push_back(std::move(node));
@@ -110,7 +145,7 @@ bool BlueprintStore::load(std::string & err) {
         } defaults[] = {
             {"dev1", "Architect", "architect", "s0"},
             {"dev2", "Minimalist", "minimalist", "s1"},
-            {"dev3", "Verifier", "verifier", "s2"},
+            {"dev3", "Detailer", "detailer", "s2"},
         };
         for (const auto & d : defaults) {
             BlueprintNode node;
@@ -163,7 +198,11 @@ BlueprintNode * BlueprintStore::find_locked(const std::string & id) {
 bool BlueprintStore::save_locked(std::string & err) {
     std::error_code ec;
     std::filesystem::create_directories(path_.parent_path(), ec);
-    nlohmann::json root = {{"version", 1}, {"nodes", nlohmann::json::array()}};
+    nlohmann::json root = {
+        {"version", 1},
+        {"template_hash",
+         template_.empty() ? std::string() : template_signature(template_)},
+        {"nodes", nlohmann::json::array()}};
     for (const auto & node : nodes_) {
         root["nodes"].push_back({
             {"id", node.id},
@@ -424,6 +463,12 @@ struct BlueprintServer::Impl {
             assistant["status"] = "error";
             assistant["last_error"] = detail;
             set_stage_locked("assistant", "promote_error");
+        } else if (type == "promote_gate_failed") {
+            auto & assistant = agent_locked("assistant");
+            assistant["status"] = "active";
+            assistant["last_error"] =
+                event.value("reason", "") + ": " + event.value("error", "");
+            set_stage_locked("assistant", "gate_failed");
         } else if (type == "promote_conflict") {
             auto & assistant = agent_locked("assistant");
             assistant["status"] = "active";
@@ -472,6 +517,8 @@ struct BlueprintServer::Impl {
                     set_stage_locked(id, "mutual_review");
                 } else if (text.find("judge pair:") != std::string::npos) {
                     set_stage_locked(id, "judging");
+                } else if (text.find("synthesizing:") != std::string::npos) {
+                    set_stage_locked(id, "synthesizing");
                 } else if (text.find("pair ") == 0 &&
                            text.find(" -> ") != std::string::npos) {
                     const size_t arrow = text.find(" -> ") + 4;

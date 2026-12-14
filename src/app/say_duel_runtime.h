@@ -25,6 +25,9 @@ struct DuelRuntimeConfig {
     std::vector<std::string> gate_commands;
     int tick_ms = 5000;
     int idle_limit = 0; // 0 = run until cancelled
+    int slot_count = 3; // remote/llama-server slots; all share slot_base
+    int max_rounds = 0; // 0 = infinite; test/ops cap
+    int target_promotions = 0; // 0 = infinite; stop after N mainline updates
     AgentConfig slot_base;
 };
 

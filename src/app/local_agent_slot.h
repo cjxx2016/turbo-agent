@@ -14,7 +14,11 @@ namespace app {
 
 class LocalAgentSlot {
 public:
-    using WorkspaceResolver = std::function<std::string(const std::string & agent_id)>;
+    // The workspace can depend on the NLSay context: the assistant uses the
+    // same agent for synthesis and verification, but the synthesis context
+    // must edit the integration/synthesis tree instead of its own worktree.
+    using WorkspaceResolver = std::function<std::string(
+        const std::string & agent_id, const std::string & context)>;
 
     LocalAgentSlot(AgentConfig base, WorkspaceResolver workspace_for);
 
