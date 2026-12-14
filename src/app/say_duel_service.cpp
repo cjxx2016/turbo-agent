@@ -493,6 +493,30 @@ struct SayDuelService::Impl {
         // and return the first [A-Za-z0-9_-] token. Scripts use this to parse
         // WINNER=/VERDICT= without substring false positives ("NOT KEEP",
         // "ab" matching "a", or echoing the instruction text).
+        // Return the first line after the LAST `marker`; used for a
+        // one-line mutable secondary-plan update without inventing a parser.
+        runtime_.bind_host("str_line_after_last",
+            [](const nlohmann::json & args) {
+                const std::string text = arg_string(args, 0);
+                const std::string marker = arg_string(args, 1);
+                if (marker.empty()) return nlohmann::json(std::string());
+                const size_t pos = text.rfind(marker);
+                if (pos == std::string::npos) {
+                    return nlohmann::json(std::string());
+                }
+                size_t begin = pos + marker.size();
+                while (begin < text.size() &&
+                       (text[begin] == ' ' || text[begin] == '\t')) {
+                    ++begin;
+                }
+                size_t end = begin;
+                while (end < text.size() && text[end] != '\n' &&
+                       text[end] != '\r') {
+                    ++end;
+                }
+                return nlohmann::json(text.substr(begin, end - begin));
+            });
+
         runtime_.bind_host("str_token_after_last",
             [](const nlohmann::json & args) {
                 const std::string text = arg_string(args, 0);

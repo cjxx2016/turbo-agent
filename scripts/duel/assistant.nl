@@ -49,9 +49,10 @@ start(input)
 
     func dev_task(task_text, node_id, peer_text, round_value)
         return "IMPL:\n" + task_text +
-            "\nCORE_GOAL:\n" + env_get("core_goal") +
-            "\nNODE_PROMPT:\n" + host_call("node_prompt", node_id) +
-            "\nREQUIREMENTS:\n" + host_call("requirements_digest", node_id) +
+            "\nUSER_GOAL (IMMUTABLE):\n" + env_get("user_goal") +
+            "\nAGENT_PLAN_BAR (SECONDARY, ADJUSTABLE):\n" + env_get("agent_plan_bar") +
+            "\nAGENT_PLAN (SECONDARY, ADJUSTABLE):\n" + env_get("plan") + "\nNODE_PROMPT:\n" + host_call("node_prompt", node_id) +
+            "\nUSER_REQUIREMENTS (IMMUTABLE, HARD):\n" + host_call("requirements_digest", node_id) +
             "\nPEER_FEEDBACK:\n" + peer_text +
             "\nround=" + round_value
     end
@@ -94,11 +95,26 @@ start(input)
         return prefix +
             ". The previous mainline is " + before +
             "; the proposed/new mainline is " + after +
-            ". Inspect the actual tree and all current candidate worktrees; run the checks/tests you judge necessary, but consolidate them into one acceptance run rather than separate calls per requirement. Keep each command bounded (set timeout_sec) and do not start background servers or pipelines that keep stdin open. Compare it with the previous mainline and every candidate. For each concrete check write a line EVIDENCE=<command or inspection> => <observed result>. Reject it unless it is clearly better than the previous mainline in at least one concrete, verifiable dimension (new feature, fixed defect, stronger validation, passing new tests, measurable performance/accessibility); equality or cosmetic-only changes are not enough. If it is not clearly the best current implementation, or it does not actually work, reject it. End with exactly VERDICT=KEEP or VERDICT=ROLLBACK." +
-            "\nCORE_GOAL:\n" + env_get("core_goal") +
+            ". Inspect the actual tree and the candidates needed to judge the user goal; run the checks/tests you judge necessary; choose an acceptance run appropriate to the task. The environment exposes the installed browser as `msedge` (or `"%EDGE%"`, quoted, for the full path) plus Node for vm/DOM-stub checks; use whichever is appropriate. Keep each command bounded (set timeout_sec) and do not start background servers or pipelines that keep stdin open. For each concrete check write a line EVIDENCE=<command or inspection> => <observed result>. Reject it if any USER_GOAL/USER_REQUIREMENTS is violated. AGENT_PLAN/AGENT_PLAN_BAR are secondary and may be adjusted. Otherwise reject unless it is clearly better than the previous mainline in at least one concrete, verifiable dimension (new feature, fixed defect, stronger validation, passing new tests, measurable performance/accessibility); equality or cosmetic-only changes are not enough. If it is not clearly the best current implementation, or it does not actually work, reject it. A browser/tool that fails to start is an environment problem, not a candidate defect: switch to an equivalent check (Node/vm, DOM stub, static execution, or a direct `msedge` invocation) and report the failure as evidence. Do not ROLLBACK solely because the browser or a particular test harness is unavailable. Do not require tests or checks that USER_REQUIREMENTS do not ask for. If you find no concrete violation and the candidate is clearly better, KEEP. End with exactly VERDICT=KEEP or VERDICT=ROLLBACK." +
+            "\nUSER_GOAL (IMMUTABLE):\n" + env_get("user_goal") +
+            "\nAGENT_PLAN_BAR (SECONDARY, ADJUSTABLE):\n" + env_get("agent_plan_bar") +
             "\nTASK:\n" + task_text +
-            "\nPLAN:\n" + plan_text +
-            "\nREQUIREMENTS:\n" + req
+            "\nAGENT_PLAN (SECONDARY, ADJUSTABLE):\n" + plan_text +
+            "\nUSER_REQUIREMENTS (IMMUTABLE, HARD):\n" + req
+    end
+
+    func decide_verdict(verdict, phase, review_round)
+        // A report can describe the evidence but omit the machine-readable
+        // final token, or stop at "incomplete" after a tool failure. Ask once
+        // for the actual decision, carrying the report rather than rerunning
+        // every check. A malformed report must not silently become ROLLBACK.
+        let decision = host_call("str_token_after_last", verdict, "VERDICT=")
+        if decision == "KEEP" || decision == "ROLLBACK"
+            return verdict
+        end
+        let sid = env_get("sid")
+        let fix = "FINAL VERIFY DECISION (" + phase + "). Your prior report is below. Give the decision now from the evidence already gathered; do not demand an unavailable tool, and do not ignore a concrete USER_GOAL/USER_REQUIREMENTS violation. A browser startup failure is not a product defect. Reply with one short sentence and end with exactly VERDICT=KEEP or VERDICT=ROLLBACK.\nPRIOR REPORT:\n" + clip(verdict, 14000)
+        return ask_slot(fix, "verify-decision-" + sid + "-" + phase + "-" + review_round)
     end
 
     func verify_mainline(before, after, candidate, plan_text, task_text, review_round)
@@ -110,6 +126,7 @@ start(input)
             " on mainline in " + repo
         let vprompt = verify_prompt(prefix, before, after, plan_text, task_text)
         let verdict = ask_slot(vprompt, "verify-post-" + sid + "-" + review_round)
+        verdict = decide_verdict(verdict, "post", review_round)
         if verdict_is_keep(verdict) == 1
             return {"rollback": 0, "text": verdict}
         end
@@ -127,6 +144,7 @@ start(input)
             " from mainline " + before
         let vprompt = verify_prompt(prefix, before, merge_commit, plan_text, task_text)
         let verdict = ask_slot(vprompt, "verify-pre-" + sid + "-" + review_round)
+        verdict = decide_verdict(verdict, "pre", review_round)
         if verdict_is_keep(verdict) == 1
             return {"keep": 1, "text": verdict}
         end
@@ -170,7 +188,7 @@ start(input)
         let c_diff = host_call("project_diff", agent)
         let c_stat = host_call("project_diff_stat", agent)
         let c_prompt = "COMPLIANCE CHECK for " + agent + ". Check the candidate against every requirement. For each requirement report R# PASS/FAIL/UNKNOWN and evidence. For SOURCE requirements, actually use web_fetch/web_search to verify the specified URL or material and include the URL; if it cannot be verified, mark UNKNOWN, not PASS. For FACTUAL requirements, require concrete evidence. If any HARD requirement fails, answer REJECT; otherwise PASS. Do not run commands or tests; the independent pre-verify handles runtime checks. End with exactly one final line: VERDICT=PASS or VERDICT=REJECT." + "\n" +
-            "REQUIREMENTS:" + "\n" + req + "\n" +
+            "USER_REQUIREMENTS (IMMUTABLE, HARD):" + "\n" + req + "\n" +
             "NODE_PROMPT:" + "\n" + host_call("node_prompt", agent) + "\n" +
             "TASK:" + "\n" + task_text + "\n" +
             "PLAN:" + "\n" + plan_text + "\n" +
@@ -183,7 +201,7 @@ start(input)
             // A detailed report may use "HARD FAIL" in prose (including
             // "no HARD FAIL"); require the explicit final token once.
             let retry_prompt = "COMPLIANCE CHECK FINAL VERDICT for " + agent + ". If any HARD requirement below failed, answer VERDICT=REJECT; otherwise answer VERDICT=PASS. Use the provided material only; do not run commands. End with exactly one final line: VERDICT=PASS or VERDICT=REJECT." + "\n" +
-                "REQUIREMENTS:" + "\n" + req + "\n" +
+                "USER_REQUIREMENTS (IMMUTABLE, HARD):" + "\n" + req + "\n" +
                 "FILES:" + "\n" + c_stat + "\n" +
                 "DIFF:" + "\n" + clip(c_diff, 16000)
             c_verdict = ask_slot(retry_prompt, "compliance-retry-" + sid + "-" + review_round)
@@ -251,12 +269,13 @@ start(input)
         end
         return "SYNTHESIZE. You are the assistant agent and you own the mainline update. Compare the " +
             scope + " and the CURRENT MAINLINE at " + repo +
-            " (mainline commit " + mainline + "). Your current workspace is a clean synthesis worktree based on mainline; edit the deliverable there with your tools. Build ONE synthesized implementation that is better than every input: keep the strengths of each candidate, merge compatible improvements, fix weaknesses found in either candidate and in the mainline, and remove bad content. Do not simply copy one candidate. Do not replace the deliverable with a test harness or a different product; remove temporary test artifacts before finishing so the synthesis tree contains only intended deliverable changes; never include __pycache__, .pyc, screenshots, logs, or test-only artifacts in the committed tree. This must be a strict improvement over the previous mainline: add a verified capability, fix a real defect, or measurably improve quality; merely rewriting/cosmetic changes are not enough. If the mainline is already the best, make no changes and answer SYNTHESIS=MAINLINE. Otherwise make the changes; run any checks you judge useful (optional), and answer SYNTHESIS=READY. The separate pre-verify agent will run the independent checks. Use the candidate worktree paths below only for targeted reads when a diff is insufficient; do not read entire files. Do not run long browser/command suites; at most one bounded smoke check; the independent pre-verify performs acceptance. The TASK/PLAN/REQUIREMENTS and candidate blocks are already supplied here; do not spend time re-reading requirements.json or blueprint.json. Keep each command bounded (set timeout_sec); do not start background servers or pipelines that keep stdin open." +
+            " (mainline commit " + mainline + "). Your current workspace is a clean synthesis worktree based on mainline; edit the deliverable there with your tools. Build ONE synthesized implementation that is better than every input: keep the strengths of each candidate, merge compatible improvements, fix weaknesses found in either candidate and in the mainline, and remove bad content. Do not simply copy one candidate. Do not replace the deliverable with a test harness or a different product; remove temporary test artifacts before finishing so the synthesis tree contains only intended deliverable changes; never include __pycache__, .pyc, screenshots, logs, or test-only artifacts in the committed tree. USER_GOAL/USER_REQUIREMENTS are first-level and immutable; AGENT_PLAN/AGENT_PLAN_BAR are secondary and adjustable and must never override them. If you revise the secondary plan, add one line PLAN_UPDATE=<compact updated plan>; never modify the user goal or requirements. This must be a strict improvement over the previous mainline against the USER_GOAL/USER_REQUIREMENTS: add a verified capability, fix a real defect, or measurably improve quality; merely rewriting/cosmetic changes are not enough. If the mainline is already the best, make no changes and answer SYNTHESIS=MAINLINE. Otherwise make the changes; run any checks you judge useful (optional), and answer SYNTHESIS=READY. The separate pre-verify agent will run the independent checks. Use the candidate worktree paths and any tools/checks you need; the installed browser is available as `msedge` (full path in `%EDGE%`). Reuse your prior synthesis context and the supplied blocks, avoid re-reading unchanged content, and prefer targeted checks. The independent pre-verify also runs acceptance. Keep commands bounded (set timeout_sec); do not start background servers or pipelines that keep stdin open." +
             a_block + b_block + review_text +
-            "\nCORE_GOAL:\n" + env_get("core_goal") +
+            "\nUSER_GOAL (IMMUTABLE):\n" + env_get("user_goal") +
+            "\nAGENT_PLAN_BAR (SECONDARY, ADJUSTABLE):\n" + env_get("agent_plan_bar") +
             "\nTASK:\n" + task_text +
-            "\nPLAN:\n" + plan_text +
-            "\nREQUIREMENTS:\n" + req +
+            "\nAGENT_PLAN (SECONDARY, ADJUSTABLE):\n" + plan_text +
+            "\nUSER_REQUIREMENTS (IMMUTABLE, HARD):\n" + req +
             "\nround=" + review_round +
             "\nDo not run git commit; the host commits the synthesis tree. Your FINAL line must be exactly SYNTHESIS=READY or SYNTHESIS=MAINLINE. READY means the synthesis tree has been changed."
     end
@@ -269,15 +288,19 @@ start(input)
                 "error": prep["error"], "note": prep["error"]}
         end
         let prompt = synthesis_prompt(first, second, review_a, review_b, plan_text, task_text, review_round)
-        let text = ask_slot(prompt, "synthesize-" + sid + "-" + review_round)
+        let text = ask_slot(prompt, "synthesize-" + sid)
         let marker = host_call("str_token_after_last", text, "SYNTHESIS=")
         if marker != "READY"
             // The model may have edited/committed the tree but forgotten the
             // required final token. Ask once for the protocol line; never
             // promote without it.
             let fix = "You are still the synthesis agent. Your synthesis worktree is " + prep["path"] + ". Do not run git commit; the host commits it. Reply with a short summary and end with exactly SYNTHESIS=READY. If you made no change and mainline is already best, end with exactly SYNTHESIS=MAINLINE. The separate pre-verify agent will run the independent checks."
-            text = ask_slot(fix, "synthesize-" + sid + "-" + review_round)
+            text = ask_slot(fix, "synthesize-" + sid)
             marker = host_call("str_token_after_last", text, "SYNTHESIS=")
+        end
+        let plan_update = host_call("str_line_after_last", text, "PLAN_UPDATE=")
+        if plan_update != ""
+            env_set("plan", plan_update)
         end
         if marker != "READY"
             return {"ok": 1, "promoted": 0, "reason": "synthesis_mainline",
@@ -387,8 +410,10 @@ start(input)
         end
 
         log("mutual review: " + first + " <-> " + second)
-        let pair_q1 = "REVIEW:\nround=" + review_round + "\nYOURS (" + first + "):\n" + clip(pair_d1, 24000) + "\nPEER (" + second + "):\n" + clip(pair_d2, 40000) + "\nPEER_FILES:\n" + pair_s2 + "\nPLAN:\n" + plan_text + "\nTASK:\n" + task_text + "\nCORE_GOAL:\n" + env_get("core_goal") + "\nREQUIREMENTS_YOURS:\n" + req_first + "\nREQUIREMENTS_PEER:\n" + req_second + "\nNODE_PROMPT_YOURS:\n" + np_first + "\nNODE_PROMPT_PEER:\n" + np_second + "\nFirst judge whether the implementation achieves the core user goal stated by the TASK (not just checklist compliance), then the explicit requirements. Review from the provided diffs, file lists, requirements, plan, and task only. Do not read whole files or run commands/browsers; the independent pre-verify will run the acceptance checks. For explicit SOURCE requirements only, a single targeted web check is allowed. Focus on requirement violations, regressions, and concrete differences. Report BETTER/DEFICIENT/WRONG/REMOVE/MISSING/ADD/MODIFY/VERDICT; for missing requirements include the R# id."
-        let pair_q2 = "REVIEW:\nround=" + review_round + "\nYOURS (" + second + "):\n" + clip(pair_d2, 24000) + "\nPEER (" + first + "):\n" + clip(pair_d1, 40000) + "\nPEER_FILES:\n" + pair_s1 + "\nPLAN:\n" + plan_text + "\nTASK:\n" + task_text + "\nCORE_GOAL:\n" + env_get("core_goal") + "\nREQUIREMENTS_YOURS:\n" + req_second + "\nREQUIREMENTS_PEER:\n" + req_first + "\nNODE_PROMPT_YOURS:\n" + np_second + "\nNODE_PROMPT_PEER:\n" + np_first + "\nFirst judge whether the implementation achieves the core user goal stated by the TASK (not just checklist compliance), then the explicit requirements. Review from the provided diffs, file lists, requirements, plan, and task only. Do not read whole files or run commands/browsers; the independent pre-verify will run the acceptance checks. For explicit SOURCE requirements only, a single targeted web check is allowed. Focus on requirement violations, regressions, and concrete differences. Report BETTER/DEFICIENT/WRONG/REMOVE/MISSING/ADD/MODIFY/VERDICT; for missing requirements include the R# id."
+        let pair_q1 = "REVIEW:\nround=" + review_round + "\nYOURS (" + first + "):\n" + clip(pair_d1, 24000) + "\nPEER (" + second + "):\n" + clip(pair_d2, 40000) + "\nPEER_FILES:\n" + pair_s2 + "\nAGENT_PLAN (SECONDARY, ADJUSTABLE):\n" + plan_text + "\nTASK:\n" + task_text + "\nUSER_GOAL (IMMUTABLE):\n" + env_get("user_goal") +
+            "\nAGENT_PLAN_BAR (SECONDARY, ADJUSTABLE):\n" + env_get("agent_plan_bar") + "\nUSER_REQUIREMENTS_YOURS (IMMUTABLE, HARD):\n" + req_first + "\nUSER_REQUIREMENTS_PEER (IMMUTABLE, HARD):\n" + req_second + "\nNODE_PROMPT_YOURS:\n" + np_first + "\nNODE_PROMPT_PEER:\n" + np_second + "\nFirst judge whether the implementation achieves the USER_GOAL and USER_REQUIREMENTS (first-level, immutable), then check AGENT_PLAN/AGENT_PLAN_BAR (secondary, adjustable; they cannot override the user goal/constraints). Use the provided diffs, file lists, requirements, plan, and task as a starting point. You may read full files, run commands/tests/browser, or use screenshots/vision if that improves an objective assessment; choose what you need, reuse your prior review context, and avoid repeating identical checks. The independent pre-verify also runs acceptance. For SOURCE requirements, verify the specified material. Focus on user-requirement violations, regressions, and concrete differences. Report BETTER/DEFICIENT/WRONG/REMOVE/MISSING/ADD/MODIFY/PLAN_CHANGE/VERDICT; for missing requirements include the R# id."
+        let pair_q2 = "REVIEW:\nround=" + review_round + "\nYOURS (" + second + "):\n" + clip(pair_d2, 24000) + "\nPEER (" + first + "):\n" + clip(pair_d1, 40000) + "\nPEER_FILES:\n" + pair_s1 + "\nAGENT_PLAN (SECONDARY, ADJUSTABLE):\n" + plan_text + "\nTASK:\n" + task_text + "\nUSER_GOAL (IMMUTABLE):\n" + env_get("user_goal") +
+            "\nAGENT_PLAN_BAR (SECONDARY, ADJUSTABLE):\n" + env_get("agent_plan_bar") + "\nUSER_REQUIREMENTS_YOURS (IMMUTABLE, HARD):\n" + req_second + "\nUSER_REQUIREMENTS_PEER (IMMUTABLE, HARD):\n" + req_first + "\nNODE_PROMPT_YOURS:\n" + np_second + "\nNODE_PROMPT_PEER:\n" + np_first + "\nFirst judge whether the implementation achieves the USER_GOAL and USER_REQUIREMENTS (first-level, immutable), then check AGENT_PLAN/AGENT_PLAN_BAR (secondary, adjustable; they cannot override the user goal/constraints). Use the provided diffs, file lists, requirements, plan, and task as a starting point. You may read full files, run commands/tests/browser, or use screenshots/vision if that improves an objective assessment; choose what you need, reuse your prior review context, and avoid repeating identical checks. The independent pre-verify also runs acceptance. For SOURCE requirements, verify the specified material. Focus on user-requirement violations, regressions, and concrete differences. Report BETTER/DEFICIENT/WRONG/REMOVE/MISSING/ADD/MODIFY/PLAN_CHANGE/VERDICT; for missing requirements include the R# id."
         let pair_rvs = parallel_agents([first, second], [pair_q1, pair_q2])
         let pair_rv1 = ""
         let pair_rv2 = ""
@@ -453,15 +478,19 @@ start(input)
     let initial_nodes = ensure_nodes()
     log("planning the task...")
     let plan = ask_slot("PLAN this task for the enabled nodes. All enabled developer nodes must target the same user-visible deliverable and acceptance criteria. Give each node a different implementation approach or improvement perspective (for example architecture, visual detail, performance/robustness); different file layouts or architectures are allowed when the task permits. Never assign a node a different deliverable, a partial fallback that is not the full deliverable, or a verification-only role. If the task requires a specific file/layout, all nodes must honor it. Define shared acceptance criteria, a shared implementation outline, and merge risks. Keep it concise." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "TASK:" + "\n" + input, "plan-" + sid)
-    let core_prompt = "CORE GOAL. From TASK and PLAN, state the single user-visible goal in 1-2 sentences, then the quality bar: 3-5 dimensions that define an excellent result beyond a feature checklist. Return exactly two labeled lines: CORE_GOAL=<...> and QUALITY_BAR=<...>." + "\n" + "TASK:" + "\n" + input + "\n" + "PLAN:" + "\n" + plan
-    let core_goal = ask_slot(core_prompt, "coregoal-" + sid)
-    env_set("core_goal", core_goal)
+    let user_goal_prompt = "USER GOAL (IMMUTABLE). From TASK only, state the single user-visible goal and the user's explicit quality expectations in 1-2 sentences. Do not use PLAN. Return exactly: USER_GOAL=<...>"
+    let user_goal = ask_slot(user_goal_prompt, "usergoal-" + sid)
+    env_set("user_goal", user_goal)
+    let plan_bar_prompt = "AGENT PLAN BAR (SECONDARY, ADJUSTABLE). From PLAN, list 3-5 acceptance/quality criteria the agents proposed. These are secondary; they may change and must never override USER_GOAL or USER_REQUIREMENTS. Return exactly: AGENT_PLAN_BAR=<...>"
+    let plan_bar = ask_slot(plan_bar_prompt, "agentbar-" + sid)
+    env_set("agent_plan_bar", plan_bar)
+    env_set("plan", plan)
     log("plan ready")
     env_set("plan", plan)
     env_set("task", input)
 
     log("extracting requirements...")
-    let req_prompt = "EXTRACT REQUIREMENTS from the USER TASK and the shared acceptance criteria only. Return ONLY a JSON array with 4-8 grouped items: group related points into one item; do not split every routine feature. Each object must have: kind (HARD|SOURCE|FACTUAL|FORMAT|FORBIDDEN|ACCEPTANCE), text, hard (boolean), scope (global or agents), agents (array of node ids that need it), source. Each item may contain multiple related clauses; keep each item compact but preserve explicit URLs, sources, truthfulness/evidence rules, forbidden actions, output format, and acceptance checks. Do NOT turn plan role assignments, per-node strategies, architecture choices, execution order, or 'node X does Y' statements into requirements. Requirements describe the user-visible deliverable and acceptance criteria, not which node uses which files or architecture. Do not require identical files unless the user explicitly did. Use scope global for all nodes unless the user explicitly assigned a distinct requirement to one node." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "PLAN:" + "\n" + plan + "\n" + "TASK:" + "\n" + input
+    let req_prompt = "EXTRACT REQUIREMENTS from the USER TASK only. The PLAN is advisory: do not turn plan acceptance criteria, proposed features, architecture, or node strategies into requirements. Return ONLY a JSON array of 4-8 grouped items; if the user explicitly stated fewer constraints, return only those. Each object must have: kind (HARD|SOURCE|FACTUAL|FORMAT|FORBIDDEN|ACCEPTANCE), text, hard (boolean), scope (global or agents), agents (array of node ids that need it), source. Preserve only constraints the user explicitly stated: URLs/sources, truthfulness/evidence rules, forbidden actions, output format, acceptance checks, and hard functional requirements. Do not invent standard game/app features or quality bars; those belong to CORE_GOAL/QUALITY_BAR and PLAN, not to hard requirements. Use scope global for all nodes unless the user explicitly assigned a distinct requirement to one node." + "\n" + "NODES:" + "\n" + node_specs(initial_nodes) + "\n" + "TASK:" + "\n" + input
     let req_json = ask_slot(req_prompt, "requirements-" + sid)
     let req_res = host_call("requirements_import", req_json)
     let req_count = req_res["count"]
@@ -575,7 +604,7 @@ start(input)
                         log("waiting for a partner: " + pending)
                     else
                         log("pair review: " + pending + " vs " + agent)
-                        let pr = pair_review(pending, agent, round, plan, input)
+                        let pr = pair_review(pending, agent, round, env_get("plan"), input)
                         if pr["ok"]
                             if pr["promoted"] == 1
                                 batch_promoted = batch_promoted + 1
@@ -636,7 +665,7 @@ start(input)
         // evaluated alone instead of being stuck forever without a partner.
         if batch_changed == 0 && pending != ""
             log("synthesizing: " + pending + " + mainline")
-            let solo = synthesize_update("", pending, round, plan, input, "", "")
+            let solo = synthesize_update("", pending, round, env_get("plan"), input, "", "")
             let solo_note = "\nSYNTHESIS(" + solo["reason"] + "):\n" +
                 clip(solo["note"], 8000)
             env_set("peer_" + pending,

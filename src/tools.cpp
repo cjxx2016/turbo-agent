@@ -790,12 +790,78 @@ std::string find_files(Context & ctx, const std::string & root,
     return truncate_middle(out, 48 * 1024);
 }
 
+namespace {
+
+// Agents may need a real browser for DOM/runtime acceptance checks. Expose the
+// installed Edge/Chrome through the normal command environment so a tool call
+// can use `msedge` (or `%EDGE%`) without guessing Program Files quoting. This
+// only prepares an available tool; the agent still decides whether to use it.
+void prepare_browser_env() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        auto env = [](const wchar_t * name) {
+            DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
+            if (n == 0) return std::wstring();
+            std::wstring value((size_t) n, L'\0');
+            GetEnvironmentVariableW(name, &value[0], n);
+            while (!value.empty() && value.back() == L'\0') value.pop_back();
+            return value;
+        };
+        auto exists = [](const std::wstring & path) {
+            return !path.empty() &&
+                   GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+        };
+        std::wstring edge = env(L"EDGE");
+        if (!exists(edge)) {
+            std::vector<std::wstring> candidates;
+            const std::wstring pf86 = env(L"ProgramFiles(x86)");
+            const std::wstring pf = env(L"ProgramFiles");
+            const std::wstring local = env(L"LOCALAPPDATA");
+            if (!pf86.empty()) {
+                candidates.push_back(pf86 + L"\\Microsoft\\Edge\\Application\\msedge.exe");
+                candidates.push_back(pf86 + L"\\Google\\Chrome\\Application\\chrome.exe");
+            }
+            if (!pf.empty()) {
+                candidates.push_back(pf + L"\\Microsoft\\Edge\\Application\\msedge.exe");
+                candidates.push_back(pf + L"\\Google\\Chrome\\Application\\chrome.exe");
+            }
+            if (!local.empty()) {
+                candidates.push_back(local + L"\\Microsoft\\Edge\\Application\\msedge.exe");
+                candidates.push_back(local + L"\\Google\\Chrome\\Application\\chrome.exe");
+            }
+            for (const auto & candidate : candidates) {
+                if (exists(candidate)) {
+                    edge = candidate;
+                    break;
+                }
+            }
+        }
+        if (edge.empty()) return;
+        SetEnvironmentVariableW(L"EDGE", edge.c_str());
+        SetEnvironmentVariableW(L"BROWSER", edge.c_str());
+        const std::wstring dir =
+            std::filesystem::path(edge).parent_path().wstring();
+        SetEnvironmentVariableW(L"EDGE_DIR", dir.c_str());
+        std::wstring path = env(L"PATH");
+        if (path.empty()) {
+            path = dir;
+        } else if (path.find(dir + L";") == std::wstring::npos) {
+            path = dir + L";" + path;
+        }
+        SetEnvironmentVariableW(L"PATH", path.c_str());
+    });
+}
+
+} // namespace
+
 std::string run_command(Context & ctx, const std::string & cmd, int timeout_ms) {
+    prepare_browser_env();
     return run_command_cap(ctx, cmd, timeout_ms, 16384);
 }
 
 std::string run_command_cap(Context & ctx, const std::string & cmd, int timeout_ms,
                            size_t cap) {
+    prepare_browser_env();
     std::string policy_err;
     if (!run_allowed(ctx, policy_err)) {
         return "ERROR: " + policy_err;
