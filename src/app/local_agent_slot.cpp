@@ -1,5 +1,6 @@
 #include "local_agent_slot.h"
 
+#include <algorithm>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -8,6 +9,27 @@ namespace app {
 namespace {
 
 class SilentObserver : public AgentObserver {};
+
+// Per-context turn budgets are resource management, not content policy: one
+// long-lived synthesis/review context can otherwise spend an unbounded number
+// of tool turns on the same files. Every agent can still choose any tool; the
+// cap only makes the stage return to the script, which can inspect the result
+// and ask for a focused continuation.
+int context_iter_cap(const std::string & context) {
+    auto prefix = [&](const char * value) {
+        return context.rfind(value, 0) == 0;
+    };
+    if (prefix("work")) return 16;
+    if (prefix("review")) return 10;
+    if (prefix("synthesize")) return 20;
+    if (prefix("verify-")) return 12;
+    if (prefix("compliance")) return 4;
+    if (prefix("plan") || prefix("usergoal") || prefix("agentbar") ||
+        prefix("requirements")) {
+        return 3;
+    }
+    return 0;
+}
 
 } // namespace
 
@@ -45,6 +67,8 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
     cfg.fast_reply_enabled = false;
     cfg.quiet = true;
     cfg.tools_enabled = true;
+    const int cap = context_iter_cap(context);
+    if (cap > 0) cfg.max_iters = std::min(cfg.max_iters, cap);
 
     try {
         Agent agent(cfg, session->context);

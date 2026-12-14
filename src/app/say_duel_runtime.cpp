@@ -160,7 +160,8 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
     impl_->local_slot = std::make_unique<LocalAgentSlot>(
         std::move(base), [this](const std::string & agent,
                                 const std::string & context) {
-            if (agent == "assistant" && context == "synthesize") {
+            if (agent == "assistant" &&
+                context.rfind("synthesize", 0) == 0) {
                 return impl_->project->synthesis_workspace();
             }
             return impl_->project->workspace_for(agent);
@@ -250,7 +251,8 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
             auto slot = std::make_unique<LocalAgentSlot>(
                 std::move(cfg), [this](const std::string & agent,
                                        const std::string & context) {
-                    if (agent == "assistant" && context == "synthesize") {
+                    if (agent == "assistant" &&
+                context.rfind("synthesize", 0) == 0) {
                         return impl_->project->synthesis_workspace();
                     }
                     return impl_->project->workspace_for(agent);
