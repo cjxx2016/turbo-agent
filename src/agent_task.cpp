@@ -16,6 +16,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <thread>
 
 using namespace agent_detail;
 
@@ -282,17 +283,47 @@ std::string Agent::run_task(const std::string & user_text) {
         compact();
         std::string err;
         nlohmann::json msg;
-        if (show) {
-            observer->on_chat_start(it, estimate_tokens());
-        }
-        try {
-            msg = chat(cfg.tools_enabled, err, cfg.quiet);
-        } catch (const std::exception & e) {
+        // A server can drop a streaming response mid-run (timeout, restart,
+        // or a long prompt). A null/discarded result means the request did not
+        // produce a usable assistant message, so treat it as transient and
+        // reconnect/replay the stateless completion instead of ending the
+        // agent turn with an empty answer.
+        int request_attempt = 0;
+        for (;;) {
             if (show) {
-                observer->on_notice(NoticeLevel::Error,
-                    "\n[error] unexpected exception in chat: " + std::string(e.what()));
+                observer->on_chat_start(it, estimate_tokens());
             }
-            return last_text;
+            try {
+                msg = chat(cfg.tools_enabled, err, cfg.quiet);
+            } catch (const std::exception & e) {
+                msg = nlohmann::json();
+                err = e.what();
+            }
+            if (fast_stop_.load() || cancel_flag_.load()) {
+                break;
+            }
+            const bool valid = !msg.is_null() && !msg.is_discarded();
+            const bool has_tool_calls = valid && msg.contains("tool_calls") &&
+                msg["tool_calls"].is_array() && !msg["tool_calls"].empty();
+            const bool has_text = valid && !get_str(msg, "content").empty();
+            if (valid && (has_tool_calls || has_text)) {
+                break;
+            }
+            if (request_attempt >= 5) {
+                break;
+            }
+            ++request_attempt;
+            if (show) {
+                observer->on_notice(NoticeLevel::Warn,
+                    "\n[retry " + std::to_string(request_attempt) +
+                    "/5] model request failed (" + err +
+                    "); reconnecting and retrying...");
+            }
+            // Exponential backoff (2s, 4s, 8s, 16s, 30s) so a short network
+            // outage is waited out instead of burning the whole batch on
+            // empty responses.
+            const int delay_ms = std::min(30000, 1000 * (1 << request_attempt));
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
         }
         if (fast_stop_.load()) {
             break;
@@ -303,10 +334,10 @@ std::string Agent::run_task(const std::string & user_text) {
             }
             break;
         }
-        if (msg.is_discarded()) {
+        if (msg.is_null() || msg.is_discarded()) {
             if (show) {
                 observer->on_notice(NoticeLevel::Error,
-                    "\n[error] request failed: " + err);
+                    "\n[error] request failed after retries: " + err);
             }
             return last_text;
         }
