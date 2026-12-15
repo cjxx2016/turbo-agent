@@ -21,7 +21,7 @@ int context_iter_cap(const std::string & context) {
     };
     if (prefix("work")) return 16;
     if (prefix("review")) return 10;
-    if (prefix("synthesize")) return 20;
+    if (prefix("synthesize")) return 36;
     if (prefix("verify-")) return 12;
     if (prefix("compliance")) return 4;
     if (prefix("plan") || prefix("usergoal") || prefix("agentbar") ||
