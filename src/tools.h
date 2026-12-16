@@ -29,6 +29,9 @@ struct Context {
     std::atomic<bool> * cancel = nullptr;
     CheckpointState * checkpoint = nullptr;
     core::ToolPolicy tool_policy;
+    // 0 keeps each tool's historical default; Agent sets a context-budget
+    // derived slice for model-visible tool output.
+    size_t output_cap_bytes = 0;
 
     Context() = default;
     explicit Context(std::string ws) : workspace(std::move(ws)) {}

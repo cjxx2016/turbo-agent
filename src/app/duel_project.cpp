@@ -711,6 +711,40 @@ std::string DuelProject::workspace_for(const std::string & agent_id) const {
     return impl_->workspace_locked(agent_id);
 }
 
+bool DuelProject::commit_candidate(const std::string & agent_id, int round,
+                                   std::string & commit, std::string & err) {
+    std::string workspace;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mu);
+        if (!impl_->bootstrapped) {
+            err = "duel project is not bootstrapped";
+            return false;
+        }
+        workspace = impl_->workspace_locked(agent_id);
+    }
+    if (workspace.empty()) {
+        err = "unknown candidate workspace: " + agent_id;
+        return false;
+    }
+    workspace::GitRepo git(impl_->config.repo);
+    const workspace::GitResult status =
+        git.run_at(workspace, {"status", "--porcelain"}, 60000);
+    if (!status.ok) {
+        err = status.output;
+        return false;
+    }
+    if (trim(body(status.output)).empty()) {
+        return git.head_at(workspace, commit, err);
+    }
+    const std::string message =
+        "dev " + agent_id + " round " + std::to_string(round);
+    if (!git.commit_all(workspace, message, commit, err)) {
+        return false;
+    }
+    err.clear();
+    return true;
+}
+
 std::string DuelProject::mainline_commit(std::string & err) const {
     std::lock_guard<std::mutex> lock(impl_->mu);
     return impl_->mainline_locked(err);
@@ -1201,6 +1235,22 @@ bool DuelProject::rollback_mainline(const std::string & after,
     }
     const std::string tag = "ta/duel/rollback/" + after.substr(0, 8);
     git.run({"-c", "core.hooksPath=NUL", "tag", "-f", tag, before}, 60000);
+    // The promotion tag is created before post-merge verification. A rolled
+    // back commit must not keep ta/duel/good/*; otherwise the tag history
+    // falsely reports a confirmed mainline generation.
+    const workspace::GitResult pointed =
+        git.run({"tag", "--points-at", after}, 30000);
+    if (pointed.ok) {
+        std::istringstream names(body(pointed.output));
+        std::string name;
+        while (std::getline(names, name)) {
+            name = trim(name);
+            if (name.rfind("ta/duel/good/", 0) == 0) {
+                git.run({"-c", "core.hooksPath=NUL", "tag", "-d", name},
+                        30000);
+            }
+        }
+    }
     std::vector<std::string> views;
     std::string view_err;
     if (!collect_mainline_views(git, impl_->config.mainline_ref, views,

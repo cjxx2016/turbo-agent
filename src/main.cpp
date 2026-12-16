@@ -19,6 +19,7 @@
 #include <shellapi.h>
 
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -730,9 +731,43 @@ int run_duel(const AgentConfig & base,
     config.slot_count = slot_count > 0 ? slot_count : 3;
     config.max_rounds = max_rounds > 0 ? max_rounds : 0;
     config.target_promotions = target_promotions > 0 ? target_promotions : 0;
-    config.slot_base = base;
-    config.slot_base.approval_mode = "yolo";
-    config.slot_base.fast_reply_enabled = false;
+    // Duel slots use the same remote capability probe as the interactive
+    // path: derive the context/completion budget from the server's reported
+    // n_ctx instead of relying only on compile-time defaults.
+    AgentConfig slot_base = base;
+    slot_base.approval_mode = "yolo";
+    slot_base.fast_reply_enabled = false;
+    try {
+        ApiClient probe(slot_base.host, slot_base.port, slot_base.protocol);
+        const ServerCaps caps = probe.get_caps();
+        if (caps.n_ctx > 0) {
+            slot_base.caps = caps;
+            slot_base.n_ctx = caps.n_ctx;
+            if (!slot_base.max_tokens_explicit) {
+                int out = caps.n_ctx / 8;
+                if (caps.n_predict > 0 && caps.n_predict < out) {
+                    out = caps.n_predict;
+                }
+                if (out > 32768) out = 32768;
+                if (out < 8192) {
+                    out = caps.n_ctx / 4 < 8192 ? caps.n_ctx / 4 : 8192;
+                }
+                if (out > 0) slot_base.max_tokens = out;
+            }
+            if (!slot_base.token_budget_explicit) {
+                const int quarter = std::max(1024, caps.n_ctx / 4);
+                const int b = caps.n_ctx - slot_base.max_tokens - 1024;
+                slot_base.token_budget = b > quarter ? b : quarter;
+            }
+        }
+    } catch (...) {
+        // Keep the local defaults when the server cannot be probed.
+    }
+    config.slot_base = slot_base;
+    if (slot_base.n_ctx > 0) {
+        fprintf(stderr, "[duel] remote caps: n_ctx=%d max_tokens=%d token_budget=%d\n",
+                slot_base.n_ctx, slot_base.max_tokens, slot_base.token_budget);
+    }
 
     app::SayDuelRuntime runtime;
     std::string err;
@@ -914,9 +949,11 @@ int main(int argc, char ** argv) {
             cfg.reasoning_effort = v;
         } else if (a == "--max-tokens") {
             cfg.max_tokens = atoi(next("--max-tokens").c_str());
+            cfg.max_tokens_explicit = true;
             max_tokens_set = true;
         } else if (a == "--budget") {
             cfg.token_budget = atoi(next("--budget").c_str());
+            cfg.token_budget_explicit = true;
             budget_set = true;
         } else if (a == "--keep") {
             cfg.keep_recent = atoi(next("--keep").c_str());

@@ -43,6 +43,11 @@ public:
                           const std::string & base, std::string & path,
                           std::string & err);
     std::string workspace_for(const std::string & agent_id) const;
+    // Host-side completion commit for a developer candidate: stages/commits
+    // only the worktree content (scratch files belong in the ignored
+    // .turbo-agent/dev/<agent>/ directory). Existing commits are returned.
+    bool commit_candidate(const std::string & agent_id, int round,
+                          std::string & commit, std::string & err);
     std::string mainline_commit(std::string & err) const;
 
     // Stages the candidate and returns its diff against mainline.

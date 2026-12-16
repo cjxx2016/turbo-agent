@@ -50,6 +50,9 @@ public:
     void set_max_rounds(int limit);
     // 0 = infinite; positive values stop after that many successful CAS.
     void set_target_promotions(int limit);
+    // Model-visible context budget (tokens) exposed to NL scripts via
+    // context_budget(); 0 means unknown/legacy defaults.
+    void set_context_budget(int tokens);
     nlohmann::json requirements_state() const;
 
 private:

@@ -30,9 +30,11 @@ struct AgentConfig {
     double temperature = 0.2;
     std::string reasoning_effort = "high"; // off|low|high|xhigh, sent per request
     int max_tokens = 8192;
+    bool max_tokens_explicit = false; // CLI/user override; otherwise derive from remote n_ctx
     int max_iters = 32;       // tool-call loop safety cap per task
     int max_resumes = 4;      // auto-continue rounds after a max_tokens truncation
     int token_budget = 16000; // compress history above this estimate
+    bool token_budget_explicit = false; // CLI/user override; otherwise derive from remote n_ctx
     int keep_recent = 6;      // messages kept intact during compression
     int n_ctx = 0;            // per-slot context from /props, 0 = unknown
     ServerCaps caps;          // model/template capabilities from /props
@@ -59,6 +61,7 @@ struct AgentConfig {
     nlohmann::json output_schema;       // null = no structured-output requirement
     bool response_format_enabled = false; // opt-in; some servers reject json_schema
     std::string system_prompt_append;   // role/protocol instructions for this task
+    std::string wrapup_hint;            // protocol requirements appended to budget wrap-up
 };
 
 struct Agent {

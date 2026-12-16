@@ -22,8 +22,13 @@ int context_iter_cap(const std::string & context) {
     if (prefix("work")) return 16;
     if (prefix("review")) return 10;
     if (prefix("synthesize")) return 36;
-    if (prefix("verify-")) return 12;
-    if (prefix("compliance")) return 4;
+    if (prefix("verify-")) return 24;
+    if (prefix("compliance")) {
+        // Compliance usually needs one targeted read of the candidate plus
+        // its final verdict. The retry path is a text-only final decision.
+        if (context.find("retry") != std::string::npos) return 2;
+        return 8;
+    }
     if (prefix("plan") || prefix("usergoal") || prefix("agentbar") ||
         prefix("requirements")) {
         return 3;
@@ -67,6 +72,27 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
     cfg.fast_reply_enabled = false;
     cfg.quiet = true;
     cfg.tools_enabled = true;
+    if (context.rfind("compliance", 0) == 0 &&
+        context.find("retry") != std::string::npos) {
+        cfg.tools_enabled = false;
+    }
+    if (context.rfind("verify-decision", 0) == 0) {
+        cfg.tools_enabled = false;
+        cfg.wrapup_hint =
+            "Reply with one short sentence and end with exactly VERDICT=KEEP or VERDICT=ROLLBACK.";
+    } else if (context.rfind("verify-", 0) == 0) {
+        cfg.wrapup_hint =
+            "This is a VERIFY task. The PAIR_A_DIFF and PAIR_B_DIFF supplied in the prompt are the pair-candidate inspection input; use them and the evidence already gathered. End with exactly VERDICT=KEEP or VERDICT=ROLLBACK. "
+            "If verification is genuinely incomplete, answer VERDICT=ROLLBACK; never KEEP without a pair comparison.";
+    } else if (context.rfind("compliance", 0) == 0) {
+        cfg.wrapup_hint =
+            "This is a COMPLIANCE task. End with exactly VERDICT=PASS or VERDICT=REJECT. "
+            "Only a concrete HARD requirement violation or missing deliverable is REJECT; "
+            "absent runtime evidence alone is not a failure.";
+    } else if (context.rfind("synthesize", 0) == 0) {
+        cfg.wrapup_hint =
+            "End with exactly SYNTHESIS=READY or SYNTHESIS=MAINLINE.";
+    }
     const int cap = context_iter_cap(context);
     if (cap > 0) cfg.max_iters = std::min(cfg.max_iters, cap);
 
