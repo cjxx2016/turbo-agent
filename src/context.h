@@ -60,6 +60,7 @@ struct ContextView {
     std::vector<nlohmann::json> messages;
     bool fitted = false;      // true when messages fit the requested budget
     bool compressed = false;
+    bool truncated = false;   // bounded tail fallback when no stored compression fits
     std::string compression_id;
     int tokens = 0;
     int raw_tokens = 0;

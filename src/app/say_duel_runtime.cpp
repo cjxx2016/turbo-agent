@@ -53,6 +53,27 @@ std::string resolve_web_asset() {
                               : candidates.front().u8string();
 }
 
+std::string workspace_for_agent_context(DuelProject * project,
+                                         const std::string & agent,
+                                         const std::string & context) {
+    if (!project) return {};
+    if (agent == "assistant") {
+        if (context.rfind("synthesize", 0) == 0) {
+            return project->synthesis_workspace();
+        }
+        const std::string prefix = "compliance-";
+        if (context.rfind(prefix, 0) == 0) {
+            std::string rest = context.substr(prefix.size());
+            const size_t dash = rest.find('-');
+            const std::string candidate =
+                dash == std::string::npos ? rest : rest.substr(0, dash);
+            if (candidate == "synthesis") return project->synthesis_workspace();
+            if (!candidate.empty()) return project->workspace_for(candidate);
+        }
+    }
+    return project->workspace_for(agent);
+}
+
 } // namespace
 
 struct SayDuelRuntime::Impl {
@@ -160,11 +181,8 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
     impl_->local_slot = std::make_unique<LocalAgentSlot>(
         std::move(base), [this](const std::string & agent,
                                 const std::string & context) {
-            if (agent == "assistant" &&
-                context.rfind("synthesize", 0) == 0) {
-                return impl_->project->synthesis_workspace();
-            }
-            return impl_->project->workspace_for(agent);
+            return workspace_for_agent_context(impl_->project.get(), agent,
+                                               context);
         });
 
     impl_->runtime = std::make_unique<say::Runtime>();
@@ -199,6 +217,7 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
     impl_->service->set_idle_limit(impl_->config.idle_limit);
     impl_->service->set_max_rounds(impl_->config.max_rounds);
     impl_->service->set_target_promotions(impl_->config.target_promotions);
+    impl_->service->set_context_budget(impl_->config.slot_base.token_budget);
     impl_->service->set_slot_factory(
         [this](const nlohmann::json & spec, std::string & err) {
             if (!spec.is_object()) {
@@ -251,11 +270,8 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
             auto slot = std::make_unique<LocalAgentSlot>(
                 std::move(cfg), [this](const std::string & agent,
                                        const std::string & context) {
-                    if (agent == "assistant" &&
-                context.rfind("synthesize", 0) == 0) {
-                        return impl_->project->synthesis_workspace();
-                    }
-                    return impl_->project->workspace_for(agent);
+                    return workspace_for_agent_context(impl_->project.get(),
+                                                       agent, context);
                 });
             LocalAgentSlot * raw = slot.get();
             impl_->extra_slots.push_back(std::move(slot));

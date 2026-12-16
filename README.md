@@ -344,7 +344,7 @@ HTTP 退避重试、预算耗尽强制收尾，以及 `AGENTS.md`/`CLAUDE.md` �
 | web_search | Bing 搜索，返回标题/URL/摘要 |
 | git | status/diff/log；显式 paths + message 的 commit |
 | list_windows | 列出可见窗口标题，供截图定位 |
-| screenshot | 全屏/窗口截图，附加给视觉模型，临时 PNG 删除 |
+| screenshot | 全屏/窗口截图；命名窗口优先用 Windows Graphics Capture，可在后台或被其他窗口遮挡时抓取，附加给视觉模型，临时 PNG 删除 |
 | view_image | 按路径或 URL 加载图片 |
 | load_skill | 按需读取项目工作流技能 |
 | todo_write | 更新任务计划 |

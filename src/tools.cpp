@@ -378,7 +378,8 @@ std::string read_file(Context & ctx, const std::string & path, int offset, int l
         out.append(data, lines[i - 1].first, lines[i - 1].second - lines[i - 1].first);
         out += '\n';
     }
-    return truncate_middle(out, 96 * 1024);
+    const size_t cap = ctx.output_cap_bytes ? ctx.output_cap_bytes : 96 * 1024;
+    return truncate_middle(out, cap);
 }
 
 bool write_file(Context & ctx, const std::string & path, const std::string & content,
@@ -726,7 +727,8 @@ std::string search_text(Context & ctx, const std::string & root,
     } else if (results >= max_results) {
         out += "... (result limit reached)";
     }
-    return truncate_middle(out, 48 * 1024);
+    const size_t cap = ctx.output_cap_bytes ? ctx.output_cap_bytes : 48 * 1024;
+    return truncate_middle(out, cap);
 }
 
 std::string find_files(Context & ctx, const std::string & root,
@@ -787,7 +789,8 @@ std::string find_files(Context & ctx, const std::string & root,
     } else if (results >= max_results) {
         out += "... (result limit reached)";
     }
-    return truncate_middle(out, 48 * 1024);
+    const size_t cap = ctx.output_cap_bytes ? ctx.output_cap_bytes : 48 * 1024;
+    return truncate_middle(out, cap);
 }
 
 namespace {
@@ -856,7 +859,8 @@ void prepare_browser_env() {
 
 std::string run_command(Context & ctx, const std::string & cmd, int timeout_ms) {
     prepare_browser_env();
-    return run_command_cap(ctx, cmd, timeout_ms, 16384);
+    const size_t cap = ctx.output_cap_bytes ? ctx.output_cap_bytes : 16384;
+    return run_command_cap(ctx, cmd, timeout_ms, cap);
 }
 
 std::string run_command_cap(Context & ctx, const std::string & cmd, int timeout_ms,

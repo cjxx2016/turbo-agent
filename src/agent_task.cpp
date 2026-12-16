@@ -45,19 +45,26 @@ std::string Agent::budget_wrapup(std::string last_text) {
         observer->on_notice(NoticeLevel::Info,
             "[budget] generating a concise summary from the gathered evidence...");
     }
-    const std::string wrapup_prompt = prompts::load(
+    std::string wrapup_prompt = prompts::load(
         "wrapup.md",
         "You have reached the interaction-round budget for this task. Do not call any "
         "more tools. Using the information already gathered, give a concise final "
         "answer: what was done, how it was verified, and what remains.");
+    if (!cfg.wrapup_hint.empty()) {
+        wrapup_prompt += "\n\nPROTOCOL REQUIREMENT (must be in your final answer): " +
+                         cfg.wrapup_hint;
+    }
 
     // Do not replay the whole tool transcript: a long web/file trail can be
     // tens of thousands of tokens and take many minutes to prefill on CPU.
     // Build a bounded evidence digest (head + tail + recent messages) and make
     // one short, streamed wrap-up request.
     std::string evidence;
+    const int wrap_budget = cfg.token_budget > 0
+        ? std::max(4000, std::min(16000, cfg.token_budget / 8))
+        : 4000;
     const context::CompactionPlan plan =
-        ctx_->plan_compaction(4000, cfg.keep_recent, sys_prompt);
+        ctx_->plan_compaction(wrap_budget, cfg.keep_recent, sys_prompt);
     if (plan.valid) {
         evidence = plan.transcript;
     }
@@ -175,6 +182,19 @@ std::string Agent::run_task(const std::string & user_text) {
     }
     tool_ctx_.workspace = workspace_;
     tool_ctx_.cancel = &cancel_flag_;
+    if (cfg.token_budget > 0) {
+        const int tb = model_context_budget();
+        if (tb > 0) {
+            size_t cap = (size_t) tb * 3 / 2;
+            cap = std::max<size_t>(8 * 1024,
+                                   std::min<size_t>(128 * 1024, cap));
+            tool_ctx_.output_cap_bytes = cap;
+        } else {
+            tool_ctx_.output_cap_bytes = 0;
+        }
+    } else {
+        tool_ctx_.output_cap_bytes = 0;
+    }
     tool_images_.clear();
     if (!cfg.quiet) {
         std::string cp_err;

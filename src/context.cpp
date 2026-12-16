@@ -618,6 +618,15 @@ CompactionPlan Manager::plan_compaction(int budget, int keep_recent,
     plan.cut = (size_t) cut;
     plan.before_messages = n;
     plan.before_tokens = estimate_tokens(extra_text);
+    // The transcript digest scales with the token budget, while each message
+    // slice also grows with the budget so large-context servers retain more
+    // evidence than a 16k-budget client.
+    const int effective_budget = budget > 0 ? budget : 16000;
+    const size_t budget_bytes = (size_t) std::max(1024, effective_budget) * 3;
+    const size_t tool_clip = std::max<size_t>(
+        500, std::min<size_t>(4000, budget_bytes / 100));
+    const size_t text_clip = std::max<size_t>(
+        1200, std::min<size_t>(8000, budget_bytes / 50));
     std::vector<std::string> rendered;
     rendered.reserve((size_t) cut);
     size_t total = 0;
@@ -625,7 +634,7 @@ CompactionPlan Manager::plan_compaction(int budget, int keep_recent,
         const auto & m = history_[(size_t) i];
         const std::string role = get_str(m, "role");
         std::string line = "[" + role + "] " +
-            clip_utf8(message_text(m), role == "tool" ? 500 : 1200);
+            clip_utf8(message_text(m), role == "tool" ? tool_clip : text_clip);
         if (role != "tool") {
             const std::string calls = tool_call_summary(m);
             if (!calls.empty()) {
@@ -640,9 +649,8 @@ CompactionPlan Manager::plan_compaction(int budget, int keep_recent,
     // Use the available history budget rather than a fixed 12KB prefix. When
     // the rendered evidence still exceeds it, retain whole messages from both
     // ends so the original goal and latest pre-tail state survive explicitly.
-    const int effective_budget = budget > 0 ? budget : 16000;
-    const size_t max_transcript = std::min<size_t>(96000,
-        std::max<size_t>(12000, (size_t) effective_budget * 3));
+    const size_t max_transcript = std::min<size_t>(160000,
+        std::max<size_t>(12000, budget_bytes));
     if (total <= max_transcript) {
         for (const auto & line : rendered) plan.transcript += line;
     } else {
@@ -709,9 +717,40 @@ ContextView Manager::view(const std::string & extra_text, int budget) const {
             return v;
         }
     }
-    v.messages = history_;
-    v.tokens = v.raw_tokens;
+    // No stored compression fits the budget. Never send the unbounded raw
+    // history: retain a bounded tail (newest messages first) so a large
+    // server context still cannot turn into an over-limit prompt. Keep
+    // fitted=false so compact() still attempts to summarize on the next pass.
+    std::vector<nlohmann::json> tail;
+    const int extra_tokens = (int) (extra_text.size() / 3);
+    int available = budget - extra_tokens;
+    if (available < 0) available = 0;
+    int used = 0;
+    for (int i = (int) raw_view.size() - 1; i >= 0; --i) {
+        nlohmann::json m = raw_view[(size_t) i];
+        int mt = msg_tokens(m);
+        if (used + mt > available) {
+            if (tail.empty() && available > 0) {
+                const size_t max_bytes =
+                    (size_t) std::max(64, available * 3);
+                m["content"] = clip_utf8(message_text(m), max_bytes);
+                if (m.contains("tool_calls")) m.erase("tool_calls");
+                mt = msg_tokens(m);
+                if (mt <= available || tail.empty()) {
+                    tail.push_back(std::move(m));
+                    used += mt;
+                }
+            }
+            break;
+        }
+        tail.push_back(std::move(m));
+        used += mt;
+    }
+    std::reverse(tail.begin(), tail.end());
+    v.messages = std::move(tail);
+    v.tokens = extra_tokens + used;
     v.fitted = false;
+    v.truncated = true;
     return v;
 }
 

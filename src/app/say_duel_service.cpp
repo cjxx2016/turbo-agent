@@ -188,6 +188,10 @@ struct SayDuelService::Impl {
             [this](const nlohmann::json &) {
                 return nlohmann::json(submission_id_);
             });
+        runtime_.bind_host("context_budget",
+            [this](const nlohmann::json &) {
+                return nlohmann::json(context_budget_);
+            });
         auto slot_spec = [](const nlohmann::json & args,
                             nlohmann::json & spec, std::string & err) {
             if (!args.is_array() || args.empty()) {
@@ -266,6 +270,29 @@ struct SayDuelService::Impl {
                                        {"agent_id", agent},
                                        {"path", path},
                                        {"branch", branch}});
+            });
+
+        runtime_.bind_host("dev_commit",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
+                int round = 0;
+                if (args.is_array() && args.size() > 1) {
+                    if (args[1].is_number_integer()) {
+                        round = args[1].get<int>();
+                    } else if (args[1].is_string()) {
+                        round = std::atoi(args[1].get<std::string>().c_str());
+                    }
+                }
+                if (agent.empty()) {
+                    return nlohmann::json(
+                        {{"ok", false}, {"error", "dev_commit(agent_id)"}});
+                }
+                std::string commit;
+                std::string err;
+                if (!project().commit_candidate(agent, round, commit, err)) {
+                    return nlohmann::json({{"ok", false}, {"error", err}});
+                }
+                return nlohmann::json({{"ok", true}, {"commit", commit}});
             });
 
         runtime_.bind_host("workspace_path",
@@ -580,6 +607,7 @@ struct SayDuelService::Impl {
     int idle_limit_ = 0;
     int max_rounds_ = 0;
     int target_promotions_ = 0;
+    int context_budget_ = 0;
     unsigned long long submission_id_ = 0;
     std::atomic<bool> loaded_{false};
     std::atomic<bool> running_{false};
@@ -676,6 +704,10 @@ void SayDuelService::set_max_rounds(int limit) {
 
 void SayDuelService::set_target_promotions(int limit) {
     impl_->target_promotions_ = limit > 0 ? limit : 0;
+}
+
+void SayDuelService::set_context_budget(int tokens) {
+    impl_->context_budget_ = tokens > 0 ? tokens : 0;
 }
 
 nlohmann::json SayDuelService::requirements_state() const {
