@@ -499,7 +499,21 @@ struct DuelProject::Impl {
             }
         }
 
-        std::vector<std::string> patterns = {".turbo-agent/"};
+        std::vector<std::string> patterns = {
+            ".turbo-agent/",
+            ".turbo-agent*/",
+            ".turbo-agent-tmp/",
+            "edgeprofile*/",
+            "edge-profile*/",
+            "edge_profile*/",
+            "msedge-profile*/",
+            "msedge_profile*/",
+            "playwright-profile*/",
+            "node_modules/",
+            "__pycache__/",
+            ".pytest_cache/",
+            "*.log",
+        };
         const std::filesystem::path canonical_repo =
             std::filesystem::weakly_canonical(repo, ec);
         auto add_pattern = [&](const std::filesystem::path & path) {
@@ -733,7 +747,7 @@ bool DuelProject::commit_candidate(const std::string & agent_id, int round,
         err = status.output;
         return false;
     }
-    if (trim(body(status.output)).empty()) {
+    if (trim(output_body(status.output)).empty()) {
         return git.head_at(workspace, commit, err);
     }
     const std::string message =
@@ -748,6 +762,76 @@ bool DuelProject::commit_candidate(const std::string & agent_id, int round,
 std::string DuelProject::mainline_commit(std::string & err) const {
     std::lock_guard<std::mutex> lock(impl_->mu);
     return impl_->mainline_locked(err);
+}
+
+bool DuelProject::mainline_has_content(std::string & err) const {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    if (!impl_->bootstrapped) {
+        err = "duel project is not bootstrapped";
+        return false;
+    }
+    workspace::GitRepo git(impl_->config.repo);
+    const std::string mainline = impl_->mainline_locked(err);
+    if (mainline.empty()) return false;
+    const workspace::GitResult r =
+        git.run({"ls-tree", "-r", "--name-only", mainline}, 30000);
+    if (!r.ok) {
+        err = r.output;
+        return false;
+    }
+    err.clear();
+    return !trim(output_body(r.output)).empty();
+}
+
+bool DuelProject::copy_candidate(const std::string & dst_agent,
+                                 const std::string & src_agent,
+                                 std::string & err) {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    if (!impl_->bootstrapped) {
+        err = "duel project is not bootstrapped";
+        return false;
+    }
+    const std::string dst = impl_->workspace_locked(dst_agent);
+    const std::string src = impl_->workspace_locked(src_agent);
+    if (dst.empty() || src.empty()) {
+        err = "copy_candidate needs two known candidate workspaces";
+        return false;
+    }
+    workspace::GitRepo git(impl_->config.repo);
+    std::string commit;
+    if (!git.head_at(src, commit, err)) return false;
+    const workspace::GitResult reset =
+        git.run_at(dst, {"reset", "--hard", commit}, 120000);
+    if (!reset.ok) {
+        err = "copy_candidate reset failed: " + reset.output;
+        return false;
+    }
+    git.run_at(dst, {"clean", "-fd"}, 120000);
+    err.clear();
+    return true;
+}
+
+std::string DuelProject::diff_base_for(const std::string & agent_id,
+                                       std::string & err) const {
+    const std::string path = impl_->workspace_locked(agent_id);
+    if (path.empty()) {
+        err = "unknown candidate workspace: " + agent_id;
+        return {};
+    }
+    workspace::GitRepo git(impl_->config.repo);
+    const std::string mainline = impl_->mainline_locked(err);
+    if (mainline.empty()) return {};
+    // A candidate may keep working while an earlier pair promotes a newer
+    // mainline. Diffing against current mainline would then show the new
+    // mainline features as deletions; the merge-base is the base the
+    // candidate actually started from.
+    const workspace::GitResult mb =
+        git.run_at(path, {"merge-base", mainline, "HEAD"}, 30000);
+    std::string base;
+    if (mb.ok) base = trim(body(mb.output));
+    if (base.empty()) base = mainline;
+    err.clear();
+    return base;
 }
 
 std::string DuelProject::diff_for(const std::string & agent_id,
@@ -765,9 +849,9 @@ std::string DuelProject::diff_for(const std::string & agent_id,
         err = "git add failed in " + agent_id + ": " + add.output;
         return {};
     }
-    const std::string mainline = impl_->mainline_locked(err);
-    if (mainline.empty()) return {};
-    const workspace::GitResult r = git.run_at(path, {"diff", mainline}, 120000);
+    const std::string base = diff_base_for(agent_id, err);
+    if (base.empty()) return {};
+    const workspace::GitResult r = git.run_at(path, {"diff", base}, 120000);
     if (!r.ok) {
         err = r.output;
         return {};
@@ -789,10 +873,10 @@ std::string DuelProject::diff_stat_for(const std::string & agent_id,
         err = "git add failed in " + agent_id + ": " + add.output;
         return {};
     }
-    const std::string mainline = impl_->mainline_locked(err);
-    if (mainline.empty()) return {};
+    const std::string base = diff_base_for(agent_id, err);
+    if (base.empty()) return {};
     const workspace::GitResult r =
-        git.run_at(path, {"diff", "--stat", mainline}, 120000);
+        git.run_at(path, {"diff", "--stat", base}, 120000);
     if (!r.ok) {
         err = r.output;
         return {};
@@ -1289,26 +1373,78 @@ bool DuelProject::sync_workspace(const std::string & agent_id, bool & conflict,
     if (!git.merge(path, mainline, out, err)) {
         std::string abort_err;
         git.merge_abort(path, abort_err);
-        // Candidate-side conflict: keep the candidate's work in conflicting
-        // hunks and take the rest of mainline. This keeps the candidate
-        // mergeable for promotion; promote() also has a -X theirs retry.
-        const workspace::GitResult retry = git.run_at(
-            path,
-            {"-c", "core.hooksPath=NUL", "merge", "--no-ff", "-X", "ours",
-             mainline},
-            300000);
-        if (!retry.ok) {
-            git.merge_abort(path, abort_err);
-            conflict = true;
-            err = retry.output;
-            return false;
-        }
-        if (auto_merged) *auto_merged = true;
-        err.clear();
-        return true;
+        // Never force one side here. A single-file deliverable conflicts on
+        // every sync once mainline has moved, and "-X ours" would silently
+        // discard all mainline changes (the candidate is the current branch).
+        // Report the conflict so the caller can reset the candidate to
+        // mainline or drop the stale candidate; the worktree is left exactly
+        // as it was before the aborted merge.
+        conflict = true;
+        if (err.empty()) err = out.empty() ? "merge conflict" : out;
+        return false;
     }
     err.clear();
     return true;
+}
+
+bool DuelProject::adopt_candidate(const std::string & agent_id, int round,
+                                  const std::string & message,
+                                  std::string & after, std::string & tag,
+                                  std::string & reason, std::string & err) {
+    reason.clear();
+    err.clear();
+    if (!impl_->bootstrapped) {
+        err = "duel project is not bootstrapped";
+        return false;
+    }
+    const std::string path = impl_->workspace_locked(agent_id);
+    if (path.empty()) {
+        err = "unknown candidate workspace: " + agent_id;
+        reason = "candidate_unreadable";
+        return false;
+    }
+    workspace::GitRepo git(impl_->config.repo);
+    std::string before = impl_->mainline_locked(err);
+    if (before.empty()) return false;
+    std::string candidate;
+    if (!commit_candidate(agent_id, round, candidate, err)) {
+        reason = "commit_failed";
+        return false;
+    }
+    const workspace::GitResult tree_r =
+        git.run_at(path, {"rev-parse", candidate + "^{tree}"}, 30000);
+    if (!tree_r.ok) {
+        err = "cannot read candidate tree: " + tree_r.output;
+        reason = "candidate_unreadable";
+        return false;
+    }
+    const std::string tree = trim(body(tree_r.output));
+    if (tree.empty()) {
+        err = "candidate tree is empty";
+        reason = "candidate_unreadable";
+        return false;
+    }
+    const std::string msg =
+        message.empty() ? "dev " + agent_id + " mainline adopt round " +
+                              std::to_string(round)
+                        : message;
+    const workspace::GitResult ct = git.run(
+        {"-c", "commit.gpgsign=false", "commit-tree", tree, "-p", before,
+         "-m", msg},
+        30000);
+    if (!ct.ok) {
+        err = "mainline adopt commit failed: " + ct.output;
+        reason = "commit_failed";
+        return false;
+    }
+    const std::string new_commit = trim(body(ct.output));
+    if (new_commit.empty()) {
+        err = "mainline adopt commit is empty";
+        reason = "commit_failed";
+        return false;
+    }
+    return commit_promotion(before, new_commit, round, agent_id, after, tag,
+                            reason, err);
 }
 
 bool DuelProject::reset_workspace(const std::string & agent_id,

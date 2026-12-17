@@ -57,6 +57,11 @@ std::string workspace_for_agent_context(DuelProject * project,
                                          const std::string & agent,
                                          const std::string & context) {
     if (!project) return {};
+    // Any developer's procedural mainline-merge context edits the staged
+    // mainline worktree prepared by project_synthesis_prepare.
+    if (context.rfind("mainline-merge-", 0) == 0) {
+        return project->synthesis_workspace();
+    }
     if (agent == "assistant") {
         if (context.rfind("synthesize", 0) == 0) {
             return project->synthesis_workspace();

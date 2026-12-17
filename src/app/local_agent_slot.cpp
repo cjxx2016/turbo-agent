@@ -19,8 +19,11 @@ int context_iter_cap(const std::string & context) {
     auto prefix = [&](const char * value) {
         return context.rfind(value, 0) == 0;
     };
-    if (prefix("work")) return 16;
+    if (prefix("work")) return 24;
     if (prefix("review")) return 10;
+    if (prefix("eval-own") || prefix("eval-target")) return 10;
+    if (prefix("eval-total")) return 3;
+    if (prefix("mainline-merge-")) return 16;
     if (prefix("synthesize")) return 36;
     if (prefix("verify-")) return 24;
     if (prefix("compliance")) {
@@ -76,7 +79,22 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
         context.find("retry") != std::string::npos) {
         cfg.tools_enabled = false;
     }
-    if (context.rfind("verify-decision", 0) == 0) {
+    if (context.rfind("eval-total", 0) == 0) {
+        cfg.tools_enabled = false;
+        cfg.wrapup_hint =
+            "This is a total evaluation task. Reply with VERDICT=FULL_WIN, "
+            "VERDICT=FULL_LOSS or VERDICT=MIXED, then SELF_ADVICE_BEGIN ... "
+            "SELF_ADVICE_END.";
+    } else if (context.rfind("eval-own", 0) == 0 ||
+               context.rfind("eval-target", 0) == 0) {
+        cfg.wrapup_hint =
+            "This is an independent evaluation report task. End with the "
+            "structured strengths/weaknesses/suggestions and evidence.";
+    } else if (context.rfind("mainline-merge-", 0) == 0) {
+        cfg.wrapup_hint =
+            "This is a procedural mainline merge task. End with exactly "
+            "MERGE=SUCCESS or MERGE=FAILED.";
+    } else if (context.rfind("verify-decision", 0) == 0) {
         cfg.tools_enabled = false;
         cfg.wrapup_hint =
             "Reply with one short sentence and end with exactly VERDICT=KEEP or VERDICT=ROLLBACK.";
