@@ -49,9 +49,17 @@ public:
     bool commit_candidate(const std::string & agent_id, int round,
                           std::string & commit, std::string & err);
     std::string mainline_commit(std::string & err) const;
+    // True when the mainline commit has a non-empty tree (an existing project
+    // counts as having a mainline; a fresh empty repository does not).
+    bool mainline_has_content(std::string & err) const;
 
     // Stages the candidate and returns its diff against mainline.
     std::string diff_for(const std::string & agent_id, std::string & err) const;
+    // Starting base of a candidate (merge-base of mainline and the candidate
+    // HEAD). When mainline advanced after the candidate started, this is the
+    // older commit the candidate actually edited, not the current mainline.
+    std::string diff_base_for(const std::string & agent_id,
+                              std::string & err) const;
     // Compact `git diff --stat` summary (file names / line counts) so scripts
     // can judge scope and the single-file constraint without the full diff.
     std::string diff_stat_for(const std::string & agent_id,
@@ -100,12 +108,26 @@ public:
                  std::string & after, std::string & tag, std::string & reason,
                  std::string & err, bool * auto_merged = nullptr);
 
-    // Merge mainline into a candidate worktree. `conflict` is true when the
-    // merge failed and was aborted.
+    // Merge mainline into a candidate worktree without forcing either side.
+    // `conflict` is true when the merge failed, was aborted, and left the
+    // candidate worktree untouched. Callers that want "start this round from
+    // the current mainline" should use reset_workspace() instead.
     bool sync_workspace(const std::string & agent_id, bool & conflict,
                         std::string & err, bool * auto_merged = nullptr);
     // Hard reset a candidate to mainline and remove untracked files.
     bool reset_workspace(const std::string & agent_id, std::string & err);
+    // Copy another candidate's committed tree into this candidate workspace
+    // (used only when an evaluation judges this candidate FULL_LOSS to peer).
+    bool copy_candidate(const std::string & dst_agent,
+                        const std::string & src_agent, std::string & err);
+    // Unconditionally replace the mainline deliverable with the candidate's
+    // tree (creates a new mainline commit on top of the old mainline, CAS,
+    // tag, and refreshes mainline views). Used for first-version bootstrap
+    // and FULL_WIN adoption after an empty-context evaluation.
+    bool adopt_candidate(const std::string & agent_id, int round,
+                         const std::string & message, std::string & after,
+                         std::string & tag, std::string & reason,
+                         std::string & err);
 
     // Assistant-owned synthesis workspace. prepare_synthesis() resets a clean
     // worktree to the current mainline and returns its path; the NL synthesis

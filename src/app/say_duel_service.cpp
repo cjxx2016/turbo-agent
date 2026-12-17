@@ -3,11 +3,15 @@
 #include "blueprint.h"
 #include "duel_project.h"
 #include "requirement_store.h"
+#include "../tools.h"
 
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -80,6 +84,54 @@ struct SayDuelService::Impl {
             throw std::runtime_error("duel project is not configured");
         }
         return *project_;
+    }
+
+    struct PairState {
+        std::string a;
+        std::string b;
+        std::map<std::string, nlohmann::json> data;
+    };
+
+    bool should_stop_locked() const {
+        if (stop_requested_) return true;
+        if (runtime_.cancelled()) return true;
+        if (target_promotions_ > 0 && mainline_updates_ >= target_promotions_) {
+            return true;
+        }
+        if (max_rounds_ > 0 && mainline_updates_ >= max_rounds_) return true;
+        if (idle_limit_ > 0 && idle_failures_ >= idle_limit_) return true;
+        return false;
+    }
+
+    void note_mainline_update(const std::string & agent) {
+        std::lock_guard<std::mutex> lock(coord_mu_);
+        ++mainline_updates_;
+        if (!agent.empty()) ++agent_updates_[agent];
+        idle_failures_ = 0;
+        coord_cv_.notify_all();
+    }
+
+    nlohmann::json coord_stats_locked() const {
+        return nlohmann::json{
+            {"mainline_updates", mainline_updates_},
+            {"dev_iterations", dev_iterations_},
+            {"mainline_attempts", mainline_attempts_},
+            {"merge_failures", merge_failures_},
+            {"idle_failures", idle_failures_},
+            {"lock_owner", lock_owner_},
+            {"waiter", waiter_},
+            {"stop_requested", stop_requested_},
+            {"stop_reason", stop_reason_},
+        };
+    }
+
+    std::string unique_id_locked(const std::string & prefix) {
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+        ++uid_counter_;
+        return prefix + "-" + std::to_string(now) + "-" +
+               std::to_string(uid_counter_);
     }
 
     void bind_hosts() {
@@ -344,6 +396,15 @@ struct SayDuelService::Impl {
                 return nlohmann::json(stat);
             });
 
+        runtime_.bind_host("project_diff_base",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const std::string base =
+                    project().diff_base_for(arg_string(args, 0), err);
+                if (!err.empty()) throw std::runtime_error(err);
+                return nlohmann::json(base);
+            });
+
         // The assistant writes the synthesized tree first; finalize only moves
         // mainline after the NL pre-verify node accepted that exact commit.
         runtime_.bind_host("project_finalize",
@@ -362,12 +423,64 @@ struct SayDuelService::Impl {
                 const bool ok = project().commit_promotion(
                     before, merge_commit, round, agent, after, tag, reason,
                     err);
+                if (!after.empty() && after != before) note_mainline_update(agent);
                 return nlohmann::json({{"ok", ok},
                                        {"reason", reason},
                                        {"error", err},
                                        {"before", before},
                                        {"after", after},
                                        {"tag", tag}});
+            });
+
+        runtime_.bind_host("project_adopt",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
+                int round = 0;
+                if (args.is_array() && args.size() > 1) {
+                    if (args[1].is_number_integer()) {
+                        round = args[1].get<int>();
+                    } else if (args[1].is_string()) {
+                        round = std::atoi(args[1].get<std::string>().c_str());
+                    }
+                }
+                const std::string message =
+                    args.is_array() && args.size() > 2 && args[2].is_string()
+                        ? args[2].get<std::string>()
+                        : std::string();
+                std::string before;
+                {
+                    std::string err0;
+                    before = project().mainline_commit(err0);
+                }
+                std::string after;
+                std::string tag;
+                std::string reason;
+                std::string err;
+                const bool ok = project().adopt_candidate(
+                    agent, round, message, after, tag, reason, err);
+                if (!after.empty() && after != before) note_mainline_update(agent);
+                return nlohmann::json({{"ok", ok},
+                                       {"reason", reason},
+                                       {"error", err},
+                                       {"before", before},
+                                       {"after", after},
+                                       {"tag", tag}});
+            });
+
+        runtime_.bind_host("project_mainline_exists",
+            [this](const nlohmann::json &) {
+                std::string err;
+                const bool exists = project().mainline_has_content(err);
+                if (!err.empty()) throw std::runtime_error(err);
+                return nlohmann::json(exists);
+            });
+
+        runtime_.bind_host("workspace_copy",
+            [this](const nlohmann::json & args) {
+                std::string err;
+                const bool ok = project().copy_candidate(
+                    arg_string(args, 0), arg_string(args, 1), err);
+                return nlohmann::json({{"ok", ok}, {"error", err}});
             });
 
         runtime_.bind_host("project_synthesis_prepare",
@@ -406,6 +519,58 @@ struct SayDuelService::Impl {
                                        {"error", err}});
             });
 
+        // Run the repository's standard fast test-suite entry point
+        // (tests/run.cmd) inside a workspace. scope is an agent id or
+        // "@synthesis" (after project_synthesis_prepare). The suite is the
+        // generic direct-interface fast validation gate used by developer,
+        // evaluation and merge steps for any kind of deliverable.
+        runtime_.bind_host("project_run_tests",
+            [this](const nlohmann::json & args) {
+                const std::string scope = arg_string(args, 0);
+                std::string path = project().workspace_for(scope);
+                if (path.empty() && (scope == "@synthesis" || scope == "synthesis")) {
+                    path = project().synthesis_workspace();
+                }
+                if (path.empty()) {
+                    return nlohmann::json{{"ok", false},
+                                          {"exists", false},
+                                          {"exit_code", -1},
+                                          {"timed_out", false},
+                                          {"output", "unknown workspace: " + scope}};
+                }
+                std::error_code ec;
+                const auto runner = std::filesystem::u8path(path) /
+                                    "tests" / "run.cmd";
+                if (!std::filesystem::exists(runner, ec)) {
+                    return nlohmann::json{
+                        {"ok", false},
+                        {"exists", false},
+                        {"exit_code", -1},
+                        {"timed_out", false},
+                        {"output", "missing tests/run.cmd in " + path}};
+                }
+                tools::Context ctx(path);
+                const std::string result = tools::run_command_cap(
+                    ctx, "tests\\run.cmd", 120000, 48 * 1024);
+                const std::string head = result.substr(0, result.find('\n'));
+                const bool timed_out =
+                    head.rfind("[TIMEOUT", 0) == 0 || head.rfind("[CANCELLED", 0) == 0;
+                int code = -1;
+                if (head.rfind("[exit code ", 0) == 0) {
+                    const size_t b = head.find(' ') + 1;
+                    const size_t e = head.find(']', b);
+                    if (e != std::string::npos) {
+                        try { code = std::stoi(head.substr(b, e - b)); } catch (...) {}
+                    }
+                }
+                const bool ok = !timed_out && code == 0;
+                return nlohmann::json{{"ok", ok},
+                                      {"exists", true},
+                                      {"exit_code", code},
+                                      {"timed_out", timed_out},
+                                      {"output", result}};
+            });
+
         runtime_.bind_host("project_status",
             [this](const nlohmann::json &) { return status_json(project()); });
         runtime_.bind_host("project_rollback",
@@ -414,6 +579,246 @@ struct SayDuelService::Impl {
                 const bool ok = project().rollback_mainline(
                     arg_string(args, 0), arg_string(args, 1), err);
                 return nlohmann::json({{"ok", ok}, {"error", err}});
+            });
+
+        // ---- Developer loop coordination: mainline lock, waiter/pair
+        // rendezvous, pair report exchange and run statistics. ----
+        runtime_.bind_host("duel_acquire_or_pair",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
+                std::unique_lock<std::mutex> lock(coord_mu_);
+                while (true) {
+                    if (should_stop_locked()) {
+                        if (waiter_ == agent) waiter_.clear();
+                        waiter_results_.erase(agent);
+                        return nlohmann::json{{"action", "stop"},
+                                              {"peer", ""},
+                                              {"pair_id", ""}};
+                    }
+                    auto result_it = waiter_results_.find(agent);
+                    if (result_it != waiter_results_.end()) {
+                        nlohmann::json result = result_it->second;
+                        waiter_results_.erase(result_it);
+                        return result;
+                    }
+                    if (!waiter_.empty() && waiter_ != agent) {
+                        const std::string other = waiter_;
+                        waiter_.clear();
+                        ++pair_counter_;
+                        const std::string pid = unique_id_locked("pair");
+                        pairs_[pid] = PairState{other, agent, {}};
+                        waiter_results_[other] = nlohmann::json{
+                            {"action", "pair"},
+                            {"peer", agent},
+                            {"pair_id", pid}};
+                        coord_cv_.notify_all();
+                        return nlohmann::json{{"action", "pair"},
+                                              {"peer", other},
+                                              {"pair_id", pid}};
+                    }
+                    if (lock_owner_.empty()) {
+                        if (waiter_ == agent) waiter_.clear();
+                        lock_owner_ = agent;
+                        coord_cv_.notify_all();
+                        return nlohmann::json{{"action", "mainline"},
+                                              {"peer", ""},
+                                              {"pair_id", ""}};
+                    }
+                    waiter_ = agent;
+                    coord_cv_.wait_for(lock, std::chrono::milliseconds(100));
+                }
+            });
+
+        runtime_.bind_host("mainline_try_lock",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                if (should_stop_locked()) {
+                    return nlohmann::json{{"ok", false}, {"stop", true}};
+                }
+                if (lock_owner_.empty() && waiter_.empty()) {
+                    lock_owner_ = agent;
+                    return nlohmann::json{{"ok", true}, {"stop", false}};
+                }
+                return nlohmann::json{{"ok", false}, {"stop", false}};
+            });
+
+        runtime_.bind_host("mainline_unlock",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                if (lock_owner_ != agent) {
+                    return nlohmann::json{{"ok", false},
+                                          {"error", "not the mainline lock owner"}};
+                }
+                lock_owner_.clear();
+                if (!waiter_.empty()) {
+                    const std::string next = waiter_;
+                    waiter_.clear();
+                    if (should_stop_locked()) {
+                        waiter_results_[next] = nlohmann::json{
+                            {"action", "stop"}, {"peer", ""}, {"pair_id", ""}};
+                    } else {
+                        lock_owner_ = next;
+                        waiter_results_[next] = nlohmann::json{
+                            {"action", "mainline"},
+                            {"peer", ""},
+                            {"pair_id", ""}};
+                    }
+                }
+                coord_cv_.notify_all();
+                return nlohmann::json{{"ok", true}, {"error", ""}};
+            });
+
+        runtime_.bind_host("duel_pair_exchange",
+            [this](const nlohmann::json & args) {
+                const std::string pair_id = arg_string(args, 0);
+                const std::string agent = arg_string(args, 1);
+                const std::string verdict = arg_string(args, 2);
+                const std::string advice = arg_string(args, 3);
+                std::unique_lock<std::mutex> lock(coord_mu_);
+                auto it = pairs_.find(pair_id);
+                if (it == pairs_.end()) {
+                    return nlohmann::json{{"ok", false},
+                                          {"peer_agent", ""},
+                                          {"peer_verdict", ""},
+                                          {"peer_advice", ""},
+                                          {"preferred_agent", ""},
+                                          {"error", "unknown pair_id"}};
+                }
+                PairState & pair = it->second;
+                pair.data[agent] = nlohmann::json{
+                    {"verdict", verdict}, {"advice", advice}};
+                coord_cv_.notify_all();
+                while (pair.data.size() < 2) {
+                    if (should_stop_locked()) {
+                        return nlohmann::json{{"ok", false},
+                                              {"peer_agent", ""},
+                                              {"peer_verdict", ""},
+                                              {"peer_advice", ""},
+                                              {"preferred_agent", ""},
+                                              {"error", "stopped"}};
+                    }
+                    coord_cv_.wait_for(lock, std::chrono::milliseconds(100));
+                }
+                const std::string peer = pair.a == agent ? pair.b : pair.a;
+                const auto & pd = pair.data[peer];
+                // Fairness: after a pair finishes, the peer with fewer
+                // mainline updates/attempts gets the mainline-lock priority,
+                // unless one side is FULL_LOSS (then the winner/mixed side
+                // proceeds to mainline).
+                const std::string va = pair.data[pair.a].value("verdict", "");
+                const std::string vb = pair.data[pair.b].value("verdict", "");
+                const bool a_loss = va == "FULL_LOSS";
+                const bool b_loss = vb == "FULL_LOSS";
+                std::string preferred = pair.a;
+                if (a_loss != b_loss) {
+                    preferred = a_loss ? pair.b : pair.a;
+                } else {
+                    const long long ua = agent_updates_.count(pair.a)
+                                             ? agent_updates_[pair.a]
+                                             : 0;
+                    const long long ub = agent_updates_.count(pair.b)
+                                             ? agent_updates_[pair.b]
+                                             : 0;
+                    if (ub < ua) {
+                        preferred = pair.b;
+                    } else if (ub == ua) {
+                        const long long aa = agent_attempts_.count(pair.a)
+                                                 ? agent_attempts_[pair.a]
+                                                 : 0;
+                        const long long ab = agent_attempts_.count(pair.b)
+                                                 ? agent_attempts_[pair.b]
+                                                 : 0;
+                        if (ab < aa || (ab == aa && pair.b < pair.a)) {
+                            preferred = pair.b;
+                        }
+                    }
+                }
+                return nlohmann::json{{"ok", true},
+                                      {"peer_agent", peer},
+                                      {"peer_verdict", pd.value("verdict", "")},
+                                      {"peer_advice", pd.value("advice", "")},
+                                      {"preferred_agent", preferred},
+                                      {"error", ""}};
+            });
+
+        runtime_.bind_host("duel_should_stop",
+            [this](const nlohmann::json &) {
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                return nlohmann::json(should_stop_locked());
+            });
+
+        runtime_.bind_host("duel_stats",
+            [this](const nlohmann::json &) {
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                return coord_stats_locked();
+            });
+
+        runtime_.bind_host("duel_note_iteration",
+            [this](const nlohmann::json &) {
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                ++dev_iterations_;
+                return nlohmann::json(dev_iterations_);
+            });
+
+        runtime_.bind_host("duel_note_attempt",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                ++mainline_attempts_;
+                if (!agent.empty()) ++agent_attempts_[agent];
+                return nlohmann::json(mainline_attempts_);
+            });
+
+        runtime_.bind_host("duel_note_no_update",
+            [this](const nlohmann::json &) {
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                ++idle_failures_;
+                coord_cv_.notify_all();
+                return nlohmann::json(idle_failures_);
+            });
+
+        runtime_.bind_host("duel_note_merge_failure",
+            [this](const nlohmann::json &) {
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                ++merge_failures_;
+                ++idle_failures_;
+                coord_cv_.notify_all();
+                return nlohmann::json(coord_stats_locked());
+            });
+
+        runtime_.bind_host("duel_fail",
+            [this](const nlohmann::json & args) {
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                stop_requested_ = true;
+                stop_reason_ = arg_string(args, 0);
+                coord_cv_.notify_all();
+                return nlohmann::json(true);
+            });
+
+        runtime_.bind_host("duel_unique",
+            [this](const nlohmann::json & args) {
+                const std::string prefix = arg_string(args, 0);
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                return nlohmann::json(unique_id_locked(prefix));
+            });
+
+        runtime_.bind_host("duel_tool_path",
+            [this](const nlohmann::json & args) {
+                const std::string name = arg_string(args, 0);
+                if (name.empty() || name.front() == '/' ||
+                    name.find("..") != std::string::npos ||
+                    name.find(':') != std::string::npos ||
+                    name.find('\\') != std::string::npos) {
+                    return nlohmann::json("");
+                }
+                std::error_code ec;
+                const auto p = std::filesystem::absolute(
+                    std::filesystem::u8path(script_dir_) / std::filesystem::u8path(name), ec);
+                if (ec) return nlohmann::json("");
+                if (!std::filesystem::exists(p, ec)) return nlohmann::json("");
+                return nlohmann::json(p.lexically_normal().u8string());
             });
 
         runtime_.bind_host("script_source",
@@ -604,6 +1009,26 @@ struct SayDuelService::Impl {
     std::unique_ptr<BlueprintStore> owned_blueprint_;
     std::unique_ptr<RequirementStore> requirements_;
     SayDuelService::SlotFactory slot_factory_;
+
+    // Cross-agent coordination state: one mainline lock (serializes all
+    // mainline comparisons/merges), one waiter, and pair rendezvous records.
+    std::mutex coord_mu_;
+    std::condition_variable coord_cv_;
+    std::string lock_owner_;
+    std::string waiter_;
+    std::map<std::string, nlohmann::json> waiter_results_;
+    std::map<std::string, PairState> pairs_;
+    long long pair_counter_ = 0;
+    long long uid_counter_ = 0;
+    long long mainline_updates_ = 0;
+    long long dev_iterations_ = 0;
+    long long mainline_attempts_ = 0;
+    std::map<std::string, long long> agent_updates_;
+    std::map<std::string, long long> agent_attempts_;
+    long long merge_failures_ = 0;
+    long long idle_failures_ = 0;
+    bool stop_requested_ = false;
+    std::string stop_reason_;
     int idle_limit_ = 0;
     int max_rounds_ = 0;
     int target_promotions_ = 0;

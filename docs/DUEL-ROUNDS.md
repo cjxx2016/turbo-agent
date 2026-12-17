@@ -168,17 +168,51 @@ assistant 在 plan 之后调用 requirements 提取模型，把原始 TASK 和�
 没有合并才停止。这样用户要求（例如指定来源、客观真实性、单文件格式、禁止项）
 不会只停留在一次性 plan 或实现提示词里。
 
+### 2.5 临时产物忽略与评估证据门槛
+
+- `bootstrap` 把 `.turbo-agent/`、`.turbo-agent-tmp/`、`edgeprofile/`、
+  `edge-profile/`、`edge_profile/`、`msedge-profile/`、`msedge_profile/`、
+  `playwright-profile/`、`node_modules/`、`__pycache__/`、`.pytest_cache/`、
+  `*.log` 写入共享 `info/exclude`，候选/合并提交不会带入浏览器 profile 或测试
+  临时目录。提示词也要求临时文件只放系统 temp 或 `.turbo-agent/dev/<agent>/`。
+- 空上下文评估报告要求 concise、有界；评估/总评若包含 `INCOMPLETE`、`验证缺失`、
+  `未验证`、`无法验证/确认/判断`、`未实际/未运行`、`evidence unavailable` 等
+  证据不足标记，脚本把 `FULL_WIN/FULL_LOSS` 安全降级为 `MIXED`（走主线合并而
+  不是无条件覆盖/重置），且总评规则明确：当前主线存在 SELF 缺失或削弱的功能
+  变更时不得判 `FULL_WIN`。
+
 ### 2.5 差异与冲突处理
 
 候选级的差异不是 Duel 级基础设施故障：
 
-- 每个批次开始前，assistant 先对候选做 best-effort `workspace_sync`；冲突时用
-  `-X ours` 自动合并（保留候选侧冲突块），让候选继续可合成。
+- 每个 dev 的候选工作区跨轮保留，继续开发自己的版本；**不再每轮无条件
+  workspace_reset 到主线**。只有评估判定为 FULL_LOSS（全败）的候选才会被
+  reset/覆盖（两审互评一致全败，或 synthesis 判定候选相对当前主线全败）。
+  MIXED（各有优缺点）的候选保留自己的成果，下一轮继续改进弱项。
+- `project_diff` / `project_diff_stat` 以候选自己的起始基线（mainline 与候选
+  HEAD 的 merge-base）为基准，即 `project_diff_base`。这样即使主线在本轮
+  期间被另一对推进，仍在运行或等待配对的候选 diff 只显示它自己的真实增量，
+  不会把新主线功能显示成删除。
+- 所有完成的候选都必须进入比较/评估，不得因为主线已变化而直接丢弃。候选
+  完成时不再强制 `workspace_sync` 合并主线；普通 `workspace_sync` 也移除了
+  `-X ours`，冲突时 abort 并返回 `conflict=true`。
+- 上一批的奇数候选（pending）继续保留到下一批与完成者配对（“奇数个等待下一次
+  完成”）。它的 diff 仍相对自己的起始基线；synthesis/verify 看 `*_BASE` 与
+  `CURRENT_MAINLINE`，把候选真实改进合入当前主线。
+- 每次互评输出 `COMPARE=<MIXED|YOUR_FULL_WIN|PEER_FULL_WIN>`：MIXED（各有
+  优缺点）时把优点融合进主线、缺点写回下一轮；一方 FULL_WIN 且不弱于当前
+  主线时可直接采纳覆盖；FULL_LOSS/全败时被更强版本替代覆盖（工作区 reset
+  到当前主线）。synthesis 输出
+  `COMPARE_RESULT=<MIXED|FULL_WIN_ADOPTED|FULL_LOSS_KEPT|MERGED>` 与
+  `FULL_LOSS_CANDIDATES=...`。
 - 主线更新不再用 git merge 选一个 winner。synthesis 上下文直接读取 A/B 的
-  worktree 和当前主线，在 synthesis worktree 中按内容合并/取舍/删除；A、B 与
-  主线之间的差异由 assistant 显式处理，而不是 `-X theirs`/`-X ours` 自动决定。
+  worktree、起始基线和当前主线，在从当前主线重置的 synthesis worktree 中按
+  内容合并/取舍/删除；必须在当前主线交付物上保留全部已有用户可见功能（不得
+  用更窄的候选文件整文件覆盖）。
 - synthesis 失败、无变化或 pre-verify 拒绝时主线不变，候选 commit 保留；
   意见写回双方 `PEER_FEEDBACK`，继续下一轮。
+- verify 的决策规则包含"不得相对上一代主线回退"（No regression）；pre-verify
+  必须对旧主线与 synthesis 交付物做功能对照，并运行一次主流程检查。
 - C++ 兼容路径 `project_promote` 仍保留旧的 auto-merge（`-X theirs` 再
   `-X ours`）供测试/旧调用，但 NL 流程不使用它。
 
@@ -368,3 +402,24 @@ C++（`src/app/duel_project.cpp`）：
 - `tests/say_tests.cpp`：干净视图 refresh、dirty 视图拒绝、untracked 冲突拒绝、
   SayDuelService 端到端视图 promote。
 - `docs/SAY-RUNTIME.md`：Duel 脚本绑定与整体流程。
+
+## 7. 通用快速测试套件与运行时冒烟
+
+- 流程管理由 assistant 的 `TEST_SUITE_POLICY` 与 developer 的
+  `test_hint()` 贯穿：开发、互评、总评建议、合并各阶段提示词均携带同一份
+  测试协议。若 TASK/需求自身规定了测试方案或目录约束，以用户要求为准，助理
+  与 agent 再决定如何适配/扩展内部快速套件。
+- 标准位置：工作树/仓库根目录 `tests/`，入口 `tests/run.cmd`（cmd 中也可用
+  `cmd /d /c tests/run.cmd` 从根目录执行）。入口必须运行全部活跃的按主体功能
+  分块的用例，打印逐用例 PASS/FAIL 与汇总，仅全部通过时退出码为 0；用例须
+  快速、确定性、本地、直接调用实现接口/导出逻辑，不使用截图或模拟点击；
+  `tests/` 是辅助跟踪文件，不破坏 TASK 对交付物本身（如单个自包含文件）的约束。
+- 套件随迭代演化：新增/修改功能创建或调整对应用例，接口契约变更调整用例，
+  移除陈旧用例，修复缺陷补回归用例，禁止删除或弱化失败用例来伪造通过；
+  开发完成、评估双方、合并 staging 都要求完整套件通过。
+- Host 绑定 `project_run_tests(scope)` 在工作树（agent id 或 `@synthesis`）中
+  运行 `tests/run.cmd`（120 秒上限，返回 ok/exists/exit_code/timed_out/output）。
+  NL 流程用它做：迭代实现后校验（失败给一次有界修复轮，仍失败则本轮不进入
+  主线/互评）、首次/FULL_WIN 主线采纳前校验、合并 staging 提交前校验。
+- 网页/HTML 交付物额外保留 `scripts/duel/web_smoke.cjs` 有界 headless Edge
+  冒烟（`duel_tool_path` 暴露路径），作为附加运行时检查而非快速套件替代。
