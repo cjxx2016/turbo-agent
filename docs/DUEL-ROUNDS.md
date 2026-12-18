@@ -414,6 +414,10 @@ C++（`src/app/duel_project.cpp`）：
   分块的用例，打印逐用例 PASS/FAIL 与汇总，仅全部通过时退出码为 0；用例须
   快速、确定性、本地、直接调用实现接口/导出逻辑，不使用截图或模拟点击；
   `tests/` 是辅助跟踪文件，不破坏 TASK 对交付物本身（如单个自包含文件）的约束。
+- 行尾健壮性：测试读取源码/交付物文本时须对 CRLF/LF 不敏感（剥离或规范化回车）；
+  DuelProject bootstrap 对新仓库设置本地 `core.autocrlf=false`，避免同一提交在
+  工作树（LF）通过、在 Windows checkout/archive（CRLF）失败。Prompts 与
+  bootstrap 代码同步约束。
 - 套件随迭代演化：新增/修改功能创建或调整对应用例，接口契约变更调整用例，
   移除陈旧用例，修复缺陷补回归用例，禁止删除或弱化失败用例来伪造通过；
   开发完成、评估双方、合并 staging 都要求完整套件通过。
