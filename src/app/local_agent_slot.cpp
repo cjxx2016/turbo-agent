@@ -10,35 +10,6 @@ namespace {
 
 class SilentObserver : public AgentObserver {};
 
-// Per-context turn budgets are resource management, not content policy: one
-// long-lived synthesis/review context can otherwise spend an unbounded number
-// of tool turns on the same files. Every agent can still choose any tool; the
-// cap only makes the stage return to the script, which can inspect the result
-// and ask for a focused continuation.
-int context_iter_cap(const std::string & context) {
-    auto prefix = [&](const char * value) {
-        return context.rfind(value, 0) == 0;
-    };
-    if (prefix("work")) return 24;
-    if (prefix("review")) return 10;
-    if (prefix("eval-own") || prefix("eval-target")) return 10;
-    if (prefix("eval-total")) return 3;
-    if (prefix("mainline-merge-")) return 16;
-    if (prefix("synthesize")) return 36;
-    if (prefix("verify-")) return 24;
-    if (prefix("compliance")) {
-        // Compliance usually needs one targeted read of the candidate plus
-        // its final verdict. The retry path is a text-only final decision.
-        if (context.find("retry") != std::string::npos) return 2;
-        return 8;
-    }
-    if (prefix("plan") || prefix("usergoal") || prefix("agentbar") ||
-        prefix("requirements")) {
-        return 3;
-    }
-    return 0;
-}
-
 } // namespace
 
 LocalAgentSlot::LocalAgentSlot(AgentConfig base, WorkspaceResolver workspace_for)
@@ -90,10 +61,23 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
         cfg.wrapup_hint =
             "This is an independent evaluation report task. End with the "
             "structured strengths/weaknesses/suggestions and evidence.";
+    } else if (context.rfind("shared-eval", 0) == 0) {
+        cfg.wrapup_hint =
+            "This is a shared pair evaluation report. End with all SELF_ and "
+            "PEER_ report labels, PAIR_VERDICT=FULL_WIN|FULL_LOSS|MIXED, "
+            "SELF_ADVICE_END and PEER_ADVICE_END.";
+    } else if (context.rfind("eval-mainline", 0) == 0) {
+        cfg.wrapup_hint =
+            "This is a mainline assessment. End with MAINLINE_VERDICT=FULL_WIN|"
+            "FULL_LOSS|MIXED and MERGE_PLAN=...";
     } else if (context.rfind("mainline-merge-", 0) == 0) {
         cfg.wrapup_hint =
             "This is a procedural mainline merge task. End with exactly "
             "MERGE=SUCCESS or MERGE=FAILED.";
+        // Merge is bounded procedural work. Keep thinking low so the model
+        // starts calling tools instead of exhausting completion budget on a
+        // long analysis before any edit.
+        cfg.reasoning_effort = "low";
     } else if (context.rfind("verify-decision", 0) == 0) {
         cfg.tools_enabled = false;
         cfg.wrapup_hint =
@@ -111,9 +95,6 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
         cfg.wrapup_hint =
             "End with exactly SYNTHESIS=READY or SYNTHESIS=MAINLINE.";
     }
-    const int cap = context_iter_cap(context);
-    if (cap > 0) cfg.max_iters = std::min(cfg.max_iters, cap);
-
     try {
         Agent agent(cfg, session->context);
         SilentObserver observer;

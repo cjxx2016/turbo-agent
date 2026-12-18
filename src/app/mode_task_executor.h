@@ -25,9 +25,13 @@ public:
     // assistant script bootstraps it on the first input.
     bool enter_duel(const std::string & repo, const AgentConfig & slot_base,
                     const std::vector<std::string> & gates, int tick_ms,
-                    std::string & err);
+                    std::string & err, int developer_count = 0);
     bool leave_duel();
     void set_duel_idle_limit(int limit);
+    void set_duel_slots(int slots);
+    void set_duel_developers(int developers);
+    int duel_slots() const;
+    int duel_developers() const;
     bool duel_active() const;
     std::string duel_repo() const;
     bool open_web_console(std::string & url, std::string & err);

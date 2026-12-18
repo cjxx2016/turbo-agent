@@ -31,7 +31,8 @@ struct AgentConfig {
     std::string reasoning_effort = "high"; // off|low|high|xhigh, sent per request
     int max_tokens = 8192;
     bool max_tokens_explicit = false; // CLI/user override; otherwise derive from remote n_ctx
-    int max_iters = 32;       // tool-call loop safety cap per task
+    int max_iters = 0;        // optional explicit tool-call cap; 0 = no count limit (time budget still applies)
+    int max_task_seconds = 1800; // high time-cost safety limit; wrap up with feedback when reached (0 = unlimited)
     int max_resumes = 4;      // auto-continue rounds after a max_tokens truncation
     int token_budget = 16000; // compress history above this estimate
     bool token_budget_explicit = false; // CLI/user override; otherwise derive from remote n_ctx

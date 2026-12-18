@@ -58,7 +58,7 @@ start(task)
     end
 
     func test_hint()
-        return " FAST TEST SUITE PROTOCOL (required for every task; if the user task/requirements specify their own test plan, test command, or test location, honor those first and still provide tests/run.cmd as a thin adapter that runs the user's required test command/tests unless the user explicitly forbids extra files, adding internal modular cases under tests/ where compatible): maintain tracked modular test cases under worktree/repo directory tests/ with entry tests/run.cmd. Run from the worktree root with: cmd /d /c tests/run.cmd. tests/run.cmd must execute ALL active modular cases/groups (including any user-required test command via adapter), print concise per-case PASS/FAIL lines and a summary, exit 0 only if every case passes, and stay fast, deterministic, and local (no network or package installs; use runtimes already available). Tests must directly call the implementation's functions/interfaces/exported logic or programmatic API; do NOT use screenshots, simulated mouse clicks, or browser automation as the fast-test mechanism. Evolve the suite each iteration: create modular cases for new/changed behavior, adjust cases whose contracts changed, remove cases for removed/obsolete behavior, add focused regression cases for every fixed bug, and never delete or weaken failing tests to fake a pass. tests/ files are auxiliary tracked files and must not break TASK deliverable constraints (for example a required single self-contained deliverable file must stay single and self-contained). Tests must not leave artifacts in the repo/worktree (use %TEMP% and clean up). The full suite must pass before finishing and before merge."
+        return " FAST TEST SUITE PROTOCOL (required for every task; if the user task/requirements specify their own test plan, test command, or test location, honor those first and still provide tests/run.cmd as a thin adapter that runs the user's required test command/tests unless the user explicitly forbids extra files, adding internal modular cases under tests/ where compatible): maintain tracked modular test cases under worktree/repo directory tests/ with entry tests/run.cmd. Run from the worktree root with: cmd /d /c tests/run.cmd. tests/run.cmd must execute ALL active modular cases/groups (including any user-required test command via adapter), print concise per-case PASS/FAIL lines and a summary, exit 0 only if every case passes, and stay fast, deterministic, and local (no network or package installs; use runtimes already available). Tests must directly call the implementation's functions/interfaces/exported logic or programmatic API; do NOT use screenshots, simulated mouse clicks, or browser automation as the fast-test mechanism. Evolve the suite each iteration: create modular cases for new/changed behavior, adjust cases whose contracts changed, remove cases for removed/obsolete behavior, add focused regression cases for every fixed bug, and never delete or weaken failing tests to fake a pass. tests/ files are auxiliary tracked files and must not break TASK deliverable constraints (for example a required single self-contained deliverable file must stay single and self-contained). Tests must not leave artifacts in the repo/worktree (use %TEMP% and clean up). Tests must be line-ending agnostic: when reading source/deliverable files normalize CRLF/LF (for example .replace(/\r\n?/g, "\n")) or tolerate \r so the suite passes both in the worktree and in a fresh checkout/archive on Windows. The full suite must pass before finishing and before merge."
     end
 
     func extract_between(text, start_marker, end_marker)
@@ -239,9 +239,9 @@ start(task)
         end
         let round_goal = ""
         if round == 0
-            round_goal = "This is your INITIAL version: build a complete, well-crafted implementation from scratch in your worktree, driven by your own perspective. Do not produce a minimal stub; deliver a full implementation meeting every USER_REQUIREMENT and TASK constraint and pursuing the user goal and plan.\n"
+            round_goal = "This is your INITIAL version: build a complete, well-crafted implementation from scratch in your worktree, driven by your own perspective. Do not produce a minimal stub; deliver a full implementation meeting every USER_REQUIREMENT and TASK constraint and pursuing USER_GOAL (the agent plan is only a secondary reference).\n"
         else
-            round_goal = "This is a FULL NEW VERSION ITERATION, not a small patch pass. Produce a clearly stronger version than your previous candidate and the current mainline against USER_GOAL/USER_REQUIREMENTS and plan: implement the substantive suggestions in the integrated report (across its unmet/error/off-track/improve/remove/add/modify/divergent/reference/decompose/integrate categories) and proactively improve the deliverable in the dimensions that serve the user goal and your perspective. Do not stop after only trivial tweaks; preserve existing features and fix listed defects/fatal bugs. If the report is short, derive meaningful next-step improvements from USER_GOAL/TASK/plan.\n"
+            round_goal = "This is a FULL NEW VERSION ITERATION, not a small patch pass. Produce a clearly stronger version than your previous candidate and the current mainline against USER_GOAL/USER_REQUIREMENTS (the agent plan is only secondary): implement the substantive suggestions in the integrated report (across its unmet/error/off-track/improve/remove/add/modify/divergent/reference/decompose/integrate categories) and proactively improve the deliverable in the dimensions that serve USER_GOAL and your perspective. Do not stop after only trivial tweaks; preserve existing features and fix listed defects/fatal bugs. If the report is short, derive meaningful next-step improvements from USER_GOAL/USER_REQUIREMENTS/TASK.\n"
         end
         return "ROLE: Feature developer {{AGENT}} (implementation perspective {{ROLE}}). You own your worktree and candidate deliverable.\n" +
             "\nGLOBAL CONTEXT:\n" + briefing + "\n" +
@@ -249,11 +249,12 @@ start(task)
             note + "\n" +
             "PROCEDURE:\n" +
             "- Inspect your worktree deliverable first. Do NOT spend turns on git history/branch exploration or unrelated files; your worktree already holds your own candidate under branch ta/duel/{{AGENT}}. Unless an evaluation judged your previous candidate FULL_LOSS (only then was your worktree reset/overwritten), continue improving your own implementation from your perspective. Only inspect the current mainline commit if needed for a concrete regression check (for example git show ta/main:<path>).\n" +
+            "- Goal-driven iteration obligation: before editing, compare your current implementation against USER_GOAL and USER_REQUIREMENTS (using the integrated report when present). For every goal dimension or user-stated quality/experience that is missing, weak, or below the user target, think through concrete improvement options (what to add, modify, remove, redesign, recombine, or experiment with and why it moves closer to the user target). Do not merely patch listed bugs, tests, or code-style items; choose the highest-impact goal-directed improvements you can implement this iteration while preserving functional correctness and hard requirements. USER_GOAL and USER_REQUIREMENTS dominate; AGENT_PLAN is only a secondary reference.\n" +
             "- " + round_goal +
             "- Every enabled developer targets the same user-visible deliverable and acceptance criteria; do not replace the deliverable with a test harness, a partial fallback, or a different product. Honor every explicit constraint in TASK (for example a single HTML file). The required tracked fast test suite lives under worktree/repo tests/ with entry tests/run.cmd as auxiliary files; the shipped deliverable itself must still satisfy TASK constraints (for example remain a single self-contained HTML file). Do not create other extra files/directories (browser profiles, node_modules, logs, temp scripts) in the worktree/repo root; keep any temporary artifacts ONLY in system temp (%TEMP%) or .turbo-agent/dev/{{AGENT}}/ (ignored) and clean them up; tests must not leave artifacts in the worktree.\n" +
-            "- Before finishing: (1) create/update/remove modular fast test cases under tests/ as required for this iteration (cover new/changed functionality, adjust changed contracts, add regression cases for fixed bugs, remove obsolete cases); (2) run the full fast suite from the worktree root with cmd /d /c tests/run.cmd and ensure it exists and passes with exit code 0; (3) run one bounded actual acceptance/primary-flow check appropriate to the deliverable and fix failures." + test_hint() + smoke_hint() + " Do not build a large harness; if tooling fails, use a simpler bounded check. A fatal bug, crash, broken primary flow, runtime exception, missing/failing test suite, or requirement violation is not acceptable.\n" +
+            "- Before finishing: (1) create/update/remove modular fast test cases under tests/ as required for this iteration (cover new/changed functionality, adjust changed contracts, add regression cases for fixed bugs, remove obsolete cases); (2) run the full fast suite from the worktree root with cmd /d /c tests/run.cmd and ensure it exists and passes with exit code 0; (3) for browser/HTML deliverables run the provided web_smoke check and ensure ok:true with no exception/console/canvas_blank; (4) run one bounded actual acceptance/primary-flow check appropriate to the deliverable and fix failures. Your final output is the iteration completion report used by the shared evaluator: it MUST include both TEST_EVIDENCE and SMOKE_EVIDENCE; do not omit them." + test_hint() + smoke_hint() + " Do not build a large harness; if tooling fails, use a simpler bounded check. A fatal bug, crash, broken primary flow, runtime exception, missing/failing test suite or smoke check, or requirement violation is not acceptable.\n" +
             "- The host commits your worktree when you finish; do not rely on git commit. The host also runs tests/run.cmd as an iteration gate; if it fails you will get one bounded repair turn, and a still-failing suite blocks this iteration from mainline/pair review. Stop when your implementation and fast test suite are complete and passing.\n" +
-            "\nOUTPUT: concise summary of the substantial improvements and checks, including test-suite changes (created/adjusted/removed cases); include TEST_EVIDENCE=<full fast test suite command => observed result; smoke/acceptance checks => observed result>; final line IMPL_DONE."
+            "\nOUTPUT: concise summary of the substantial improvements and checks, including test-suite changes (created/adjusted/removed cases); include GOAL_PROGRESS=<which USER_GOAL gaps you judged and how this iteration closes them>; TEST_EVIDENCE=<full fast test suite command => observed result>; SMOKE_EVIDENCE=<web_smoke JSON result or PASS/FAIL, or N/A if non-web>; final line IMPL_DONE. This final message is your iteration completion report and shared evaluators will rely on the test/smoke evidence you include."
     end
 
     func merge_into_mainline(round, own_ws, report_self, report_target, carried_report, briefing)
@@ -314,34 +315,42 @@ start(task)
         return 0
     end
 
+    func initial_mainline_flow(round, advice, briefing)
+        host_call("duel_note_attempt", "{{AGENT}}")
+        log("{{AGENT}}: mainline absent; checking fast test suite before adopting own implementation as first mainline")
+        let adopted0 = 0
+        let t0 = host_call("project_run_tests", "{{AGENT}}")
+        if !t0["ok"]
+            log("{{AGENT}}: initial mainline adopt blocked: fast test suite missing/failing: " + clip(t0["output"], 400))
+            host_call("duel_note_no_update")
+        else
+            let ad0 = host_call("project_adopt", "{{AGENT}}", round, "dev {{AGENT}} initial mainline round " + round)
+            if ad0["ok"]
+                log("{{AGENT}}: initial mainline adopted with passing fast test suite mainline=" + ad0["after"])
+                adopted0 = 1
+            else
+                log("{{AGENT}}: initial adopt failed: " + clip(ad0["error"], 200))
+                host_call("duel_note_no_update")
+            end
+        end
+        host_call("mainline_unlock", "{{AGENT}}")
+        if adopted0 == 1
+            if host_call("str_len", advice) > 0
+                return advice
+            end
+            return "Initial mainline was established from your implementation. Wait for another developer, pair-review, and then continue iterating."
+        end
+        return advice
+    end
+
     func mainline_flow(round, carried_report, advice, briefing)
         host_call("duel_note_attempt", "{{AGENT}}")
         let m_exists = host_call("project_mainline_exists")
         if !m_exists
-            log("{{AGENT}}: mainline absent; checking fast test suite before adopting own implementation as first mainline")
-            let adopted0 = 0
-            let t0 = host_call("project_run_tests", "{{AGENT}}")
-            if !t0["ok"]
-                log("{{AGENT}}: initial mainline adopt blocked: fast test suite missing/failing: " + clip(t0["output"], 400))
-                host_call("duel_note_no_update")
-            else
-                let ad0 = host_call("project_adopt", "{{AGENT}}", round, "dev {{AGENT}} initial mainline round " + round)
-                if ad0["ok"]
-                    log("{{AGENT}}: initial mainline adopted with passing fast test suite mainline=" + ad0["after"])
-                    adopted0 = 1
-                else
-                    log("{{AGENT}}: initial adopt failed: " + clip(ad0["error"], 200))
-                    host_call("duel_note_no_update")
-                end
-            end
+            log("{{AGENT}}: mainline unexpectedly absent during mainline flow; unlocking")
+            host_call("duel_note_no_update")
             host_call("mainline_unlock", "{{AGENT}}")
-            if adopted0 == 0
-                return advice
-            end
-            if host_call("str_len", advice) > 0
-                return advice
-            end
-            return "Initial mainline was established from your implementation. Continue improving it in your next iteration."
+            return advice
         end
         let st = host_call("project_status")
         let own_ws = st["workspaces"]["{{AGENT}}"]
@@ -383,109 +392,383 @@ start(task)
         return new_advice
     end
 
+    func report_fields_ok(text)
+        if !host_call("str_contains", text, "PAIR_VERDICT=")
+            return 0
+        end
+        if !host_call("str_contains", text, "SELF_STRENGTHS=")
+            return 0
+        end
+        if !host_call("str_contains", text, "PEER_STRENGTHS=")
+            return 0
+        end
+        if !host_call("str_contains", text, "SELF_DISTANCE_TO_GOAL=")
+            return 0
+        end
+        if !host_call("str_contains", text, "PEER_DISTANCE_TO_GOAL=")
+            return 0
+        end
+        if !host_call("str_contains", text, "SELF_INTEGRATE=")
+            return 0
+        end
+        if !host_call("str_contains", text, "PEER_INTEGRATE=")
+            return 0
+        end
+        if !host_call("str_contains", text, "SELF_ADVICE_BEGIN")
+            return 0
+        end
+        if !host_call("str_contains", text, "SELF_ADVICE_END")
+            return 0
+        end
+        if !host_call("str_contains", text, "PEER_ADVICE_BEGIN")
+            return 0
+        end
+        if !host_call("str_contains", text, "PEER_ADVICE_END")
+            return 0
+        end
+        return 1
+    end
+
+    func shared_pair_eval(round, peer, own_ws, peer_ws, main_c, own_report, peer_report, briefing)
+        let uid = host_call("duel_unique", "shared-eval")
+        context_create(uid)
+        context_switch(uid)
+        let prompt = "ROLE: Shared blank-context evaluator selected from paired developers for SELF=agent {{AGENT}} vs PEER=agent " + peer + ". You have NO prior context. Evaluate strictly from actual files and the completion reports. Do NOT edit any deliverable.\n" +
+            "\nGLOBAL CONTEXT:\n" + briefing + "\n" +
+            "\nPAIR:\n- SELF candidate: agent {{AGENT}}, worktree " + own_ws + ", branch ta/duel/{{AGENT}}.\n- PEER candidate: agent " + peer + ", worktree " + peer_ws + ", branch ta/duel/" + peer + ".\n- CURRENT_MAINLINE_COMMIT=" + main_c + " ROUND=" + round + "\n" +
+            "\nITERATION COMPLETION REPORTS (each includes developer-run test and smoke evidence):\n--- SELF COMPLETION REPORT ({{AGENT}}) ---\n" + clip(own_report, 12000) + "\n--- PEER COMPLETION REPORT (" + peer + ") ---\n" + clip(peer_report, 12000) + "\n" +
+            "\nCORE PRINCIPLE:\n" +
+            "- USER_REQUIREMENTS and functional completeness/correctness of the delivered artifact are the hard floor. First determine whether each side is functionally complete and correct for the requirements: crashes, broken primary flow, missing required deliverables, or failed/missing test or smoke evidence are decisive defects.\n" +
+            "- USER_GOAL is the top target and the primary judging criterion; each current implementation is the bottom. The purpose of this report is to measure the gap between the current implementation and USER_GOAL, and to identify concrete ways to reduce that gap. Every field below must be derived from this comparison, not from generic code preferences.\n" +
+            "- Do NOT use AGENT_PLAN, AGENT_PLAN_BAR, architecture/API shape, file organization, test count, comments, or process style as the judging standard. Plan conformance or technical preferences matter only when they affect functional correctness or the user-visible goals in USER_GOAL/USER_REQUIREMENTS.\n" +
+            "- Derive the target dimensions from USER_GOAL itself (the explicit and implicit user-visible qualities/experiences/outcomes the user asks for). Do not assume dimensions absent from USER_GOAL/USER_REQUIREMENTS/TASK.\n" +
+            "- For each target dimension and for BOTH sides, explicitly analyze: (a) what USER_GOAL asks for; (b) what the current implementation actually delivers, with concrete behavior/file evidence; (c) the remaining gap. Where the implementation is missing or below the goal, do NOT stop at naming the gap: think through concrete improvement paths (what to add, modify, remove, recombine, redesign, or try differently, and why it would move closer to USER_GOAL). Put this thinking in the relevant fields below, not only in a summary.\n" +
+            "- Fill ALL 15 category fields substantively for each side with goal-grounded analysis, using these generic meanings:\n" +
+            "  STRENGTHS: how the implementation already advances/meets USER_GOAL (evidence).\n" +
+            "  DISTANCE_TO_GOAL: explicit per-goal-dimension comparison (balanced/partially met/not met) and remaining distance.\n" +
+            "  UNMET: user-goal or user-requirement aspects not yet delivered.\n" +
+            "  ERRORS: functional correctness/behavior errors that undermine USER_GOAL or requirements.\n" +
+            "  OFF_TRACK: elements/directions that conflict with or distract from USER_GOAL/requirements (not plan deviations).\n" +
+            "  DEFICIENT: quality/experience aspects below the level USER_GOAL asks for.\n" +
+            "  IMPROVABLE: concrete ways existing parts can be improved to better achieve USER_GOAL.\n" +
+            "  REMOVABLE: elements that weaken/dilute goal achievement or violate constraints (write NONE only after checking relative to USER_GOAL).\n" +
+            "  ADD: missing capabilities/experiences/ideas needed to reach USER_GOAL, each with a concrete proposal and why it serves the goal.\n" +
+            "  MODIFY: existing parts that should be changed to meet USER_GOAL better, with what/how to change.\n" +
+            "  DIVERGENT: alternative/creative directions or ideas that could significantly advance USER_GOAL beyond the current approach.\n" +
+            "  REFERENCE: relevant patterns/approaches/peer strengths worth learning or adapting to reduce the goal gap.\n" +
+            "  DECOMPOSE: break USER_GOAL desired qualities/experiences/outcomes into concrete sub-capabilities or experiences to build/verify.\n" +
+            "  INTEGRATE: how this implementation's strengths and peer/target strengths/ideas can be combined into a stronger step toward USER_GOAL.\n" +
+            "  TEST_SMOKE_EVIDENCE: evidence from the completion report; missing or failed evidence is a defect.\n" +
+            "- Do NOT fill fields with AGENT_PLAN conformance, code-style, test-count, or process trivia unless it directly affects functional correctness or USER_GOAL. Write NONE only when no meaningful goal-related item exists for that field after analysis.\n" +
+            "\nRULES:\n" +
+            "- Be concise and bounded: inspect BOTH deliverables read-only using read_file/git show; read only relevant parts; do not read entire test files unless necessary; do not explore unrelated branches/history; do not edit files or create artifacts.\n" +
+            "- Do NOT run tests/run.cmd and do NOT run web_smoke or any browser/test execution. Iteration completion already ran tests and smoke and recorded results in the completion reports above. Rely on that evidence. If a completion report omits or fails test/smoke evidence, record that as a defect for that side (do not run tests yourself).\n" +
+            "- Produce BOTH sides' evaluation reports with full category coverage and goal-grounded reasoning. Each side must explicitly fill ALL 15 categories plus fatal bugs and test/smoke evidence (<=1100 words per side).\n" +
+            "- A fatal bug (crash, initialization failure, broken core flow, missing/failing iteration test or smoke evidence, hard requirement violation) is decisive for that side.\n" +
+            "- Verdict compares which side is closer to USER_GOAL overall while respecting the functional floor: FULL_WIN only if SELF strictly better meets USER_GOAL in every user-visible/goal dimension, PEER has no concrete strength/idea missing from SELF, both reports are complete with no verification gap, and SELF has no verified fatal bug; FULL_LOSS only if PEER strictly better meets USER_GOAL in every user-visible/goal dimension, SELF has no concrete strength/idea missing from PEER, and PEER has no verified fatal bug; otherwise MIXED. Default to MIXED whenever dominance is not clearly established.\n" +
+            "\nOUTPUT (plain text, include ALL labels for BOTH sides):\n" +
+            "REPORT_COMPLETE=YES\n" +
+            "PAIR_VERDICT=FULL_WIN|FULL_LOSS|MIXED\n" +
+            "SELF_FATAL_BUGS=...\nSELF_STRENGTHS=...\nSELF_DISTANCE_TO_GOAL=...\nSELF_UNMET=...\nSELF_ERRORS=...\nSELF_OFF_TRACK=...\nSELF_DEFICIENT=...\nSELF_IMPROVABLE=...\nSELF_REMOVABLE=...\nSELF_ADD=...\nSELF_MODIFY=...\nSELF_DIVERGENT=...\nSELF_REFERENCE=...\nSELF_DECOMPOSE=...\nSELF_INTEGRATE=...\nSELF_TEST_SMOKE_EVIDENCE=... (from SELF completion report; missing or failed is a defect)\n" +
+            "PEER_FATAL_BUGS=...\nPEER_STRENGTHS=...\nPEER_DISTANCE_TO_GOAL=...\nPEER_UNMET=...\nPEER_ERRORS=...\nPEER_OFF_TRACK=...\nPEER_DEFICIENT=...\nPEER_IMPROVABLE=...\nPEER_REMOVABLE=...\nPEER_ADD=...\nPEER_MODIFY=...\nPEER_DIVERGENT=...\nPEER_REFERENCE=...\nPEER_DECOMPOSE=...\nPEER_INTEGRATE=...\nPEER_TEST_SMOKE_EVIDENCE=... (from PEER completion report; missing or failed is a defect)\n" +
+            "SELF_ADVICE_BEGIN\n<ONE consolidated goal-gap-closing report/advice for SELF only, <= 900 words, derived ONLY from USER_GOAL/USER_REQUIREMENTS and the SELF-relevant findings above; prioritize concrete next-step improvements that reduce the gap to USER_GOAL, with what/why/how and fast-test actions; do NOT include verdict labels or plan-conformance items unrelated to USER_GOAL.>\nSELF_ADVICE_END\n" +
+            "PEER_ADVICE_BEGIN\n<ONE consolidated goal-gap-closing report/advice for PEER only, <= 900 words, same depth and goal-first requirements as SELF_ADVICE; do NOT include verdict labels.>\nPEER_ADVICE_END"
+        let out = ask(prompt)
+        if !report_fields_ok(out)
+            log("{{AGENT}}: shared pair eval output missing required protocol fields; requesting protocol completion")
+            out = ask("PROTOCOL COMPLETION ONLY. Do not call tools. Your previous response omitted required report labels or advice blocks. Re-emit the COMPLETE shared pair evaluation report for the same SELF and PEER using the exact output schema from the original prompt: REPORT_COMPLETE=YES, PAIR_VERDICT=FULL_WIN|FULL_LOSS|MIXED, all 15 SELF_* category labels plus SELF_TEST_SMOKE_EVIDENCE, all 15 PEER_* category labels plus PEER_TEST_SMOKE_EVIDENCE, then SELF_ADVICE_BEGIN ... SELF_ADVICE_END and PEER_ADVICE_BEGIN ... PEER_ADVICE_END. Every field must be grounded in USER_GOAL versus the current implementation as instructed, with gap analysis and concrete improvement ways; do not summarize or omit fields.")
+        end
+        return out
+    end
+
+    func mainline_assess(round, preferred, main_c, preferred_ws, shared_report, briefing)
+        let uid = host_call("duel_unique", "eval-mainline")
+        context_create(uid)
+        context_switch(uid)
+        let prompt = "ROLE: Shared blank-context evaluator continuing with the existing pair report to assess CURRENT MAINLINE against candidate agent " + preferred + ". You have NO prior context beyond the inputs below. Do NOT edit files.\n" +
+            "\nGLOBAL CONTEXT:\n" + briefing + "\n" +
+            "\nCANDIDATE: agent " + preferred + ", worktree " + preferred_ws + ", branch ta/duel/" + preferred + ".\nCURRENT MAINLINE: " + target_description("mainline", "", main_c, "") + "\nROUND=" + round + "\n" +
+            "\nEXISTING SHARED PAIR REPORT:\n" + clip(shared_report, 30000) + "\n" +
+            "\nCORE PRINCIPLE:\n" +
+            "- USER_REQUIREMENTS and functional completeness/correctness are the hard floor; USER_GOAL is the top target and primary criterion. Compare CANDIDATE and MAINLINE as two current implementations against USER_GOAL, and identify concrete ways to reduce the larger gap.\n" +
+            "- Do NOT use AGENT_PLAN/AGENT_PLAN_BAR, architecture/API shape, test count, code style, or process preferences as the standard; use only USER_GOAL and USER_REQUIREMENTS (and factual correctness).\n" +
+            "- Derive target dimensions from USER_GOAL itself; for each dimension compare CANDIDATE vs MAINLINE and state what still needs to be added/modified/removed/redesigned to move closer to USER_GOAL.\n" +
+            "\nRULES:\n" +
+            "- Be concise and bounded: static read-only inspection of the mainline deliverable and candidate only; do not edit files and do not explore unrelated branches.\n" +
+            "- Do NOT run tests/run.cmd and do NOT run web_smoke or any test/browser execution. Iteration completion already verified the candidate; merge/post-merge will verify tests and smoke. Do not run tests yourself.\n" +
+            "- Check whether mainline has any user-visible feature/quality required or implied by USER_GOAL that is absent or weaker in CANDIDATE, and vice versa. Do not evaluate plan conformance or engineering trivia.\n" +
+            "- MAINLINE_VERDICT is strictly from CANDIDATE vs MAINLINE perspective: FULL_WIN = CANDIDATE is strictly better at meeting USER_GOAL on every user-visible/goal dimension, with no verified fatal bug/evidence gap and no concrete mainline strength missing from candidate; FULL_LOSS = MAINLINE is strictly better at meeting USER_GOAL on every user-visible/goal dimension, with no concrete candidate strength missing from mainline; otherwise MIXED. If not clearly established, choose MIXED. Ensure the verdict token matches your written comparison.\n" +
+            "\nOUTPUT:\n" +
+            "MAINLINE_VERDICT=FULL_WIN|FULL_LOSS|MIXED\n" +
+            "GOAL_GAP_COMPARISON=<per USER_GOAL dimension: candidate status vs mainline status and remaining gap>\n" +
+            "MERGE_PLAN=<if MIXED: concise concrete plan to combine both sides' strengths and reduce gap to USER_GOAL; what to preserve/add/modify/remove; otherwise NONE>\n" +
+            "MAINLINE_NOTES=<short goal-grounded reasons, regression risks, any recommendation>"
+        let ma = ask(prompt)
+        if !host_call("str_contains", ma, "MAINLINE_VERDICT=")
+            log("{{AGENT}}: mainline assessment missing verdict token; requesting protocol finish")
+            ma = ask("PROTOCOL COMPLETION ONLY. Do not call tools. Re-state the comparison result in the required format: MAINLINE_VERDICT=FULL_WIN|FULL_LOSS|MIXED (from CANDIDATE vs MAINLINE perspective), GOAL_GAP_COMPARISON=..., MERGE_PLAN=..., MAINLINE_NOTES=...; keep the verdict consistent with the candidate-vs-mainline goal comparison.")
+        end
+        return ma
+    end
+
+    func merge_candidate_into_mainline(round, candidate_agent, candidate_ws, shared_report, merge_plan, briefing)
+        let prep = host_call("project_synthesis_prepare")
+        if !prep["ok"]
+            log("{{AGENT}}: mainline merge prepare failed: " + clip(prep["error"], 200))
+            return 0
+        end
+        let mctx = host_call("duel_unique", "mainline-merge")
+        context_create(mctx)
+        context_switch(mctx)
+        let prompt = "ROLE: Mainline merge worker for agent {{AGENT}} (shared evaluator). This is a procedural merge task, not new R&D. Merge the preferred candidate into the current mainline staging worktree and remove mainline weaknesses using the existing shared report and merge plan.\n" +
+            "\nGLOBAL CONTEXT:\n" + briefing + "\n" +
+            "\nPATHS:\n- MAINLINE STAGING WORKTREE (your current workspace; edit the deliverable here): " + prep["path"] +
+            "\n- Mainline base commit: " + prep["before"] +
+            "\n- PREFERRED CANDIDATE WORKTREE (read-only source): " + candidate_ws + " (agent " + candidate_agent + ", branch ta/duel/" + candidate_agent + ").\n" +
+            "\nEXISTING SHARED PAIR REPORT:\n" + clip(shared_report, 30000) +
+            "\n\nMAINLINE MERGE PLAN:\n" + clip(merge_plan, 12000) +
+            "\n\nGOAL: Produce ONE mainline deliverable in the staging worktree that is a clearly stronger VERSION than both the preferred candidate and the previous mainline against USER_GOAL/USER_REQUIREMENTS. Bring ALL compatible substantial strengths and new user-visible features from the preferred candidate into mainline, remove/fix mainline weaknesses, and preserve existing mainline features. Do not create a partial fallback or replace the deliverable with a test harness; the required fast test suite under tests/ is auxiliary and must be merged and maintained too.\n" +
+            "\nRULES:\n" +
+            "- Start acting immediately: do NOT spend your first turn on a long analysis/plan; call tools to copy/edit files and verify right away. Keep reasoning concise and action-oriented.\n" +
+            "- Reliable fast merge recipe (must follow to avoid getting stuck): (1) in your first tool call, copy the preferred candidate's deliverable file(s) AND tests/ files from the preferred candidate worktree into the staging worktree using ONE run_command (overwrite staging files; preserve extra mainline test files if useful); (2) run tests/run.cmd + the provided smoke check once on staging as a baseline; (3) use the MERGE_PLAN and shared report to add any mainline-only strengths that are missing in the candidate directly (do not repeatedly search for features; inspect the relevant lines and edit them in); (4) run tests + smoke again, fix only concrete failures, and finish. Prefer a working merged deliverable based on the preferred candidate over reproducing the whole mainline from scratch. Do not finish without actual deliverable edits when the candidate or plan adds real value; if you truly cannot improve, answer MERGE=FAILED.\n" +
+            "- Work efficiently in batches to avoid hitting the interaction-round cap: prefer write_file whole-file rewrites over dozens of tiny edit_file calls; batch related test updates, then run tests/smoke once and allow at most 1-2 focused repair batches. Target <= 30 tool calls total; do not tweak assertions one at a time.\n" +
+            "- Edit intended deliverable files AND the tests/ fast test suite in the staging worktree; remove temp/log/screenshot artifacts; do not create other extra files/directories inside any repository/worktree; keep temporary artifacts ONLY in system temp (%TEMP%) or .turbo-agent/dev/{{AGENT}}/ and clean them up; tests must not leave artifacts in the staging worktree; do not run git commit (the host commits).\n" +
+            "- Fast test suite merge and gate (required): combine the preferred candidate's test suite with mainline's test suite under tests/ in the staging worktree - keep valid mainline cases, bring in valid candidate cases, update cases whose interfaces changed, remove only truly obsolete cases, and add regression cases for merged fixes. Run the FULL suite from staging root: cmd /d /c tests/run.cmd; it must exist and exit 0; if any case fails, fix and re-run, or answer MERGE=FAILED if you cannot make it pass." + test_hint() + "\n" +
+            "- Merge smoke gate (required after merge): run the provided bounded smoke check on the merged deliverable in staging and include its JSON result in MERGE_EVIDENCE; treat ok:false or any exception/console error/canvas_blank as fatal; fix and re-run, or answer MERGE=FAILED if you cannot fix it." + smoke_hint() + "\n" +
+            "- Keep the remaining checks bounded and finish promptly: inspect merged code and run an appropriate syntax/parse check. Do NOT build your own DOM/CDP/jsdom/playwright harnesses, do not install npm packages. The host independently runs tests/run.cmd and web_smoke on the staged tree and rejects the merge if either fails.\n" +
+            "- A fatal bug (crash, initialization failure, broken core loop, runtime page exception, console error, blank primary rendering, missing/failing fast test suite or smoke check, hard requirement violation) must be fixed before success. If you make no real improvement over current mainline, answer MERGE=FAILED. If you cannot achieve a correct merged version at least as good as the preferred candidate in every user-visible aspect and better overall, answer MERGE=FAILED. Only answer MERGE=SUCCESS when the staged deliverable is actually changed, complete, preserves goal requirements, the merged fast test suite exists and passes, smoke passes, and there are no fatal bugs.\n" +
+            "\nOUTPUT: MERGE_EVIDENCE=<fast test suite files/cases/result; smoke JSON result; other checks>; final line exactly MERGE=SUCCESS or MERGE=FAILED."
+        let mout = ask(prompt)
+        let marker = host_call("str_token_after_last", mout, "MERGE=")
+        if marker != "SUCCESS" && marker != "FAILED"
+            log("{{AGENT}}: mainline merge task missing MERGE marker; asking for protocol finish")
+            mout = ask("Protocol follow-up only. Do not call tools. Based on the staging worktree state and checks already done, reply with a concise summary and a final line exactly MERGE=SUCCESS (only if staged deliverable is complete, correct, merged tests/run.cmd exists and passes, smoke passed, no known fatal bug, and it is at least as good as the preferred candidate) or MERGE=FAILED (otherwise).")
+            marker = host_call("str_token_after_last", mout, "MERGE=")
+        end
+        if marker != "SUCCESS"
+            log("{{AGENT}}: mainline merge task returned MERGE=" + marker + "; mainline unchanged")
+            return 0
+        end
+        let mt = host_call("project_run_tests", "@synthesis")
+        if !mt["ok"]
+            log("{{AGENT}}: mainline merge rejected: fast test suite missing/failing on staged tree: " + clip(mt["output"], 600))
+            return 0
+        end
+        let ms = host_call("project_run_smoke", "@synthesis")
+        if !ms["ok"]
+            log("{{AGENT}}: mainline merge rejected: post-merge smoke failed on staged tree: " + clip(ms["output"], 600))
+            return 0
+        end
+        log("{{AGENT}}: staged fast test suite and smoke passed")
+        let sc = host_call("project_synthesis_commit", prep["before"], round, "dev " + candidate_agent + " merge round " + round)
+        if !sc["ok"]
+            log("{{AGENT}}: mainline merge commit failed: " + clip(sc["error"], 200))
+            return 0
+        end
+        let fin = host_call("project_finalize", prep["before"], sc["commit"], round, candidate_agent)
+        if fin["ok"]
+            log("{{AGENT}}: mainline merge succeeded for " + candidate_agent + " mainline=" + fin["after"])
+            return 1
+        end
+        log("{{AGENT}}: mainline merge finalize failed: " + clip(fin["error"], 200))
+        return 0
+    end
+
+    func try_mainline_after_pair(round, preferred, shared_report, briefing)
+        let tl = host_call("mainline_try_lock", "{{AGENT}}")
+        if !tl["ok"]
+            log("{{AGENT}}: mainline still locked after pair; both developers continue next iteration")
+            return 0
+        end
+        let st = host_call("project_status")
+        let pref_ws = st["workspaces"][preferred]
+        let main_c = st["mainline_commit"]
+        host_call("duel_note_attempt", preferred)
+        let ma = mainline_assess(round, preferred, main_c, pref_ws, shared_report, briefing)
+        let mv = safe_verdict(host_call("str_token_after_last", ma, "MAINLINE_VERDICT="), shared_report, ma, ma)
+        let mplan = host_call("str_after_last", ma, "MERGE_PLAN=")
+        log("{{AGENT}}: mainline assessment preferred=" + preferred + " verdict=" + mv)
+        if mv == "FULL_WIN"
+            let ad = host_call("project_adopt", preferred, round, "dev " + preferred + " full win round " + round)
+            if !ad["ok"]
+                log("{{AGENT}}: mainline adopt failed: " + clip(ad["error"], 200))
+                host_call("duel_note_no_update")
+            else
+                let sm = host_call("project_run_smoke", preferred)
+                if sm["ok"]
+                    log("{{AGENT}}: mainline adopted preferred=" + preferred + " mainline=" + ad["after"] + " post-merge smoke passed")
+                else
+                    log("{{AGENT}}: post-adopt smoke failed; rolling back: " + clip(sm["output"], 400))
+                    let rb = host_call("project_rollback", ad["after"], ad["before"])
+                    log("{{AGENT}}: rollback ok=" + rb["ok"])
+                    host_call("duel_note_no_update")
+                end
+            end
+        else
+            if mv == "FULL_LOSS"
+                let rr = host_call("workspace_reset", preferred)
+                log("{{AGENT}}: mainline better; preferred " + preferred + " overwritten by mainline ok=" + rr["ok"])
+                host_call("duel_note_no_update")
+            else
+                log("{{AGENT}}: MIXED with mainline; starting procedural mainline merge for " + preferred)
+                let merged = merge_candidate_into_mainline(round, preferred, pref_ws, shared_report, mplan, briefing)
+                if !merged
+                    host_call("duel_note_merge_failure")
+                end
+            end
+        end
+        host_call("mainline_unlock", "{{AGENT}}")
+        return 1
+    end
+
     let work_ctx = "work-" + sid
     context_create(work_ctx)
     let round = 0
     let advice = ""
     let running = 1
+    let pair_after_initial = 0
     while running == 1
         if cancelled() || host_call("duel_should_stop")
             running = 0
         else
-            host_call("duel_note_iteration")
-            let st = host_call("project_status")
-            let own_ws = st["workspaces"]["{{AGENT}}"]
-            let main_c = st["mainline_commit"]
-            log("{{AGENT}}: iteration " + round + " start")
-            context_switch(work_ctx)
-            let impl_out = ask(impl_prompt(round, main_c, own_ws, advice, briefing))
-            let tr = host_call("project_run_tests", "{{AGENT}}")
-            if !tr["ok"]
-                log("{{AGENT}}: iteration " + round + " fast test suite missing/failing after implementation; requesting one bounded repair turn")
-                let repair_prompt = "FAST TEST SUITE GATE: This iteration cannot finish until tests/run.cmd exists and passes completely. Observed result for your worktree:\n" + clip(tr["output"], 4000) + "\n" + test_hint() + "\nFix the implementation and/or the modular test suite (create, adjust, or remove cases as genuinely required; never delete or weaken a failing test to fake a pass). Run the full suite from the worktree root with cmd /d /c tests/run.cmd and confirm exit code 0. Reply with updated TEST_EVIDENCE and final line IMPL_DONE."
-                impl_out = ask(repair_prompt)
-                tr = host_call("project_run_tests", "{{AGENT}}")
-            end
-            let iter_tests_ok = 0
-            if tr["ok"]
-                iter_tests_ok = 1
-                log("{{AGENT}}: iteration " + round + " fast test suite passed")
+            let ready_for_coord = 0
+            if pair_after_initial == 1
+                pair_after_initial = 0
+                ready_for_coord = 1
+                log("{{AGENT}}: waiting for another developer to pair-review round " + round)
             else
-                log("{{AGENT}}: iteration " + round + " fast test suite still missing/failing; skipping mainline/pair this iteration: " + clip(tr["output"], 500))
+                host_call("duel_note_iteration")
+                let st = host_call("project_status")
+                let own_ws = st["workspaces"]["{{AGENT}}"]
+                let main_c = st["mainline_commit"]
+                log("{{AGENT}}: iteration " + round + " start")
+                context_switch(work_ctx)
+                let impl_out = ask(impl_prompt(round, main_c, own_ws, advice, briefing))
+                let tr = host_call("project_run_tests", "{{AGENT}}")
+                let sm = host_call("project_run_smoke", "{{AGENT}}")
+                if !tr["ok"] || !sm["ok"]
+                    log("{{AGENT}}: iteration " + round + " completion gate failed (tests=" + tr["ok"] + " smoke=" + sm["ok"] + "); requesting one bounded repair turn")
+                    let repair_prompt = "ITERATION COMPLETION GATE: before this iteration can finish, tests/run.cmd must exist and pass AND (for web/HTML deliverables) the provided web_smoke check must pass. Observed results:\nTEST GATE:\n" + clip(tr["output"], 3000) + "\nSMOKE GATE:\n" + clip(sm["output"], 3000) + "\n" + test_hint() + smoke_hint() + "\nFix implementation/tests/smoke failures, re-run both, and reply with updated TEST_EVIDENCE, SMOKE_EVIDENCE and final line IMPL_DONE. Do not delete or weaken failing tests to fake a pass."
+                    impl_out = ask(repair_prompt)
+                    tr = host_call("project_run_tests", "{{AGENT}}")
+                    sm = host_call("project_run_smoke", "{{AGENT}}")
+                end
+                let iter_tests_ok = 0
+                if tr["ok"] && sm["ok"]
+                    iter_tests_ok = 1
+                    log("{{AGENT}}: iteration " + round + " fast test suite passed")
+                    log("{{AGENT}}: iteration " + round + " smoke gate passed")
+                else
+                    log("{{AGENT}}: iteration " + round + " completion gates still failing; skipping mainline/pair this iteration: " + clip(tr["output"] + "\n" + sm["output"], 500))
+                end
+                if iter_tests_ok == 1
+                    let report_text = impl_out + "\n\nHOST_ITERATION_GATE_EVIDENCE:\nFAST_TESTS:\n" + clip(tr["output"], 1500) + "\nSMOKE:\n" + clip(sm["output"], 2000)
+                    host_call("duel_store_report", "{{AGENT}}", round, report_text)
+                    let dc = host_call("dev_commit", "{{AGENT}}", round)
+                    if dc["ok"]
+                        log("{{AGENT}}: iteration " + round + " committed " + dc["commit"])
+                    else
+                        log("{{AGENT}}: iteration " + round + " commit failed: " + clip(dc["error"], 200))
+                    end
+                    ready_for_coord = 1
+                else
+                    if cancelled() || host_call("duel_should_stop")
+                        running = 0
+                    end
+                end
             end
-            if iter_tests_ok == 0
+            if ready_for_coord == 1 && running == 1
                 if cancelled() || host_call("duel_should_stop")
                     running = 0
-                end
-            else
-                let dc = host_call("dev_commit", "{{AGENT}}", round)
-                if dc["ok"]
-                    log("{{AGENT}}: iteration " + round + " committed " + dc["commit"])
                 else
-                    log("{{AGENT}}: iteration " + round + " commit failed: " + clip(dc["error"], 200))
-                end
-
-            if cancelled() || host_call("duel_should_stop")
-                running = 0
-            else
-                let coord = host_call("duel_acquire_or_pair", "{{AGENT}}")
-                let action = coord["action"]
-                if action == "stop"
-                    running = 0
-                else
-                    if action == "mainline"
-                        advice = mainline_flow(round, "", advice, briefing)
+                    let coord = host_call("duel_acquire_or_pair", "{{AGENT}}")
+                    let action = coord["action"]
+                    if action == "stop"
+                        running = 0
                     else
-                        if action == "pair"
-                            let peer = coord["peer"]
-                            let pair_id = coord["pair_id"]
-                            let pst = host_call("project_status")
-                            let own_w = pst["workspaces"]["{{AGENT}}"]
-                            let peer_w = pst["workspaces"][peer]
-                            let pm_c = pst["mainline_commit"]
-                            let pe1 = eval_report(round, "peer", peer, pm_c, peer_w, own_w, advice, "own", briefing)
-                            let pe2 = eval_report(round, "peer", peer, pm_c, peer_w, own_w, advice, "target", briefing)
-                            let pet = eval_total(round, "peer", peer, pm_c, pe1, pe2, advice, advice, briefing)
-                            let pverdict = safe_verdict(host_call("str_token_after_last", pet, "VERDICT="), pe1, pe2, pet)
-                            let padvice = extract_advice(pet, advice)
-                            let ex = host_call("duel_pair_exchange", pair_id, "{{AGENT}}", pverdict, padvice)
-                            let ppeer_verdict = ex["peer_verdict"]
-                            let ppeer_advice = ex["peer_advice"]
-                            let ppreferred = ex["preferred_agent"]
-                            let lost = 0
-                            if pverdict == "FULL_LOSS" && ppeer_verdict == "FULL_WIN"
-                                let cp = host_call("workspace_copy", "{{AGENT}}", peer)
-                                log("{{AGENT}}: FULL_LOSS to peer " + peer + "; overwritten by peer implementation ok=" + cp["ok"])
-                                if host_call("str_len", ppeer_advice) > 0
-                                    padvice = ppeer_advice
-                                end
-                                lost = 1
+                        if action == "initial_mainline"
+                            advice = initial_mainline_flow(round, advice, briefing)
+                            if host_call("project_mainline_exists")
+                                pair_after_initial = 1
                             else
-                                if pverdict == "FULL_WIN" && ppeer_verdict == "FULL_LOSS"
-                                    log("{{AGENT}}: FULL_WIN over peer " + peer)
-                                else
-                                    log("{{AGENT}}: MIXED with peer " + peer)
-                                end
+                                round = round + 1
                             end
-                            advice = padvice
-                            if lost == 0
-                                if ppreferred == "" || ppreferred == "{{AGENT}}"
-                                    let tl = host_call("mainline_try_lock", "{{AGENT}}")
-                                    if tl["ok"]
-                                        advice = mainline_flow(round, advice, advice, briefing)
+                        else
+                            if action == "pair"
+                                let peer = coord["peer"]
+                                let pair_id = coord["pair_id"]
+                                let evaluator = coord["evaluator"]
+                                if evaluator != "{{AGENT}}"
+                                    log("{{AGENT}}: paired with " + peer + "; shared evaluator is " + evaluator + "; waiting for report")
+                                    let payload = host_call("duel_pair_wait", pair_id, "{{AGENT}}")
+                                    if payload["ok"]
+                                        advice = payload["advice"]
+                                        log("{{AGENT}}: received shared pair report and next-iteration advice")
                                     else
-                                        log("{{AGENT}}: mainline still locked after pair; start next iteration")
+                                        log("{{AGENT}}: pair wait failed: " + clip(payload["error"], 200))
                                     end
+                                    round = round + 1
                                 else
-                                    log("{{AGENT}}: pair priority assigned to " + ppreferred + "; start next iteration")
+                                    let pst = host_call("project_status")
+                                    let own_w = pst["workspaces"]["{{AGENT}}"]
+                                    let peer_w = pst["workspaces"][peer]
+                                    let pm_c = pst["mainline_commit"]
+                                    let own_rep_j = host_call("duel_get_report", "{{AGENT}}")
+                                    let peer_rep_j = host_call("duel_get_report", peer)
+                                    let own_rep = own_rep_j["text"]
+                                    let peer_rep = peer_rep_j["text"]
+                                    log("{{AGENT}}: shared evaluator for pair with " + peer + "; evaluating both candidates statically (no tests/smoke)")
+                                    let srep = shared_pair_eval(round, peer, own_w, peer_w, pm_c, own_rep, peer_rep, briefing)
+                                    let sverdict = safe_verdict(host_call("str_token_after_last", srep, "PAIR_VERDICT="), srep, "", srep)
+                                    let self_advice = extract_between(srep, "SELF_ADVICE_BEGIN", "SELF_ADVICE_END")
+                                    if host_call("str_len", self_advice) == 0
+                                        self_advice = clip(srep, 4000)
+                                    end
+                                    let peer_advice = extract_between(srep, "PEER_ADVICE_BEGIN", "PEER_ADVICE_END")
+                                    if host_call("str_len", peer_advice) == 0
+                                        peer_advice = self_advice
+                                    end
+                                    log("{{AGENT}}: shared pair verdict=" + sverdict)
+                                    let preferred = "{{AGENT}}"
+                                    let self_advice_out = self_advice
+                                    let peer_advice_out = peer_advice
+                                    if sverdict == "FULL_WIN"
+                                        let cp = host_call("workspace_copy", peer, "{{AGENT}}")
+                                        log("{{AGENT}}: pair FULL_WIN over " + peer + "; peer workspace overwritten ok=" + cp["ok"])
+                                        preferred = "{{AGENT}}"
+                                        peer_advice_out = self_advice
+                                    else
+                                        if sverdict == "FULL_LOSS"
+                                            let cp = host_call("workspace_copy", "{{AGENT}}", peer)
+                                            log("{{AGENT}}: pair FULL_LOSS to " + peer + "; own workspace overwritten ok=" + cp["ok"])
+                                            preferred = peer
+                                            self_advice_out = peer_advice
+                                        else
+                                            preferred = host_call("duel_pair_preferred", "{{AGENT}}", peer)
+                                            if host_call("str_len", preferred) == 0
+                                                preferred = "{{AGENT}}"
+                                            end
+                                            log("{{AGENT}}: MIXED with peer " + peer + "; preferred=" + preferred)
+                                        end
+                                    end
+                                    advice = self_advice_out
+                                    let main_attempt = try_mainline_after_pair(round, preferred, srep, briefing)
+                                    let pub = host_call("duel_pair_publish", pair_id, "{{AGENT}}", peer_advice_out, srep)
+                                    log("{{AGENT}}: published shared pair report to " + peer + " ok=" + pub["ok"])
+                                    round = round + 1
                                 end
+                            else
+                                advice = mainline_flow(round, "", advice, briefing)
+                                round = round + 1
                             end
                         end
                     end
                 end
+            else
+                if running == 1
+                    round = round + 1
+                end
             end
-            end
-            round = round + 1
         end
     end
     log("{{AGENT}}: loop stopped")

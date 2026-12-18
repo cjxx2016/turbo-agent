@@ -423,3 +423,14 @@ C++（`src/app/duel_project.cpp`）：
   主线/互评）、首次/FULL_WIN 主线采纳前校验、合并 staging 提交前校验。
 - 网页/HTML 交付物额外保留 `scripts/duel/web_smoke.cjs` 有界 headless Edge
   冒烟（`duel_tool_path` 暴露路径），作为附加运行时检查而非快速套件替代。
+  冒烟会在页面脚本执行前注入 `error`/`unhandledrejection` 监听，即使页面
+  自己调用 `error.preventDefault()` 并显示 UI 错误层也能捕获（`page_error_event`），
+  同时检查点击后是否出现可见错误文案（`visible_error_text`）；点击主按钮后
+  不再额外发送 Space（避免把已开始的游戏切到暂停）。
+- 工具调用次数不再按上下文或阶段设置硬性轮数上限；效率由提示词约束，仅在
+  单次任务达到高时间成本上限时兜底。统一配置为 `AgentConfig::max_task_seconds`
+  （CLI `--task-time-limit N`，默认 1800 秒 = 30 分钟，0 表示不限制）；达到时间
+  预算后进入 `budget_wrapup()` 有界收尾：降低思考强度、压缩证据摘要并要求模型
+  按上下文 `wrapup_hint` 输出最终协议标记，不承担正确性判定。`--max-iters N`
+  仅保留为可选的显式硬上限（默认 0 = 不限制），`shared-eval`/`work`/
+  `mainline-merge` 等上下文不再使用硬编码轮数预算。
