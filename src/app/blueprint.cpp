@@ -54,9 +54,11 @@ std::string json_string(const nlohmann::json & j, const char * key,
 
 } // namespace
 
-BlueprintStore::BlueprintStore(std::string run_dir, std::string script_dir)
+BlueprintStore::BlueprintStore(std::string run_dir, std::string script_dir,
+                               int developer_count)
     : path_(std::filesystem::u8path(run_dir) / "blueprint.json"),
-      script_dir_(std::move(script_dir)) {}
+      script_dir_(std::move(script_dir)),
+      developer_count_(developer_count > 0 ? developer_count : 0) {}
 
 BlueprintStore::~BlueprintStore() = default;
 
@@ -69,6 +71,34 @@ std::string template_signature(const std::string & text) {
         hash *= 1099511628211ULL;
     }
     return std::to_string(hash);
+}
+
+struct DeveloperPerspective {
+    const char * role;
+    const char * title;
+};
+
+const DeveloperPerspective kDeveloperPerspectives[] = {
+    {"architect", "Architect"},
+    {"minimalist", "Minimalist"},
+    {"detailer", "Detailer"},
+    {"explorer", "Explorer"},
+    {"optimizer", "Optimizer"},
+    {"innovator", "Innovator"},
+    {"pragmatist", "Pragmatist"},
+    {"integrator", "Integrator"},
+    {"reliability", "Reliability"},
+    {"interaction", "Interaction"},
+};
+
+bool is_standard_dev_node(const BlueprintNode & node) {
+    if (node.custom_script) return false;
+    if (node.id.size() <= 3 || node.id.rfind("dev", 0) != 0) return false;
+    for (size_t i = 3; i < node.id.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(node.id[i]);
+        if (!std::isdigit(c)) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -136,26 +166,41 @@ bool BlueprintStore::load(std::string & err) {
             }
         }
     }
-    if (nodes_.empty()) {
-        struct Default {
-            const char * id;
-            const char * title;
-            const char * role;
-            const char * slot;
-        } defaults[] = {
-            {"dev1", "Architect", "architect", "s0"},
-            {"dev2", "Minimalist", "minimalist", "s1"},
-            {"dev3", "Detailer", "detailer", "s2"},
-        };
-        for (const auto & d : defaults) {
+    auto append_default_nodes = [&](int count) {
+        if (count < 1) count = 1;
+        const size_t perspective_count =
+            sizeof(kDeveloperPerspectives) / sizeof(kDeveloperPerspectives[0]);
+        for (int i = 0; i < count; ++i) {
+            const size_t index = static_cast<size_t>(i);
             BlueprintNode node;
-            node.id = d.id;
-            node.title = d.title;
-            node.role = d.role;
-            node.slot = d.slot;
+            node.id = "dev" + std::to_string(i + 1);
+            if (index < perspective_count) {
+                node.role = kDeveloperPerspectives[index].role;
+                node.title = kDeveloperPerspectives[index].title;
+            } else {
+                node.role = "developer" + std::to_string(i + 1);
+                node.title = "Developer " + std::to_string(i + 1);
+            }
+            node.slot = "s" + std::to_string(i);
             node.script = generate_script_locked(node.id, node.role);
             if (!node.script.empty()) nodes_.push_back(std::move(node));
         }
+    };
+
+    // An explicit developer count is a requested blueprint structure (for
+    // example /power 5 or --duel-developers 5). When the existing blueprint is
+    // only the auto-generated dev1..devN set, regenerate it to the requested
+    // size. Custom blueprints (custom scripts or non-dev nodes) are preserved.
+    if (developer_count_ > 0 && !nodes_.empty()) {
+        const bool all_standard =
+            std::all_of(nodes_.begin(), nodes_.end(), is_standard_dev_node);
+        if (all_standard &&
+            static_cast<int>(nodes_.size()) != developer_count_) {
+            nodes_.clear();
+        }
+    }
+    if (nodes_.empty()) {
+        append_default_nodes(developer_count_ > 0 ? developer_count_ : 3);
         if (nodes_.empty()) {
             err = "cannot create blueprint defaults (developer.nl missing or invalid)";
             return false;

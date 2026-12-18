@@ -19,6 +19,7 @@
 #include <shellapi.h>
 
 #include <cstdio>
+#include <cctype>
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -205,7 +206,8 @@ void print_help() {
         "  --max-tokens N    completion cap        (default: n_ctx/2, min 4096)\n"
         "  --budget N        context token budget  (default: n_ctx - max_tokens - 1024)\n"
         "  --keep N          recent msgs kept on compact (default 6)\n"
-        "  --max-iters N     tool loop cap         (default 32)\n"
+        "  --max-iters N     optional explicit tool-call cap   (default 0 = unlimited; prompt-guided)\n"
+        "  --task-time-limit N  task wall-clock budget seconds  (default 1800; 0 = unlimited)\n"
         "  --flow NAME       deprecated; the flow kernel is always used (single)\n"
         "  --harness2        recursive harness refinement for one-shot tasks\n"
         "  --harness-k N     task-level recursion budget (default 1, max 5)\n"
@@ -231,7 +233,7 @@ void print_help() {
         "                    yolo: no approval checks\n"
         "  --plain           force line-oriented output (no interactive TUI)\n"
         "  --say-script F    NLSay agent flow script (default scripts/default_agent.nl)\n"
-        "  --duel            run the scripted 1-assistant + 3-developer duel\n"
+        "  --duel            run the scripted assistant + N-developer duel (default N=3)\n"
         "  --duel-repo D     repository for the duel (required with --duel)\n"
         "  --duel-base REF   base ref (default HEAD)\n"
         "  --duel-mainline B mainline branch (default ta/main)\n"
@@ -241,6 +243,7 @@ void print_help() {
         "  --duel-slots N    execution slots sharing --url (default 3)\n"
         "  --duel-max-rounds N  stop after N batches (default 0 = infinite)\n"
         "  --duel-target-promotions N  stop after N successful mainline CAS (default 0)\n"
+        "  --duel-developers N  developer nodes in iteration blueprint (default 3; alias --power N)\n"
         "  --no-color        disable ANSI colours in the TUI (NO_COLOR also works)\n"
         "\n"
         "REPL commands: /help lists them all (also /status /serverlog /thinking)\n");
@@ -341,8 +344,30 @@ std::string plain_status(Agent & agent, const std::string & host, int port,
     return out.str();
 }
 
+bool parse_positive_int(const std::string & text, int & out) {
+    if (text.empty()) return false;
+    long long value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9') return false;
+        value = value * 10 + (c - '0');
+        if (value > 1000) return false;
+    }
+    if (value <= 0) return false;
+    out = static_cast<int>(value);
+    return true;
+}
+
+bool is_local_host(std::string host) {
+    for (char & c : host) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return host.empty() || host == "127.0.0.1" || host == "localhost" ||
+           host == "::1" || host == "[::1]";
+}
+
 int run_plain_repl(Agent & agent, const std::string & host, int port,
-                   const std::string & log_path, const std::string & say_script) {
+                   const std::string & log_path, const std::string & say_script,
+                   int duel_slots, int duel_developers) {
     // Execution always goes through the flow kernel. Plain mode keeps the
     // historical line renderer so reasoning/diff/tool output is unchanged.
     app::FlowTaskExecutor flow(
@@ -350,6 +375,8 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
         [](const core::ApprovalRequest & req) { return plain_approval(req); });
     app::SayTaskExecutor say_executor(flow, say_script);
     app::ModeTaskExecutor executor(say_executor, agent.cfg);
+    executor.set_duel_slots(duel_slots);
+    executor.set_duel_developers(duel_developers);
     executor.set_event_sink([](const nlohmann::json & event) {
         const std::string type = event.value("type", "");
         if (type == "slot_start") {
@@ -387,21 +414,31 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
     };
     svc.restart_server = [&agent, &executor](const std::string & mode, int vision) {
         std::string err;
-        if (mode == "duel") {
-            if (!server_control::switch_mode("duel", vision, agent.cfg.host,
-                                             agent.cfg.port, err)) {
-                return "server switch failed: " + err;
+        int requested_devs = 0;
+        const bool numeric_devs = parse_positive_int(mode, requested_devs);
+        if (mode == "duel" || numeric_devs) {
+            if (requested_devs <= 0) requested_devs = executor.duel_developers();
+            if (is_local_host(agent.cfg.host)) {
+                if (!server_control::switch_mode("duel", vision, agent.cfg.host,
+                                                 agent.cfg.port, err)) {
+                    return "server switch failed: " + err;
+                }
+            } else if (!agent.api().health()) {
+                return "server not reachable: " + agent.cfg.host + ":" +
+                       std::to_string(agent.cfg.port);
             }
             std::string cap_err;
             agent.cfg.power_override.clear();
             if (!agent.refresh_caps(cap_err)) {
-                return std::string("server switched but caps refresh failed: ") + cap_err;
+                return std::string("caps refresh failed: ") + cap_err;
             }
-            if (!executor.enter_duel("", agent.cfg, {}, 5000, err)) {
-                return "3槽迭代启动失败: " + err;
+            if (!executor.enter_duel("", agent.cfg, {}, 5000, err, requested_devs)) {
+                return std::to_string(requested_devs) + "开发者迭代启动失败: " + err;
             }
             agent.cfg.power_override = "duel";
-            return "power = 3槽迭代 (duel) · repo=" + executor.duel_repo() +
+            return "power = " + std::to_string(requested_devs) + "开发者迭代 (duel) · repo=" +
+                   executor.duel_repo() +
+                   " · slots " + std::to_string(executor.duel_slots()) +
                    " · ctx " + std::to_string(agent.cfg.n_ctx) +
                    " · 输入内容将进入竞争迭代流程";
         }
@@ -484,7 +521,8 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
 
 int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             const std::string & one_shot_task, bool one_shot,
-            const std::string & say_script) {
+            const std::string & say_script, int duel_slots,
+            int duel_developers) {
     ui::AgentUi ui(std::move(opts));
     std::string err;
     if (!ui.start(err)) {
@@ -508,6 +546,8 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     auto mode_executor =
         std::make_unique<app::ModeTaskExecutor>(say_executor, agent.cfg);
     app::ModeTaskExecutor * mode = mode_executor.get();
+    mode->set_duel_slots(duel_slots);
+    mode->set_duel_developers(duel_developers);
     mode->set_event_sink([&ui](const nlohmann::json & event) {
         const std::string type = event.value("type", "");
         if (type == "slot_start") {
@@ -567,32 +607,44 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     svc.restart_server = [&ui, &agent, mode](const std::string & requested,
                                               int vision) {
         std::string err;
-        if (requested == "duel") {
-            ui.show_system(
-                "正在切换到 3 槽迭代：重启服务器并加载 Ora（3×128K + vision），"
-                "通常需要 10–40 秒；服务器会以最小化窗口出现在任务栏。",
-                false);
-            if (!server_control::switch_mode("duel", vision, agent.cfg.host,
-                                             agent.cfg.port, err)) {
-                return "server switch failed: " + err;
+        int requested_devs = 0;
+        const bool numeric_devs = parse_positive_int(requested, requested_devs);
+        if (requested == "duel" || numeric_devs) {
+            if (requested_devs <= 0) requested_devs = mode->duel_developers();
+            if (is_local_host(agent.cfg.host)) {
+                ui.show_system(
+                    "正在切换到迭代模式：重启本地服务器并加载模型，"
+                    "通常需要 10–40 秒；服务器会以最小化窗口出现在任务栏。",
+                    false);
+                if (!server_control::switch_mode("duel", vision, agent.cfg.host,
+                                                 agent.cfg.port, err)) {
+                    return "server switch failed: " + err;
+                }
+            } else if (!agent.api().health()) {
+                return "server not reachable: " + agent.cfg.host + ":" +
+                       std::to_string(agent.cfg.port);
             }
             std::string cap_err;
             agent.cfg.power_override.clear();
             if (!agent.refresh_caps(cap_err)) {
-                return std::string("server switched but caps refresh failed: ") + cap_err;
+                return std::string("caps refresh failed: ") + cap_err;
             }
-            if (!mode->enter_duel("", agent.cfg, {}, 5000, err)) {
-                return "3槽迭代启动失败: " + err;
+            if (!mode->enter_duel("", agent.cfg, {}, 5000, err, requested_devs)) {
+                return std::to_string(requested_devs) + "开发者迭代启动失败: " + err;
             }
             agent.cfg.power_override = "duel";
             ui.set_power("duel");
             ui.set_context(agent.cfg.n_ctx);
             ui.show_system(
-                "3槽迭代已就绪：ctx " + std::to_string(agent.cfg.n_ctx) +
+                std::to_string(requested_devs) + "开发者迭代已就绪：slots " +
+                    std::to_string(mode->duel_slots()) +
+                    " · ctx " + std::to_string(agent.cfg.n_ctx) +
                     " · vision " + (agent.vision_enabled() ? "on" : "off") +
                     "。输入任务开始；/stop 结束当前迭代。",
                 false);
-            return "power = 3槽迭代 (duel) · repo=" + mode->duel_repo() +
+            return "power = " + std::to_string(requested_devs) +
+                   "开发者迭代 (duel) · repo=" + mode->duel_repo() +
+                   " · slots " + std::to_string(mode->duel_slots()) +
                    " · ctx " + std::to_string(agent.cfg.n_ctx) +
                    " · 输入内容将进入竞争迭代流程";
         }
@@ -711,6 +763,7 @@ int run_duel(const AgentConfig & base,
              int slot_count,
              int max_rounds,
              int target_promotions,
+             int developer_count,
              const std::string & task) {
     if (repo.empty()) {
         fprintf(stderr, "[duel] --duel-repo is required\n");
@@ -731,6 +784,7 @@ int run_duel(const AgentConfig & base,
     config.slot_count = slot_count > 0 ? slot_count : 3;
     config.max_rounds = max_rounds > 0 ? max_rounds : 0;
     config.target_promotions = target_promotions > 0 ? target_promotions : 0;
+    config.developer_count = developer_count > 0 ? developer_count : 0;
     // Duel slots use the same remote capability probe as the interactive
     // path: derive the context/completion budget from the server's reported
     // n_ctx instead of relying only on compile-time defaults.
@@ -877,6 +931,7 @@ int main(int argc, char ** argv) {
     int duel_slots = 3;
     int duel_max_rounds = 0;
     int duel_target_promotions = 0;
+    int duel_developers = 0;
     bool no_env = false;
     bool harness2 = false;
     std::string flow_opt;
@@ -959,6 +1014,8 @@ int main(int argc, char ** argv) {
             cfg.keep_recent = atoi(next("--keep").c_str());
         } else if (a == "--max-iters") {
             cfg.max_iters = atoi(next("--max-iters").c_str());
+        } else if (a == "--task-time-limit") {
+            cfg.max_task_seconds = atoi(next("--task-time-limit").c_str());
         } else if (a == "--flow") {
             flow_opt = next("--flow");
         } else if (a == "--harness2") {
@@ -1013,6 +1070,15 @@ int main(int argc, char ** argv) {
             duel_max_rounds = atoi(next("--duel-max-rounds").c_str());
         } else if (a == "--duel-target-promotions") {
             duel_target_promotions = atoi(next("--duel-target-promotions").c_str());
+        } else if (a == "--duel-developers" || a == "--power") {
+            const std::string raw = next(a.c_str());
+            int parsed = 0;
+            if (!parse_positive_int(raw, parsed)) {
+                fprintf(stderr, "invalid %s '%s' (expected a positive integer)\n",
+                        a.c_str(), raw.c_str());
+                return 2;
+            }
+            duel_developers = parsed;
         } else if (a == "--plain" || a == "--no-ui") {
             plain_flag = true;
         } else if (a == "--no-color") {
@@ -1104,7 +1170,8 @@ int main(int argc, char ** argv) {
         return run_duel(cfg, duel_repo, duel_base, duel_mainline,
                         duel_worktree_root, duel_run_dir, duel_script_dir,
                         duel_gates, duel_tick_ms, duel_slots,
-                        duel_max_rounds, duel_target_promotions, task);
+                        duel_max_rounds, duel_target_promotions,
+                        duel_developers, task);
     }
 
     context::Store context_store;
@@ -1256,7 +1323,8 @@ int main(int argc, char ** argv) {
         uo.initial_server_health = server_healthy ? 3 : 1;
 
         const bool one_shot = !task.empty();
-        const int rc = run_tui(agent, uo, banner.str(), task, one_shot, say_script_opt);
+        const int rc = run_tui(agent, uo, banner.str(), task, one_shot, say_script_opt,
+                               duel_slots, duel_developers);
         if (rc >= 0) {
             return rc;
         }
@@ -1285,5 +1353,6 @@ int main(int argc, char ** argv) {
         return 0;
     }
 
-    return run_plain_repl(agent, cfg.host, cfg.port, server_log, say_script_opt);
+    return run_plain_repl(agent, cfg.host, cfg.port, server_log, say_script_opt,
+                          duel_slots, duel_developers);
 }

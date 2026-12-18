@@ -5,6 +5,7 @@
 #include "requirement_store.h"
 #include "../tools.h"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
@@ -15,6 +16,7 @@
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace app {
 namespace {
@@ -90,6 +92,8 @@ struct SayDuelService::Impl {
         std::string a;
         std::string b;
         std::map<std::string, nlohmann::json> data;
+        bool published = false;
+        nlohmann::json payload;
     };
 
     bool should_stop_locked() const {
@@ -557,7 +561,7 @@ struct SayDuelService::Impl {
                     head.rfind("[TIMEOUT", 0) == 0 || head.rfind("[CANCELLED", 0) == 0;
                 int code = -1;
                 if (head.rfind("[exit code ", 0) == 0) {
-                    const size_t b = head.find(' ') + 1;
+                    const size_t b = head.rfind(' ') + 1;
                     const size_t e = head.find(']', b);
                     if (e != std::string::npos) {
                         try { code = std::stoi(head.substr(b, e - b)); } catch (...) {}
@@ -568,6 +572,95 @@ struct SayDuelService::Impl {
                                       {"exists", true},
                                       {"exit_code", code},
                                       {"timed_out", timed_out},
+                                      {"output", result}};
+            });
+
+        // Run the bounded headless browser smoke check on the workspace's
+        // HTML deliverable (if any). Iteration completion and merge completion
+        // call this; evaluation/overwrite stages do not re-run tests.
+        runtime_.bind_host("project_run_smoke",
+            [this](const nlohmann::json & args) {
+                const std::string scope = arg_string(args, 0);
+                std::string path = project().workspace_for(scope);
+                if (path.empty() && (scope == "@synthesis" || scope == "synthesis")) {
+                    path = project().synthesis_workspace();
+                }
+                if (path.empty()) {
+                    return nlohmann::json{{"ok", false},
+                                          {"applicable", false},
+                                          {"exit_code", -1},
+                                          {"output", "unknown workspace: " + scope}};
+                }
+                std::error_code ec;
+                const std::filesystem::path root = std::filesystem::u8path(path);
+                std::vector<std::filesystem::path> htmls;
+                std::filesystem::recursive_directory_iterator it(
+                    root, std::filesystem::directory_options::skip_permission_denied, ec);
+                std::filesystem::recursive_directory_iterator end;
+                if (!ec) {
+                    for (; it != end; it.increment(ec)) {
+                        if (ec) break;
+                        const auto & entry = *it;
+                        const std::string name = entry.path().filename().u8string();
+                        if (entry.is_directory(ec)) {
+                            if (name == ".git" || name == ".turbo-agent" ||
+                                name == "tests" || name == "node_modules" ||
+                                name == "__pycache__" || name == "build") {
+                                it.disable_recursion_pending();
+                            }
+                            continue;
+                        }
+                        std::string ext = entry.path().extension().u8string();
+                        for (char & c : ext) {
+                            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        }
+                        if (ext == ".html" || ext == ".htm") htmls.push_back(entry.path());
+                    }
+                }
+                if (htmls.empty()) {
+                    return nlohmann::json{{"ok", true},
+                                          {"applicable", false},
+                                          {"exit_code", 0},
+                                          {"output", "no html deliverable; smoke not applicable"}};
+                }
+                std::sort(htmls.begin(), htmls.end(),
+                          [](const std::filesystem::path & a,
+                             const std::filesystem::path & b) {
+                              if (a.parent_path() != b.parent_path()) {
+                                  return a.parent_path().string().size() <
+                                         b.parent_path().string().size();
+                              }
+                              return a.string().size() < b.string().size();
+                          });
+                const auto deliverable = htmls.front();
+                const auto tool = std::filesystem::absolute(
+                    std::filesystem::u8path(script_dir_) / "web_smoke.cjs", ec);
+                if (ec || !std::filesystem::exists(tool, ec)) {
+                    return nlohmann::json{{"ok", false},
+                                          {"applicable", true},
+                                          {"exit_code", -1},
+                                          {"output", "web_smoke.cjs not found"}};
+                }
+                const std::string cmd = "node \"" + tool.u8string() + "\" \"" +
+                                        deliverable.u8string() + "\"";
+                tools::Context ctx(path);
+                const std::string result = tools::run_command_cap(ctx, cmd, 90000, 32 * 1024);
+                const std::string head = result.substr(0, result.find(static_cast<char>(10)));
+                const bool timed_out =
+                    head.rfind("[TIMEOUT", 0) == 0 || head.rfind("[CANCELLED", 0) == 0;
+                int code = -1;
+                if (head.rfind("[exit code ", 0) == 0) {
+                    const size_t b = head.rfind(' ') + 1;
+                    const size_t e = head.find(']', b);
+                    if (e != std::string::npos) {
+                        try { code = std::stoi(head.substr(b, e - b)); } catch (...) {}
+                    }
+                }
+                const bool ok = !timed_out && code == 0;
+                return nlohmann::json{{"ok", ok},
+                                      {"applicable", true},
+                                      {"exit_code", code},
+                                      {"deliverable", deliverable.u8string()},
                                       {"output", result}};
             });
 
@@ -587,6 +680,18 @@ struct SayDuelService::Impl {
             [this](const nlohmann::json & args) {
                 const std::string agent = arg_string(args, 0);
                 std::unique_lock<std::mutex> lock(coord_mu_);
+                auto single_developer = [this]() {
+                    if (!blueprint_) return false;
+                    const nlohmann::json nodes = blueprint_->nodes_json();
+                    if (!nodes.is_array()) return false;
+                    int enabled = 0;
+                    for (const auto & node : nodes) {
+                        if (node.is_object() && node.value("enabled", true)) {
+                            ++enabled;
+                        }
+                    }
+                    return enabled <= 1;
+                };
                 while (true) {
                     if (should_stop_locked()) {
                         if (waiter_ == agent) waiter_.clear();
@@ -601,6 +706,30 @@ struct SayDuelService::Impl {
                         waiter_results_.erase(result_it);
                         return result;
                     }
+                    std::string ml_err;
+                    const bool has_ml = project().mainline_has_content(ml_err);
+                    const bool mainline_exists = has_ml || !ml_err.empty();
+                    // Only the very first empty-mainline adoption may take the
+                    // mainline lock directly. Every later mainline attempt must
+                    // come after a completed pair review (mainline_try_lock).
+                    if (!mainline_exists && lock_owner_.empty()) {
+                        if (waiter_ == agent) waiter_.clear();
+                        lock_owner_ = agent;
+                        coord_cv_.notify_all();
+                        return nlohmann::json{{"action", "initial_mainline"},
+                                              {"peer", ""},
+                                              {"pair_id", ""}};
+                    }
+                    // A single-developer blueprint has no possible pair.
+                    if (mainline_exists && single_developer() &&
+                        lock_owner_.empty()) {
+                        if (waiter_ == agent) waiter_.clear();
+                        lock_owner_ = agent;
+                        coord_cv_.notify_all();
+                        return nlohmann::json{{"action", "mainline"},
+                                              {"peer", ""},
+                                              {"pair_id", ""}};
+                    }
                     if (!waiter_.empty() && waiter_ != agent) {
                         const std::string other = waiter_;
                         waiter_.clear();
@@ -610,19 +739,13 @@ struct SayDuelService::Impl {
                         waiter_results_[other] = nlohmann::json{
                             {"action", "pair"},
                             {"peer", agent},
-                            {"pair_id", pid}};
+                            {"pair_id", pid},
+                            {"evaluator", other}};
                         coord_cv_.notify_all();
                         return nlohmann::json{{"action", "pair"},
                                               {"peer", other},
-                                              {"pair_id", pid}};
-                    }
-                    if (lock_owner_.empty()) {
-                        if (waiter_ == agent) waiter_.clear();
-                        lock_owner_ = agent;
-                        coord_cv_.notify_all();
-                        return nlohmann::json{{"action", "mainline"},
-                                              {"peer", ""},
-                                              {"pair_id", ""}};
+                                              {"pair_id", pid},
+                                              {"evaluator", other}};
                     }
                     waiter_ = agent;
                     coord_cv_.wait_for(lock, std::chrono::milliseconds(100));
@@ -636,8 +759,12 @@ struct SayDuelService::Impl {
                 if (should_stop_locked()) {
                     return nlohmann::json{{"ok", false}, {"stop", true}};
                 }
-                if (lock_owner_.empty() && waiter_.empty()) {
+                // Called only after a pair review has selected the preferred
+                // agent. A waiting pair candidate does not block this lock.
+                if (lock_owner_.empty()) {
+                    if (waiter_ == agent) waiter_.clear();
                     lock_owner_ = agent;
+                    coord_cv_.notify_all();
                     return nlohmann::json{{"ok", true}, {"stop", false}};
                 }
                 return nlohmann::json{{"ok", false}, {"stop", false}};
@@ -651,23 +778,105 @@ struct SayDuelService::Impl {
                     return nlohmann::json{{"ok", false},
                                           {"error", "not the mainline lock owner"}};
                 }
+                // Never hand the mainline directly to a waiter: a waiter is
+                // waiting for a pair review, not for a mainline slot.
                 lock_owner_.clear();
-                if (!waiter_.empty()) {
-                    const std::string next = waiter_;
-                    waiter_.clear();
-                    if (should_stop_locked()) {
-                        waiter_results_[next] = nlohmann::json{
-                            {"action", "stop"}, {"peer", ""}, {"pair_id", ""}};
-                    } else {
-                        lock_owner_ = next;
-                        waiter_results_[next] = nlohmann::json{
-                            {"action", "mainline"},
-                            {"peer", ""},
-                            {"pair_id", ""}};
-                    }
-                }
                 coord_cv_.notify_all();
                 return nlohmann::json{{"ok", true}, {"error", ""}};
+            });
+
+        runtime_.bind_host("duel_store_report",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
+                int round = 0;
+                if (args.is_array() && args.size() > 1) {
+                    if (args[1].is_number_integer()) round = args[1].get<int>();
+                    else if (args[1].is_string()) round = std::atoi(args[1].get<std::string>().c_str());
+                }
+                const std::string text = arg_string(args, 2);
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                reports_[agent] = nlohmann::json{{"round", round}, {"text", text}};
+                return nlohmann::json(true);
+            });
+
+        runtime_.bind_host("duel_get_report",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                auto it = reports_.find(agent);
+                if (it == reports_.end()) {
+                    return nlohmann::json{{"round", -1}, {"text", ""}};
+                }
+                return it->second;
+            });
+
+        runtime_.bind_host("duel_pair_preferred",
+            [this](const nlohmann::json & args) {
+                const std::string a = arg_string(args, 0);
+                const std::string b = arg_string(args, 1);
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                const long long ua = agent_updates_.count(a) ? agent_updates_[a] : 0;
+                const long long ub = agent_updates_.count(b) ? agent_updates_[b] : 0;
+                if (ua != ub) return nlohmann::json(ua < ub ? a : b);
+                const long long aa = agent_attempts_.count(a) ? agent_attempts_[a] : 0;
+                const long long ab = agent_attempts_.count(b) ? agent_attempts_[b] : 0;
+                if (aa != ab) return nlohmann::json(aa < ab ? a : b);
+                return nlohmann::json(a < b ? a : b);
+            });
+
+        runtime_.bind_host("duel_pair_publish",
+            [this](const nlohmann::json & args) {
+                const std::string pair_id = arg_string(args, 0);
+                const std::string agent = arg_string(args, 1);
+                const std::string partner_advice = arg_string(args, 2);
+                const std::string shared_report = arg_string(args, 3);
+                std::lock_guard<std::mutex> lock(coord_mu_);
+                auto it = pairs_.find(pair_id);
+                if (it == pairs_.end()) {
+                    return nlohmann::json{{"ok", false}, {"error", "unknown pair_id"}};
+                }
+                PairState & pair = it->second;
+                if (pair.a != agent && pair.b != agent) {
+                    return nlohmann::json{{"ok", false}, {"error", "not a pair member"}};
+                }
+                pair.payload = nlohmann::json{{"ok", true},
+                                              {"advice", partner_advice},
+                                              {"shared_report", shared_report},
+                                              {"published_by", agent}};
+                pair.published = true;
+                coord_cv_.notify_all();
+                return nlohmann::json{{"ok", true}};
+            });
+
+        runtime_.bind_host("duel_pair_wait",
+            [this](const nlohmann::json & args) {
+                const std::string pair_id = arg_string(args, 0);
+                const std::string agent = arg_string(args, 1);
+                std::unique_lock<std::mutex> lock(coord_mu_);
+                while (true) {
+                    if (should_stop_locked()) {
+                        return nlohmann::json{{"ok", false},
+                                              {"error", "stopped"},
+                                              {"advice", ""},
+                                              {"shared_report", ""}};
+                    }
+                    auto it = pairs_.find(pair_id);
+                    if (it == pairs_.end()) {
+                        return nlohmann::json{{"ok", false},
+                                              {"error", "unknown pair_id"},
+                                              {"advice", ""},
+                                              {"shared_report", ""}};
+                    }
+                    PairState & pair = it->second;
+                    if (pair.a != agent && pair.b != agent) {
+                        return nlohmann::json{{"ok", false},
+                                              {"error", "not a pair member"},
+                                              {"advice", ""},
+                                              {"shared_report", ""}};
+                    }
+                    if (pair.published) return pair.payload;
+                    coord_cv_.wait_for(lock, std::chrono::milliseconds(100));
+                }
             });
 
         runtime_.bind_host("duel_pair_exchange",
@@ -1018,6 +1227,7 @@ struct SayDuelService::Impl {
     std::string waiter_;
     std::map<std::string, nlohmann::json> waiter_results_;
     std::map<std::string, PairState> pairs_;
+    std::map<std::string, nlohmann::json> reports_;
     long long pair_counter_ = 0;
     long long uid_counter_ = 0;
     long long mainline_updates_ = 0;

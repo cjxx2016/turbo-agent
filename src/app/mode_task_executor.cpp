@@ -24,6 +24,10 @@ struct ModeTaskExecutor::Impl {
     std::unique_ptr<SayDuelRuntime> duel_;
     std::string duel_repo_;
     int idle_limit_ = 0;
+    int duel_slots_ = 3;
+    int duel_developers_ = 0; // 0 = default 3; CLI/startup override otherwise
+    int current_developers_ = 0;
+    int current_slots_ = 0;
     std::function<void(const nlohmann::json &)> sink_;
 };
 
@@ -55,13 +59,21 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
                                   const AgentConfig & slot_base,
                                   const std::vector<std::string> & gates,
                                   int tick_ms,
-                                  std::string & err) {
+                                  std::string & err,
+                                  int developer_count) {
     const std::string target = repo.empty() ? current_repo() : repo;
     if (target.empty()) {
         err = "current working directory is not available";
         return false;
     }
-    if (impl_->duel_ && impl_->duel_repo_ == target) {
+    const int requested_developers =
+        developer_count > 0
+            ? developer_count
+            : (impl_->duel_developers_ > 0 ? impl_->duel_developers_ : 3);
+    const int requested_slots = impl_->duel_slots_ > 0 ? impl_->duel_slots_ : 3;
+    if (impl_->duel_ && impl_->duel_repo_ == target &&
+        impl_->current_developers_ == requested_developers &&
+        impl_->current_slots_ == requested_slots) {
         err.clear();
         return true;
     }
@@ -78,6 +90,8 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
     config.gate_commands = gates;
     config.tick_ms = tick_ms > 0 ? tick_ms : 5000;
     config.idle_limit = impl_->idle_limit_;
+    config.slot_count = requested_slots;
+    config.developer_count = requested_developers;
     config.slot_base = slot_base;
     config.slot_base.approval_mode = "yolo";
     config.slot_base.fast_reply_enabled = false;
@@ -90,6 +104,8 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
     if (impl_->sink_) runtime->set_event_sink(impl_->sink_);
     impl_->duel_ = std::move(runtime);
     impl_->duel_repo_ = target;
+    impl_->current_developers_ = requested_developers;
+    impl_->current_slots_ = requested_slots;
     impl_->slot_base_ = std::move(config.slot_base);
     err.clear();
     return true;
@@ -105,6 +121,22 @@ bool ModeTaskExecutor::leave_duel() {
 
 void ModeTaskExecutor::set_duel_idle_limit(int limit) {
     impl_->idle_limit_ = limit > 0 ? limit : 0;
+}
+
+void ModeTaskExecutor::set_duel_slots(int slots) {
+    impl_->duel_slots_ = slots > 0 ? slots : 3;
+}
+
+void ModeTaskExecutor::set_duel_developers(int developers) {
+    impl_->duel_developers_ = developers > 0 ? developers : 0;
+}
+
+int ModeTaskExecutor::duel_slots() const {
+    return impl_->duel_slots_;
+}
+
+int ModeTaskExecutor::duel_developers() const {
+    return impl_->duel_developers_ > 0 ? impl_->duel_developers_ : 3;
 }
 
 bool ModeTaskExecutor::duel_active() const {

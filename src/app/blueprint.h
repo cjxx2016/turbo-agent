@@ -31,7 +31,8 @@ struct BlueprintNode {
 
 class BlueprintStore {
 public:
-    BlueprintStore(std::string run_dir, std::string script_dir);
+    BlueprintStore(std::string run_dir, std::string script_dir,
+                   int developer_count = 0);
     ~BlueprintStore();
 
     bool load(std::string & err);
@@ -55,6 +56,7 @@ private:
     std::filesystem::path path_;
     std::string script_dir_;
     std::string template_;
+    int developer_count_ = 0;
     std::vector<BlueprintNode> nodes_;
     bool loaded_ = false;
 };

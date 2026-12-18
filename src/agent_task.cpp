@@ -41,13 +41,13 @@ std::string Agent::budget_wrapup(std::string last_text) {
     }
     if (!cfg.quiet) {
         observer->on_notice(NoticeLevel::Warn,
-            "[budget] interaction-round budget reached; requesting a final summary");
+            "[budget] task time/interaction budget reached; requesting a final summary");
         observer->on_notice(NoticeLevel::Info,
             "[budget] generating a concise summary from the gathered evidence...");
     }
     std::string wrapup_prompt = prompts::load(
         "wrapup.md",
-        "You have reached the interaction-round budget for this task. Do not call any "
+        "You have reached the task budget for this task. Do not call any "
         "more tools. Using the information already gathered, give a concise final "
         "answer: what was done, how it was verified, and what remains.");
     if (!cfg.wrapup_hint.empty()) {
@@ -296,9 +296,29 @@ std::string Agent::run_task(const std::string & user_text) {
         history.push_back({{"role", "assistant"}, {"content", final_text}});
         return final_text;
     }
-    for (int it = 0; it < cfg.max_iters; ++it) {
+    const auto task_started = std::chrono::steady_clock::now();
+    for (int it = 0;; ++it) {
         if (cancel_flag_.load() || fast_stop_.load()) {
             break;
+        }
+        // Tool-call counts are intentionally unbounded by default. Keep only
+        // an optional explicit cap (used by tests/ops) and a high-cost wall
+        // time budget that falls back to the bounded wrap-up feedback path.
+        if (cfg.max_iters > 0 && it >= cfg.max_iters) {
+            break;
+        }
+        if (cfg.max_task_seconds > 0) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::steady_clock::now() - task_started).count();
+            if (elapsed >= cfg.max_task_seconds) {
+                if (show) {
+                    observer->on_notice(NoticeLevel::Warn,
+                        "[budget] task time budget reached (" +
+                        std::to_string(cfg.max_task_seconds) +
+                        "s); requesting a final summary");
+                }
+                break;
+            }
         }
         compact();
         std::string err;

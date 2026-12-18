@@ -75,7 +75,7 @@ const std::vector<ReplCommandInfo> & repl_commands() {
         {"/effort",    "[level]",  "set thinking effort: off|low|high|xhigh"},
         {"/approval",  "[mode]",   "show/set safety mode: auto|ask|yolo"},
         {"/image",     "[path]",   "attach image to next task (vision model)"},
-        {"/power",     "[mode]",   "switch: fast|daily|redblue|duel (低占用/日常/双路/3槽迭代)"},
+        {"/power",     "[mode|N]", "switch: fast|daily|redblue|duel or integer N (N-developer iteration blueprint)"},
         {"/vision",    "[on|off]", "restart server with vision on/off"},
         {"/undo",      "",         "restore files changed by the last task"},
         {"/copy",      "",         "copy the console transcript to clipboard"},
@@ -255,8 +255,28 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
             r.output = "power = " + std::string(server_control::mode_label(agent.power_mode())) +
                        " (" + agent.power_mode() + ") · vision " +
                        (agent.vision_enabled() ? "on" : "off") +
-                       " (available: fast/daily/redblue/duel · 低占用/日常/双路/3槽迭代)";
+                       " (available: fast/daily/redblue/duel/N · 低占用/日常/双路/3槽迭代/整数N= N个开发者迭代)";
         } else {
+            const std::string trimmed = trim(arg);
+            int numeric = 0;
+            bool numeric_ok = !trimmed.empty() && trimmed.size() <= 3;
+            if (numeric_ok) {
+                for (char c : trimmed) {
+                    if (!std::isdigit(static_cast<unsigned char>(c))) {
+                        numeric_ok = false;
+                        break;
+                    }
+                }
+                if (numeric_ok) numeric = atoi(trimmed.c_str());
+                if (numeric <= 0) numeric_ok = false;
+            }
+            if (numeric_ok) {
+                if (!services.restart_server) {
+                    r.output = "server control unavailable";
+                } else {
+                    r.output = services.restart_server(std::to_string(numeric), -1);
+                }
+            } else {
             std::string v = lower_copy(arg);
             if (v == "低占用" || v == "低占用模式" || v == "fast") v = "fast";
             else if (v == "日常" || v == "daily") v = "daily";
@@ -268,7 +288,7 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
             else if (v == "红黑对抗" || v == "红黑") v = "redblue";
             if (v != "fast" && v != "daily" && v != "redblue" && v != "duel") {
                 r.output = "invalid power '" + arg +
-                           "' (fast/daily/redblue/duel · 低占用/日常/双路/3槽迭代)";
+                           "' (fast/daily/redblue/duel/N · 低占用/日常/双路/3槽迭代/整数N)";
             } else if (!services.restart_server) {
                 r.output = "server control unavailable";
             } else {
@@ -303,6 +323,7 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
                 } else {
                     r.output = services.restart_server(v, -1);
                 }
+            }
             }
         }
     } else if (cmd == "/vision") {

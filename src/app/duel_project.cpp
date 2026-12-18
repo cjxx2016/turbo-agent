@@ -591,6 +591,11 @@ struct DuelProject::Impl {
         if (!git.run({"config", "user.name"}, 30000).ok) {
             git.run({"config", "--local", "user.name", "turbo-agent"}, 30000);
         }
+        // Keep line endings stable across worktrees, checkouts and archives.
+        // Agent-written test suites often read source files with LF-based
+        // patterns; Windows git's autocrlf conversion would make the same
+        // commit pass in a worktree and fail in a fresh checkout/archive.
+        git.run({"config", "--local", "core.autocrlf", "false"}, 30000);
 
         std::filesystem::create_directories(worktree_root, ec);
         std::filesystem::create_directories(run_dir, ec);

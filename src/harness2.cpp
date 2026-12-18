@@ -452,7 +452,7 @@ Stage run_stage(const AgentConfig & cfg, const fs::path & root, StageInput in) {
         AgentConfig ecfg = cfg;
         ecfg.quiet = true;
         ecfg.approval_mode = "yolo"; // isolated harness-editing context
-        ecfg.max_iters = cfg.max_iters + 12; // editing sessions read more evidence
+        ecfg.max_iters = cfg.max_iters > 0 ? cfg.max_iters + 12 : 0; // only extend an explicit cap
         Agent editor(ecfg);
         const std::string reply = editor.run_task(mission_text(job, layout));
         st.attempts = attempt;
@@ -693,7 +693,7 @@ Experience reflect(const AgentConfig & cfg, const fs::path & root, const std::st
     }
     AgentConfig rcfg = cfg;
     rcfg.quiet = true;
-    rcfg.max_iters = cfg.max_iters + 12;
+    rcfg.max_iters = cfg.max_iters > 0 ? cfg.max_iters + 12 : 0;
     Agent reflector(rcfg);
     fprintf(stderr, "%s[harness2] experience reflection%s\n", C_DIM, C_RESET);
     std::string reply = reflector.run_task(mission_text(experience_job(task), layout));

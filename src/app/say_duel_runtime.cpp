@@ -153,7 +153,8 @@ bool SayDuelRuntime::start(const DuelRuntimeConfig & config, std::string & err) 
                                  ".turbo-agent" / "duel").u8string();
     }
     impl_->blueprint = std::make_unique<BlueprintStore>(
-        impl_->config.run_dir, impl_->config.script_dir);
+        impl_->config.run_dir, impl_->config.script_dir,
+        impl_->config.developer_count);
     std::string blueprint_err;
     if (!impl_->blueprint->load(blueprint_err)) {
         err = "blueprint: " + blueprint_err;
