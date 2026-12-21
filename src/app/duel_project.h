@@ -47,7 +47,8 @@ public:
     // only the worktree content (scratch files belong in the ignored
     // .turbo-agent/dev/<agent>/ directory). Existing commits are returned.
     bool commit_candidate(const std::string & agent_id, int round,
-                          std::string & commit, std::string & err);
+                          std::string & commit, std::string & err,
+                          bool * changed = nullptr);
     std::string mainline_commit(std::string & err) const;
     // True when the mainline commit has a non-empty tree (an existing project
     // counts as having a mainline; a fresh empty repository does not).

@@ -731,7 +731,9 @@ std::string DuelProject::workspace_for(const std::string & agent_id) const {
 }
 
 bool DuelProject::commit_candidate(const std::string & agent_id, int round,
-                                   std::string & commit, std::string & err) {
+                                   std::string & commit, std::string & err,
+                                   bool * changed) {
+    if (changed) *changed = false;
     std::string workspace;
     {
         std::lock_guard<std::mutex> lock(impl_->mu);
@@ -760,6 +762,7 @@ bool DuelProject::commit_candidate(const std::string & agent_id, int round,
     if (!git.commit_all(workspace, message, commit, err)) {
         return false;
     }
+    if (changed) *changed = true;
     err.clear();
     return true;
 }
@@ -1427,6 +1430,17 @@ bool DuelProject::adopt_candidate(const std::string & agent_id, int round,
     if (tree.empty()) {
         err = "candidate tree is empty";
         reason = "candidate_unreadable";
+        return false;
+    }
+    // A promotion must change the deliverable content. Reject candidates whose
+    // tree is identical to the current mainline so a no-op iteration can never
+    // be counted as a mainline update.
+    const workspace::GitResult before_tree_r =
+        git.run({"rev-parse", before + "^{tree}"}, 30000);
+    if (before_tree_r.ok &&
+        trim(body(before_tree_r.output)) == tree) {
+        err = "candidate tree is identical to mainline (no effective changes)";
+        reason = "no_changes";
         return false;
     }
     const std::string msg =

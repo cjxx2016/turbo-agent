@@ -438,3 +438,47 @@ C++（`src/app/duel_project.cpp`）：
   按上下文 `wrapup_hint` 输出最终协议标记，不承担正确性判定。`--max-iters N`
   仅保留为可选的显式硬上限（默认 0 = 不限制），`shared-eval`/`work`/
   `mainline-merge` 等上下文不再使用硬编码轮数预算。
+- 停滞兜底（通用）：完全相同参数的工具调用超过 3 次仍被模型反复重发时返回
+  纠错提示；继续重发超过 6 次则提前结束该任务并进入 `budget_wrapup()` 有界
+  收尾，避免在重复调用上耗尽 30 分钟预算（不是总调用次数上限）。
+- 无变化迭代拦截（通用）：`dev_commit` 返回 `changed` 标记；若本轮没有任何
+  文件变化，先给一次有界“必须实际实现并编辑交付物/测试”的补做轮，仍无变化
+  则跳过该迭代不进入主线/互评。主线采纳（`adopt_candidate`）也拒绝与当前主线
+  tree 完全相同的候选，保证每次主线更新计数都对应真实内容变化。
+- 兼容模型把工具调用写成文本的情况（通用）：若 OpenAI 兼容服务返回的助手
+  content 中没有结构化 `tool_calls`，但包含完整 Qwen 风格
+  `<tool_call><function=name><parameter=arg>...</parameter></function></tool_call>`
+  块，则在 agent loop 中解析为正常工具调用并继续执行，而不是误当作最终回答。
+- 视觉/呈现类任务的实际观察验收（由助理按任务动态规划）：助理战略环节新增
+  `VERIFICATION_PLAN` 输出，依据 TASK/USER_GOAL/USER_REQUIREMENTS 决定该任务
+  需要什么验收方式；对视觉/美术/渲染/UI/动画/场景类交付物明确要求实际截图观察
+  （`scripts/duel/web_shot.cjs` 生成 PNG，再用 `view_image` 查看），并要求开发、
+  互评、主线评估、合并各阶段都执行；共享互评新增必填
+  `SELF_VISUAL_EVIDENCE`/`PEER_VISUAL_EVIDENCE`，主线评估新增
+  `VISUAL_COMPARISON`。运行时指标由增强的 `web_smoke.cjs` 的 `perf` 块
+  （load/fps/worstGap/longTasks/heap/renderBytes）提供，严重卡顿直接失败；
+  评估/合并必须把性能回退、杂乱/错误方块等可见缺陷视为缺陷，合并变慢或变乱
+  未修正必须 `MERGE=FAILED`。
+
+## 8. 助理目标质量策略（动态提示词）
+
+- 助理在提取 USER_GOAL/USER_REQUIREMENTS 与规划后、启动开发者前增加一个通用的
+  “目标质量策略师”思考环节（`strategy-<sid>` context），只依据当前任务的
+  TASK/USER_GOAL/USER_REQUIREMENTS 推导本任务专属的质量策略，不从其它任务类型
+  导入固定检查项；输出 `GOAL_DIMENSIONS`、`EXCELLENCE_BAR`、`EVALUATION_GUIDE`、
+  `MERGE_GUIDE`、`ITERATION_GUIDE`，并写入 briefing 的 `GOAL_QUALITY_STRATEGY`。
+- developer/evaluator/merge 提示词只保留通用规则并引用 briefing 中对应的动态
+  策略（不再把视觉/表现类词或具体状态名写死）：开发按 ITERATION_GUIDE 做高影响
+  版本跃迁；评估按 GOAL_DIMENSIONS/EXCELLENCE_BAR 衡量与目标的距离、识别回退并
+  产出 3-5 条高影响路线图；主线评估选择 `MERGE_BASE` 并列出保护/移植项；合并
+  按 MERGE_GUIDE 完整保留并验证目标维度上的已有优势。
+- 合并耗时不能靠放大时间预算解决：所有上下文恢复默认 1800 秒时间预算；合并成本
+  通过助理规划的 `ARCHITECTURE_GUIDE`/模块接口约定、互评后双方基线同步到主线，
+  以及“可合并性差时强制判胜负而非 MIXED”的判定规则来控制。
+- 互评并把结果合入主线后（FULL_WIN 采纳、FULL_LOSS 主线胜出、或 MIXED 合并成功），
+  评估方会调用 `workspace_reset` 把参与互评的两个开发者工作树/分支同步为当前主线
+  完全相同版本；两人后续都从该最新版本出发，先独立思考再各自迭代，避免分支长期分叉
+  与重复大移植。
+- 互评与主线评估新增模块化/可移植性评估：`SELF_MODULARITY`/`PEER_MODULARITY`、
+  `PAIR_MERGE_DIFFICULTY`、`MERGE_DIFFICULTY`；只有接口清晰、增量能力可干净移植
+  (EASY/MEDIUM) 才允许 MIXED/合并；接口纠缠或难度 HARD 时直接判 FULL_WIN/FULL_LOSS。

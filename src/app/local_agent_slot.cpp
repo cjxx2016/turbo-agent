@@ -65,18 +65,23 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
         cfg.wrapup_hint =
             "This is a shared pair evaluation report. End with all SELF_ and "
             "PEER_ report labels, PAIR_VERDICT=FULL_WIN|FULL_LOSS|MIXED, "
-            "SELF_ADVICE_END and PEER_ADVICE_END.";
+            "PAIR_MERGE_DIFFICULTY=EASY|MEDIUM|HARD, SELF_MODULARITY, "
+            "PEER_MODULARITY, SELF_ADVICE_END and PEER_ADVICE_END.";
     } else if (context.rfind("eval-mainline", 0) == 0) {
         cfg.wrapup_hint =
             "This is a mainline assessment. End with MAINLINE_VERDICT=FULL_WIN|"
-            "FULL_LOSS|MIXED and MERGE_PLAN=...";
+            "FULL_LOSS|MIXED, MERGE_BASE=MAINLINE|CANDIDATE, "
+            "MERGE_DIFFICULTY=EASY|MEDIUM|HARD and MERGE_PLAN=...";
     } else if (context.rfind("mainline-merge-", 0) == 0) {
         cfg.wrapup_hint =
             "This is a procedural mainline merge task. End with exactly "
             "MERGE=SUCCESS or MERGE=FAILED.";
         // Merge is bounded procedural work. Keep thinking low so the model
         // starts calling tools instead of exhausting completion budget on a
-        // long analysis before any edit.
+        // long analysis before any edit. Merge cost is instead controlled by
+        // shared architecture/interface conventions, synchronized baselines,
+        // and mergeability-gated verdicts in the scripts; the global task time
+        // budget still applies here.
         cfg.reasoning_effort = "low";
     } else if (context.rfind("verify-decision", 0) == 0) {
         cfg.tools_enabled = false;
