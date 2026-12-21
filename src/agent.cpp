@@ -38,7 +38,7 @@ Agent::Agent(AgentConfig c, context::Manager * external_context)
     sys_prompt = base_system_prompt(workspace_);
     // Tool-call counts are not hard-limited; rely on prompt guidance plus a
     // high-cost time budget enforced by the task loop as a final fallback.
-    sys_prompt += "\n\n工具调用次数不设硬性上限：请紧密围绕用户目标，按需、高效地使用工具，避免无关探索、重复操作和无效修改。";
+    sys_prompt += "\n\n工具调用次数不设硬性上限：请紧密围绕用户目标，按需、高效地使用工具，避免无关探索、重复操作和无效修改。不要重复执行参数相同的工具调用；若结果没有带来新信息或执行失败，请换一种方法，或基于已有证据收尾。";
     if (cfg.max_task_seconds > 0) {
         sys_prompt += " 单次任务有约 " + std::to_string(cfg.max_task_seconds / 60) +
             " 分钟时间预算，接近上限时会要求你基于已有证据收尾。";

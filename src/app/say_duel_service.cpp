@@ -345,10 +345,14 @@ struct SayDuelService::Impl {
                 }
                 std::string commit;
                 std::string err;
-                if (!project().commit_candidate(agent, round, commit, err)) {
+                bool changed = false;
+                if (!project().commit_candidate(agent, round, commit, err,
+                                                &changed)) {
                     return nlohmann::json({{"ok", false}, {"error", err}});
                 }
-                return nlohmann::json({{"ok", true}, {"commit", commit}});
+                return nlohmann::json({{"ok", true},
+                                       {"commit", commit},
+                                       {"changed", changed ? 1 : 0}});
             });
 
         runtime_.bind_host("workspace_path",

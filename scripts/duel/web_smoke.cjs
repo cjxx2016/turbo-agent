@@ -152,26 +152,11 @@ async function main() {
 
     const summaryJs = `(() => {
       const c = document.getElementById('game') || document.querySelector('canvas');
-      let canvasDrawn = null;
-      if (c && c.getContext) {
-        try {
-          const g = c.getContext('2d') || c.getContext('webgl');
-          if (g) {
-            if (g.getImageData) {
-              const w = c.width || 1, h = c.height || 1;
-              const data = g.getImageData(0, 0, w, h).data;
-              let nz = 0;
-              const step = Math.max(1, Math.floor(data.length / 4 / 2000)) * 4;
-              for (let i = 3; i < data.length; i += 4 * Math.max(1, Math.floor(w * h / 2000))) {
-                if (data[i] > 0) { nz++; if (nz > 8) break; }
-              }
-              canvasDrawn = nz > 8;
-            } else {
-              canvasDrawn = true;
-            }
-          }
-        } catch (e) { canvasDrawn = null; }
-      }
+      // Do not call canvas.getContext() here: probing with a different context
+      // type (e.g. 2d on a WebGL canvas) makes the browser/three.js log a
+      // context-creation error and can break the page's own renderer. Blank
+      // rendering is assessed from the captured screenshot size instead.
+      const canvasDrawn = null;
       const buttons = Array.from(document.querySelectorAll('button'));
       const ov = document.getElementById('overlay') || document.querySelector('.overlay');
       let overlayVisible = false;
@@ -220,6 +205,57 @@ async function main() {
     }
     await sleep(900);
     const after = await evalJs(summaryJs);
+    // Bounded runtime-performance sample: animation frame throughput, worst
+    // frame gap, load timing, long tasks and JS heap. Reported generically so
+    // evaluators can detect lag/complexity regressions, not only crashes.
+    const perf = await evalJs(`(async () => {
+      const out = {};
+      try {
+        const n = performance.getEntriesByType('navigation')[0];
+        if (n) {
+          out.loadMs = Math.round(n.loadEventEnd || n.domContentLoadedEventEnd || 0);
+          out.domMs = Math.round(n.domContentLoadedEventEnd || 0);
+        }
+      } catch (_) {}
+      try {
+        out.longTasks = 0; out.longTaskMs = 0;
+        const obs = new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) {
+            out.longTasks++; out.longTaskMs += Math.round(e.duration);
+          }
+        });
+        obs.observe({ type: 'longtask', buffered: true });
+      } catch (_) {}
+      let frames = 0, worst = 0, last = performance.now();
+      const start = last;
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        function loop(t) {
+          frames++;
+          const gap = t - last;
+          if (gap > worst) worst = gap;
+          last = t;
+          if (t - start < 1500) requestAnimationFrame(loop); else finish();
+        }
+        requestAnimationFrame(loop);
+        setTimeout(finish, 4000);
+      });
+      const elapsed = Math.max(1, performance.now() - start);
+      out.frames = frames;
+      out.elapsedMs = Math.round(elapsed);
+      out.fps = Math.round(frames * 1000 / elapsed);
+      out.worstGapMs = Math.round(worst);
+      try {
+        if (performance.memory) out.jsHeapMB = Math.round(performance.memory.usedJSHeapSize / 1048576);
+      } catch (_) {}
+      return out;
+    })()`);
+    result.perf = perf && typeof perf === 'object' ? perf : { error: String(perf) };
+    try {
+      const shot = await send('Page.captureScreenshot', { format: 'png' });
+      result.renderBytes = Buffer.from(shot.data, 'base64').length;
+    } catch (_) {}
     const rawPageErrors = await evalJs('(window.__ta_page_errors || []).slice(0, 10)');
     const pageErrors = Array.isArray(rawPageErrors) ? rawPageErrors : (rawPageErrors ? [String(rawPageErrors)] : []);
 
@@ -237,14 +273,39 @@ async function main() {
     if (exceptions.length) result.failures.push('page_exception');
     if (pageErrors.length) result.failures.push('page_error_event');
     if (consoleMsgs.length) result.failures.push('console_messages');
-    if (after && after.hasCanvas && after.canvasDrawn === false) result.failures.push('canvas_blank');
+    if (after && after.hasCanvas && result.renderBytes && result.renderBytes < 2500) result.failures.push('canvas_blank');
+    if (result.perf && typeof result.perf === 'object') {
+      if (typeof result.perf.fps === 'number' && result.perf.fps < 8) {
+        result.failures.push('performance_low_fps');
+      }
+      if (typeof result.perf.worstGapMs === 'number' && result.perf.worstGapMs > 1500) {
+        result.failures.push('performance_frame_stall');
+      }
+      if (typeof result.perf.loadMs === 'number' && result.perf.loadMs > 20000) {
+        result.failures.push('performance_slow_load');
+      }
+    }
     const errRe = /(出错|错误|异常|error|exception|failed|失败)/i;
     if (after && after.overlayText && errRe.test(after.overlayText) &&
         !(initial && initial.overlayText && errRe.test(initial.overlayText))) {
       result.failures.push('visible_error_text');
     }
     if (result.failures.length) result.ok = false;
-    console.log(JSON.stringify(result));
+    // Keep ok/perf/failures first so clipped evidence still carries the
+    // runtime metrics evaluators need for performance comparison.
+    const ordered = {
+      ok: result.ok,
+      perf: result.perf,
+      renderBytes: result.renderBytes,
+      failures: result.failures,
+      exceptions: result.exceptions,
+      console: result.console,
+      initial: result.initial,
+      after: result.after,
+      pageErrors: result.pageErrors,
+      url: result.url,
+    };
+    console.log(JSON.stringify(ordered));
     process.exitCode = result.ok ? 0 : 1;
   } catch (e) {
     console.log(JSON.stringify({ ok: false, url, error: String(e && e.stack || e), failures: ['tool_error'] }));

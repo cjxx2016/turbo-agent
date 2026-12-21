@@ -7,6 +7,7 @@
 #include "tools.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -33,6 +34,62 @@ bool tool_result_failed(const std::string & result) {
         }
     }
     return false;
+}
+
+// Some OpenAI-compatible local models occasionally emit Qwen-style XML tool
+// calls inside the assistant content instead of structured tool_calls:
+//   <tool_call><function=name><parameter=arg>value</parameter></function></tool_call>
+// Treat a complete, well-formed block as a normal tool call so the task can
+// continue instead of mistaking the raw markup for a final answer.
+bool parse_xml_tool_calls(const std::string & content, nlohmann::json & calls) {
+    static std::atomic<unsigned long long> seq{0};
+    if (content.find("<function=") == std::string::npos) return false;
+    nlohmann::json out = nlohmann::json::array();
+    size_t pos = 0;
+    while (pos < content.size()) {
+        const size_t fn = content.find("<function=", pos);
+        if (fn == std::string::npos) break;
+        const size_t name_end = content.find('>', fn + 10);
+        if (name_end == std::string::npos) break;
+        const std::string name = trim_copy(content.substr(fn + 10, name_end - fn - 10));
+        if (name.empty()) break;
+        const size_t end_fn = content.find("</function>", name_end);
+        if (end_fn == std::string::npos) break;
+        const size_t close_tc = content.find("</tool_call>", end_fn);
+        nlohmann::json args = nlohmann::json::object();
+        size_t p = name_end + 1;
+        bool ok = true;
+        while (p < end_fn) {
+            const size_t ps = content.find("<parameter=", p);
+            if (ps == std::string::npos || ps > end_fn) break;
+            const size_t pe_open = content.find('>', ps + 11);
+            if (pe_open == std::string::npos || pe_open > end_fn) { ok = false; break; }
+            const std::string pname = trim_copy(content.substr(ps + 11, pe_open - ps - 11));
+            const size_t pe_close = content.find("</parameter>", pe_open + 1);
+            if (pname.empty() || pe_close == std::string::npos || pe_close > end_fn) {
+                ok = false;
+                break;
+            }
+            std::string val = content.substr(pe_open + 1, pe_close - pe_open - 1);
+            // Qwen XML puts a newline around the value; drop one on each side.
+            if (!val.empty() && val.front() == '\n') val.erase(0, 1);
+            else if (val.size() >= 2 && val[0] == '\r' && val[1] == '\n') val.erase(0, 2);
+            if (!val.empty() && val.back() == '\n') val.pop_back();
+            if (!val.empty() && val.back() == '\r') val.pop_back();
+            args[pname] = val;
+            p = pe_close + 12;
+        }
+        if (!ok) break;
+        nlohmann::json call;
+        call["id"] = "call_xml_" + std::to_string(++seq);
+        call["type"] = "function";
+        call["function"] = {{"name", name}, {"arguments", args.dump()}};
+        out.push_back(call);
+        pos = (close_tc != std::string::npos) ? close_tc + 12 : end_fn + 11;
+    }
+    if (out.empty()) return false;
+    calls = out;
+    return true;
 }
 
 std::string Agent::budget_wrapup(std::string last_text) {
@@ -286,6 +343,7 @@ std::string Agent::run_task(const std::string & user_text) {
     bool completed = false;
     std::string write_gate; // last write left the file incomplete or broken
     std::map<std::string, int> failed_tool_calls;
+    std::map<std::string, int> identical_tool_calls;
 
     // On one CPU, concurrent prefill can starve the short preview. Give it a
     // bounded head start; --fast-parallel sets this wait to zero.
@@ -297,6 +355,7 @@ std::string Agent::run_task(const std::string & user_text) {
         return final_text;
     }
     const auto task_started = std::chrono::steady_clock::now();
+    bool stagnant = false; // model stuck re-issuing the same calls until wrap-up
     for (int it = 0;; ++it) {
         if (cancel_flag_.load() || fast_stop_.load()) {
             break;
@@ -381,6 +440,31 @@ std::string Agent::run_task(const std::string & user_text) {
             }
             return last_text;
         }
+        if (!msg.contains("tool_calls") || !msg["tool_calls"].is_array() ||
+            msg["tool_calls"].empty()) {
+            nlohmann::json xml_calls;
+            const std::string raw_content = get_str(msg, "content");
+            if (parse_xml_tool_calls(raw_content, xml_calls)) {
+                msg["tool_calls"] = xml_calls;
+                size_t cut = raw_content.find("<tool_call>");
+                const size_t fn_cut = raw_content.find("<function=");
+                if (cut == std::string::npos || (fn_cut != std::string::npos && fn_cut < cut)) {
+                    cut = fn_cut;
+                }
+                if (cut != std::string::npos) {
+                    std::string pre = raw_content.substr(0, cut);
+                    while (!pre.empty() &&
+                           (pre.back() == '\n' || pre.back() == '\r' || pre.back() == ' ')) {
+                        pre.pop_back();
+                    }
+                    msg["content"] = pre;
+                }
+                if (show) {
+                    observer->on_notice(NoticeLevel::Info,
+                        "[tool_call] parsed raw XML tool call(s) from assistant content");
+                }
+            }
+        }
         history.push_back(msg);
         const std::string text = get_str(msg, "content");
         if (!text.empty()) {
@@ -449,10 +533,33 @@ std::string Agent::run_task(const std::string & user_text) {
                 }
             } else {
                 const std::string call_sig = name + "\n" + argstr;
+                const int identical_count = ++identical_tool_calls[call_sig];
                 if (failed_tool_calls[call_sig] >= 2) {
                     result = "ERROR: identical tool call already failed twice. "
                              "Do not retry it unchanged; choose a different URL/tool "
                              "or answer with the information already gathered.";
+                } else if (identical_count > 3) {
+                    // A model can get stuck repeating the same successful command
+                    // forever when the result is stable but not helpful. Surface
+                    // that as an error so it changes approach or finishes instead
+                    // of burning the whole task time budget (not a call cap).
+                    if (identical_count > 6) {
+                        stagnant = true;
+                        if (show) {
+                            observer->on_notice(NoticeLevel::Warn,
+                                "[stagnation] identical tool call repeated too many times; "
+                                "ending the task early for a bounded wrap-up");
+                        }
+                        result = "ERROR: identical tool call rejected again. The task is "
+                                 "being concluded now; give your final answer based on the "
+                                 "evidence already gathered.";
+                    } else {
+                        result = "ERROR: identical tool call has already been repeated "
+                                 "3 times with the same effect. Stop repeating it; change "
+                                 "approach or finish with your final answer based on the "
+                                 "evidence already gathered. Repeating it again will "
+                                 "force-conclude the task.";
+                    }
                 } else {
                     const std::string blocked = approval_gate(name, args);
                     if (!blocked.empty()) {
@@ -517,6 +624,9 @@ std::string Agent::run_task(const std::string & user_text) {
             }
             history.push_back({{"role", "user"}, {"content", std::move(content)}});
             tool_images_.clear();
+        }
+        if (stagnant) {
+            break;
         }
     }
     if (const std::string final_text = fast_final_text(); !final_text.empty()) {
