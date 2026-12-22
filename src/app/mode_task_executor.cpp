@@ -24,10 +24,13 @@ struct ModeTaskExecutor::Impl {
     std::unique_ptr<SayDuelRuntime> duel_;
     std::string duel_repo_;
     int idle_limit_ = 0;
-    int duel_slots_ = 3;
+    int duel_slots_ = 0; // 0 = use endpoint config slot count
     int duel_developers_ = 0; // 0 = default 3; CLI/startup override otherwise
     int current_developers_ = 0;
     int current_slots_ = 0;
+    std::shared_ptr<runtime::SlotManager> slot_manager_;
+    std::string endpoints_config_path_;
+    BlueprintStore * console_blueprint_ = nullptr;
     std::function<void(const nlohmann::json &)> sink_;
 };
 
@@ -70,7 +73,7 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
         developer_count > 0
             ? developer_count
             : (impl_->duel_developers_ > 0 ? impl_->duel_developers_ : 3);
-    const int requested_slots = impl_->duel_slots_ > 0 ? impl_->duel_slots_ : 3;
+    const int requested_slots = impl_->duel_slots_ > 0 ? impl_->duel_slots_ : 0;
     if (impl_->duel_ && impl_->duel_repo_ == target &&
         impl_->current_developers_ == requested_developers &&
         impl_->current_slots_ == requested_slots) {
@@ -95,6 +98,12 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
     config.slot_base = slot_base;
     config.slot_base.approval_mode = "yolo";
     config.slot_base.fast_reply_enabled = false;
+    config.slot_manager = impl_->slot_manager_;
+    config.endpoints_config_path = impl_->endpoints_config_path_;
+    if (impl_->console_blueprint_) {
+        config.shared_blueprint = impl_->console_blueprint_;
+        config.enable_web_console = false;
+    }
 
     auto runtime = std::make_unique<SayDuelRuntime>();
     if (impl_->sink_) runtime->set_event_sink(impl_->sink_);
@@ -102,10 +111,11 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
         return false;
     }
     if (impl_->sink_) runtime->set_event_sink(impl_->sink_);
+    const int actual_slots = runtime->slot_count();
     impl_->duel_ = std::move(runtime);
     impl_->duel_repo_ = target;
     impl_->current_developers_ = requested_developers;
-    impl_->current_slots_ = requested_slots;
+    impl_->current_slots_ = actual_slots;
     impl_->slot_base_ = std::move(config.slot_base);
     err.clear();
     return true;
@@ -124,15 +134,40 @@ void ModeTaskExecutor::set_duel_idle_limit(int limit) {
 }
 
 void ModeTaskExecutor::set_duel_slots(int slots) {
-    impl_->duel_slots_ = slots > 0 ? slots : 3;
+    impl_->duel_slots_ = slots > 0 ? slots : 0;
 }
 
 void ModeTaskExecutor::set_duel_developers(int developers) {
     impl_->duel_developers_ = developers > 0 ? developers : 0;
 }
 
+void ModeTaskExecutor::set_endpoint_runtime(
+    std::shared_ptr<runtime::SlotManager> manager,
+    const std::string & config_path) {
+    impl_->slot_manager_ = std::move(manager);
+    impl_->endpoints_config_path_ = config_path;
+}
+
+void ModeTaskExecutor::set_console_blueprint(BlueprintStore * store) {
+    impl_->console_blueprint_ = store;
+}
+
+nlohmann::json ModeTaskExecutor::web_state() {
+    if (!impl_->duel_) return nlohmann::json::object();
+    return impl_->duel_->blueprint_state();
+}
+
+void ModeTaskExecutor::sync_endpoint_slots() {
+    if (impl_->duel_) (void) impl_->duel_->sync_endpoint_slots();
+}
+
+void ModeTaskExecutor::remove_agent(const std::string & id) {
+    if (impl_->duel_) impl_->duel_->remove_agent(id);
+}
+
 int ModeTaskExecutor::duel_slots() const {
-    return impl_->duel_slots_;
+    if (impl_->current_slots_ > 0) return impl_->current_slots_;
+    return impl_->duel_slots_ > 0 ? impl_->duel_slots_ : 3;
 }
 
 int ModeTaskExecutor::duel_developers() const {

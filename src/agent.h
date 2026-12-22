@@ -25,6 +25,13 @@ struct AgentConfig {
     std::string host = "127.0.0.1";
     int port = 9001;
     std::string protocol = "openai";
+    // Remote third-party API (kimi/deepseek/opencode/...). Empty/false = local
+    // llama-server over plain http, the historical behaviour.
+    std::string scheme = "http";   // http | https
+    std::string base_path;         // API root, e.g. "/v1"; empty = "/v1", "/" = none
+    std::string api_key;           // secret; never logged or persisted
+    bool remote_api = false;       // omit llama-only request fields, skip /props probes
+    std::string endpoint_id;       // slot-manager endpoint this config was derived from
     std::string skills_dir = ".turbo-agent/skills";
     std::string model = "qwen3-coder";
     double temperature = 0.2;
@@ -207,3 +214,16 @@ std::string tool_call_summary(const nlohmann::json & msg);
 
 // the base system prompt (template + workspace), without harness/skills
 std::string base_system_prompt(const std::string & workspace);
+
+// Connection options for an AgentConfig (local llama-server or remote API).
+inline ApiOptions api_options_for(const AgentConfig & c) {
+    ApiOptions o;
+    o.scheme = c.scheme.empty() ? "http" : c.scheme;
+    o.host = c.host;
+    o.port = c.port;
+    o.protocol = c.protocol;
+    o.base_path = c.base_path;
+    o.api_key = c.api_key;
+    o.remote = c.remote_api;
+    return o;
+}

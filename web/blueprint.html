@@ -3,21 +3,28 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Duel Blueprint</title>
+<title>Turbo Agent · 迭代蓝图</title>
 <style>
 :root {
-  --bg: #070a12;
-  --panel: rgba(17, 23, 37, .78);
-  --panel-2: rgba(12, 17, 28, .9);
-  --line: rgba(148, 163, 184, .16);
-  --text: #e6edf7;
-  --dim: #8b9bb4;
+  --bg0: #070b13;
+  --bg1: #0a101c;
+  --panel: rgba(16, 24, 39, .82);
+  --panel-2: rgba(11, 17, 29, .92);
+  --line: rgba(148, 163, 184, .14);
+  --line-strong: rgba(148, 163, 184, .26);
+  --text: #e8eef8;
+  --dim: #8b9ab3;
+  --faint: #64748b;
   --teal: #5eead4;
+  --teal-dim: rgba(94, 234, 212, .14);
   --amber: #fbbf24;
   --violet: #a78bfa;
   --green: #34d399;
   --red: #fb7185;
   --blue: #60a5fa;
+  --pink: #f472b6;
+  --radius: 14px;
+  --shadow: 0 18px 40px rgba(0, 0, 0, .34);
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -25,385 +32,795 @@ body {
   margin: 0;
   color: var(--text);
   background:
-    radial-gradient(1100px 600px at 12% -10%, rgba(94, 234, 212, .12), transparent 60%),
-    radial-gradient(900px 500px at 100% 0%, rgba(167, 139, 250, .12), transparent 55%),
-    linear-gradient(180deg, #070a12 0%, #080c16 55%, #060910 100%);
-  font: 14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif;
+    radial-gradient(1100px 620px at 8% -12%, rgba(94, 234, 212, .11), transparent 60%),
+    radial-gradient(1000px 560px at 100% -5%, rgba(167, 139, 250, .12), transparent 55%),
+    radial-gradient(900px 600px at 50% 110%, rgba(96, 165, 250, .07), transparent 60%),
+    linear-gradient(180deg, var(--bg0) 0%, var(--bg1) 55%, #060910 100%);
+  font: 13.5px/1.5 "Segoe UI", system-ui, -apple-system, "Microsoft YaHei", sans-serif;
   overflow: hidden;
 }
 body::before {
   content: "";
-  position: fixed;
-  inset: 0;
+  position: fixed; inset: 0; pointer-events: none;
   background-image:
-    linear-gradient(rgba(148,163,184,.045) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(148,163,184,.045) 1px, transparent 1px);
-  background-size: 48px 48px;
-  mask-image: radial-gradient(ellipse at 40% 30%, #000 20%, transparent 75%);
-  pointer-events: none;
+    linear-gradient(rgba(148,163,184,.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(148,163,184,.035) 1px, transparent 1px);
+  background-size: 44px 44px;
+  mask-image: radial-gradient(ellipse at 35% 25%, #000 15%, transparent 78%);
 }
-#app { height: 100%; display: flex; flex-direction: column; position: relative; }
+button, input, select, textarea { font: inherit; color: var(--text); }
+button {
+  appearance: none; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: linear-gradient(180deg, rgba(30, 41, 59, .78), rgba(15, 23, 38, .82));
+  padding: 7px 12px; font-size: 12.5px; transition: .16s ease;
+  white-space: nowrap;
+}
+button:hover { border-color: rgba(94, 234, 212, .42); box-shadow: 0 0 0 1px rgba(94, 234, 212, .1); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.primary {
+  border-color: rgba(94, 234, 212, .38);
+  background: linear-gradient(180deg, rgba(94, 234, 212, .22), rgba(45, 212, 191, .08));
+  color: #d9fff9;
+}
+button.violet { border-color: rgba(167, 139, 250, .38); color: #e9e2ff; background: linear-gradient(180deg, rgba(167, 139, 250, .18), rgba(109, 40, 217, .08)); }
+button.danger { border-color: rgba(251, 113, 133, .38); color: #ffd9df; }
+button.ghost { background: transparent; }
+button.icon { padding: 4px 7px; font-size: 11.5px; border-radius: 8px; }
+button.sm { padding: 4px 8px; font-size: 11.5px; border-radius: 8px; }
+input, select, textarea {
+  width: 100%; background: rgba(6, 11, 20, .88);
+  border: 1px solid var(--line); border-radius: 9px;
+  padding: 8px 10px; font-size: 12.5px; outline: none; transition: border-color .15s;
+}
+input:focus, select:focus, textarea:focus { border-color: rgba(94, 234, 212, .55); box-shadow: 0 0 0 3px rgba(94, 234, 212, .08); }
+input[type="checkbox"] { width: auto; accent-color: #2dd4bf; }
+textarea { resize: vertical; line-height: 1.5; }
+textarea.mono, pre.mono { font-family: "Cascadia Code", Consolas, "Courier New", monospace; }
+textarea.mono { font-size: 11.5px; }
+::selection { background: rgba(94, 234, 212, .28); }
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, .22); border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, .36); }
+
+#app { height: 100%; display: flex; flex-direction: column; position: relative; z-index: 1; }
+
+/* ---------- Header ---------- */
 header {
-  display: flex; align-items: center; gap: 18px;
-  padding: 14px 22px;
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  padding: 10px 18px; min-height: 58px;
   border-bottom: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(10,14,24,.9), rgba(10,14,24,.55));
+  background: linear-gradient(180deg, rgba(8, 12, 22, .94), rgba(8, 12, 22, .65));
   backdrop-filter: blur(14px);
-  z-index: 4;
 }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .04em; }
-.brand .dot {
-  width: 10px; height: 10px; border-radius: 50%;
-  background: var(--teal); box-shadow: 0 0 14px var(--teal);
-}
-.brand small { color: var(--dim); font-weight: 500; letter-spacing: 0; }
-.head-meta { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 750; letter-spacing: .03em; font-size: 14px; }
+.brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--teal); box-shadow: 0 0 14px var(--teal); }
+.brand small { color: var(--dim); font-weight: 500; letter-spacing: 0; font-size: 11px; }
+.head-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .chip {
-  display: inline-flex; align-items: center; gap: 7px;
-  padding: 5px 10px; border-radius: 999px;
-  border: 1px solid var(--line); background: rgba(15, 22, 36, .6);
-  color: var(--dim); font-size: 12px; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 9px; border-radius: 999px; font-size: 11.5px;
+  border: 1px solid var(--line); background: rgba(13, 20, 34, .68); color: var(--dim);
+  white-space: nowrap;
 }
 .chip b { color: var(--text); font-weight: 600; }
 .chip.teal b { color: var(--teal); }
 .chip.amber b { color: var(--amber); }
-.task { flex: 1; min-width: 0; color: var(--dim); font-size: 12px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-header .actions { display: flex; gap: 8px; margin-left: auto; }
-button {
-  appearance: none; border: 1px solid var(--line); border-radius: 10px;
-  background: linear-gradient(180deg, rgba(30,41,59,.8), rgba(17,24,39,.8));
-  color: var(--text); padding: 8px 13px; font: inherit; font-size: 13px;
-  cursor: pointer; transition: .18s ease;
-}
-button:hover { border-color: rgba(94,234,212,.4); box-shadow: 0 0 0 1px rgba(94,234,212,.12); }
-button.primary {
-  border-color: rgba(94,234,212,.35);
-  background: linear-gradient(180deg, rgba(94,234,212,.2), rgba(45,212,191,.08));
-  color: #d7fff8;
-}
-button.danger { border-color: rgba(251,113,133,.35); color: #ffd7de; }
-button.ghost { background: transparent; }
+.chip.violet b { color: var(--violet); }
+.chip.green b { color: var(--green); }
+.task-line { flex: 1; min-width: 160px; color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-line b { color: var(--text); font-weight: 550; }
+header .actions { display: flex; gap: 7px; margin-left: auto; flex-wrap: wrap; }
+
+/* ---------- Layout ---------- */
 main { flex: 1; display: flex; min-height: 0; }
+#sidebar {
+  width: 338px; flex: none; display: flex; flex-direction: column; min-height: 0;
+  border-right: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(10, 16, 28, .86), rgba(7, 11, 19, .94));
+  backdrop-filter: blur(10px);
+}
+.tabs { display: flex; gap: 4px; padding: 10px 10px 8px; border-bottom: 1px solid var(--line); }
+.tab {
+  flex: 1; text-align: center; padding: 7px 6px; border-radius: 9px;
+  border: 1px solid transparent; background: transparent; color: var(--dim);
+  font-size: 12.5px; cursor: pointer;
+}
+.tab:hover { color: var(--text); background: rgba(148, 163, 184, .06); }
+.tab.active { color: var(--text); background: rgba(94, 234, 212, .09); border-color: rgba(94, 234, 212, .28); }
+.tab .count { display: inline-block; margin-left: 5px; padding: 0 6px; border-radius: 999px; font-size: 10.5px; background: rgba(148, 163, 184, .14); color: var(--dim); }
+.panel { flex: 1; overflow: auto; padding: 12px; min-height: 0; display: none; }
+.panel.active { display: block; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 0 10px; }
+.section-head h3 { margin: 0; font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: var(--dim); font-weight: 600; }
+.hint { color: var(--dim); font-size: 11.5px; line-height: 1.55; }
+.hint code, .mono-chip { font-family: "Cascadia Code", Consolas, monospace; font-size: 11px; background: rgba(148, 163, 184, .12); padding: 1px 5px; border-radius: 5px; color: #b8c7dd; }
+
+/* node list */
+.node-item {
+  display: flex; align-items: center; gap: 9px; padding: 9px 10px; margin-bottom: 7px;
+  border: 1px solid var(--line); border-radius: 11px;
+  background: rgba(12, 19, 32, .72); cursor: pointer; transition: .15s ease;
+}
+.node-item:hover { border-color: rgba(94, 234, 212, .32); }
+.node-item.selected { border-color: rgba(94, 234, 212, .62); box-shadow: 0 0 0 1px rgba(94, 234, 212, .16); background: rgba(16, 26, 42, .9); }
+.node-item.disabled { opacity: .55; }
+.node-item .dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; flex: none; }
+.node-item[data-status="thinking"] .dot { background: var(--teal); box-shadow: 0 0 10px var(--teal); animation: pulse 1.2s infinite; }
+.node-item[data-status="replied"] .dot { background: var(--blue); }
+.node-item[data-status="error"] .dot { background: var(--red); }
+.node-item[data-status="waiting"] .dot { background: var(--amber); }
+.node-item .info { min-width: 0; flex: 1; }
+.node-item .name { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-item .meta { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 3px; font-size: 10.5px; color: var(--dim); }
+.node-item .handle { color: var(--faint); cursor: grab; font-size: 12px; user-select: none; }
+.node-item .move { display: flex; flex-direction: column; gap: 2px; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 1px 6px; border-radius: 6px; font-size: 10.5px;
+  border: 1px solid var(--line); background: rgba(15, 23, 38, .72); color: var(--dim);
+  white-space: nowrap;
+}
+.badge.teal { color: var(--teal); border-color: rgba(94, 234, 212, .3); background: rgba(94, 234, 212, .08); }
+.badge.violet { color: var(--violet); border-color: rgba(167, 139, 250, .3); background: rgba(167, 139, 250, .08); }
+.badge.amber { color: var(--amber); border-color: rgba(251, 191, 36, .3); background: rgba(251, 191, 36, .08); }
+.badge.green { color: var(--green); border-color: rgba(52, 211, 153, .3); background: rgba(52, 211, 153, .08); }
+.badge.red { color: var(--red); border-color: rgba(251, 113, 133, .3); background: rgba(251, 113, 133, .08); }
+.badge.blue { color: var(--blue); border-color: rgba(96, 165, 250, .3); background: rgba(96, 165, 250, .08); }
+
+/* graph */
 #graph-wrap { flex: 1; min-width: 0; position: relative; overflow: auto; }
-#graph {
-  position: relative; min-width: 980px; min-height: 620px;
-  padding: 18px;
-}
-#edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.node {
-  position: absolute; width: 218px; padding: 13px 14px 12px;
-  border-radius: 16px; border: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(22,30,47,.92), rgba(12,17,28,.92));
-  box-shadow: 0 14px 34px rgba(0,0,0,.34), inset 0 1px 0 rgba(255,255,255,.03);
-  cursor: pointer; transition: border-color .2s, transform .2s, box-shadow .2s;
-  z-index: 2;
-}
-.node:hover { transform: translateY(-2px); border-color: rgba(94,234,212,.35); }
-.node.selected { border-color: rgba(94,234,212,.65); box-shadow: 0 0 0 1px rgba(94,234,212,.25), 0 18px 40px rgba(0,0,0,.4); }
-.node.assistant { width: 232px; }
-.node.mainline { width: 220px; }
-.node .top { display: flex; align-items: center; gap: 8px; }
-.node .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; flex: none; }
-.node .title { font-weight: 650; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node .role { margin-left: auto; font-size: 10px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; }
-.node .stage { margin-top: 9px; font-size: 12px; color: var(--dim); display: flex; gap: 6px; align-items: center; }
-.node .stage b { color: var(--text); font-weight: 550; }
-.node .preview { margin-top: 8px; color: #a9b8cc; font-size: 11.5px; line-height: 1.4; height: 32px; overflow: hidden; opacity: .9; }
-.node .foot { margin-top: 10px; display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--dim); }
-.slot-badge { padding: 2px 7px; border-radius: 6px; border: 1px solid var(--line); background: rgba(15,23,42,.7); }
-.node[data-status="thinking"] .status-dot { background: var(--teal); box-shadow: 0 0 12px var(--teal); animation: pulse 1.2s infinite; }
-.node[data-status="thinking"] { border-color: rgba(94,234,212,.38); }
-.node[data-status="replied"] .status-dot { background: var(--blue); box-shadow: 0 0 10px rgba(96,165,250,.7); }
-.node[data-status="waiting"] .status-dot { background: var(--amber); box-shadow: 0 0 10px rgba(251,191,36,.6); }
-.node[data-status="merged"] .status-dot { background: var(--green); box-shadow: 0 0 10px rgba(52,211,153,.6); }
-.node[data-status="error"] .status-dot { background: var(--red); box-shadow: 0 0 10px rgba(251,113,133,.6); }
-.node.assistant .role { color: var(--violet); }
-.node.mainline .role { color: var(--green); }
-@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
-.edge { fill: none; stroke: rgba(148,163,184,.24); stroke-width: 1.4; }
-.edge.active { stroke: var(--teal); stroke-width: 2; filter: drop-shadow(0 0 4px rgba(94,234,212,.5)); stroke-dasharray: 7 7; animation: flow 1s linear infinite; }
-.edge.review { stroke: rgba(251,191,36,.38); stroke-width: 1.6; }
-.edge.review.active { stroke: var(--amber); filter: drop-shadow(0 0 5px rgba(251,191,36,.55)); }
-.edge.merge.active { stroke: var(--green); }
-.edge.sync { stroke: rgba(148,163,184,.12); stroke-dasharray: 3 6; }
+#graph { position: relative; min-width: 1000px; min-height: 620px; padding: 16px; }
+#edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.edge { fill: none; stroke: rgba(148, 163, 184, .22); stroke-width: 1.4; }
+.edge.dispatch.active { stroke: var(--teal); stroke-width: 2; stroke-dasharray: 7 7; animation: flow 1s linear infinite; filter: drop-shadow(0 0 4px rgba(94, 234, 212, .45)); }
+.edge.after { stroke: rgba(167, 139, 250, .4); stroke-width: 1.6; stroke-dasharray: 2 5; }
+.edge.after.active { stroke: var(--violet); }
+.edge.review { stroke: rgba(251, 191, 36, .45); stroke-width: 1.6; }
+.edge.review.active { stroke: var(--amber); filter: drop-shadow(0 0 5px rgba(251, 191, 36, .5)); }
+.edge.merge { stroke: rgba(148, 163, 184, .2); stroke-dasharray: 4 5; }
+.edge.merge.active { stroke: var(--green); stroke-width: 2; filter: drop-shadow(0 0 5px rgba(52, 211, 153, .45)); }
 @keyframes flow { to { stroke-dashoffset: -28; } }
-#slots {
-  position: absolute; left: 22px; bottom: 20px; display: flex; gap: 8px; z-index: 3;
-  padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px;
-  background: rgba(10,15,25,.72); backdrop-filter: blur(8px);
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+.node-card {
+  position: absolute; width: 228px; padding: 11px 12px 10px;
+  border-radius: var(--radius); border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(21, 30, 48, .94), rgba(10, 15, 26, .95));
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, .03);
+  cursor: pointer; transition: border-color .18s, box-shadow .18s, opacity .18s;
+  z-index: 2; user-select: none;
 }
-.slot { display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--dim); }
-.slot .pill { width: 8px; height: 8px; border-radius: 50%; background: #475569; }
-.slot.busy .pill { background: var(--teal); box-shadow: 0 0 10px var(--teal); }
+.node-card:hover { border-color: rgba(94, 234, 212, .38); }
+.node-card.selected { border-color: rgba(94, 234, 212, .7); box-shadow: 0 0 0 1px rgba(94, 234, 212, .25), var(--shadow); }
+.node-card.disabled { opacity: .5; }
+.node-card.assistant { width: 236px; border-color: rgba(167, 139, 250, .26); }
+.node-card.mainline { width: 226px; border-color: rgba(52, 211, 153, .26); }
+.node-card .top { display: flex; align-items: center; gap: 7px; }
+.node-card .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; flex: none; }
+.node-card .title { font-weight: 650; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node-card .role { margin-left: auto; font-size: 9.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; }
+.node-card .stage { margin-top: 6px; font-size: 11.5px; color: var(--dim); display: flex; gap: 5px; align-items: center; }
+.node-card .stage b { color: var(--text); font-weight: 550; }
+.node-card .preview { margin-top: 6px; color: #a5b4c8; font-size: 11px; line-height: 1.4; height: 31px; overflow: hidden; opacity: .92; }
+.node-card .foot { margin-top: 8px; display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--dim); flex-wrap: wrap; }
+.node-card[data-status="thinking"] .status-dot { background: var(--teal); box-shadow: 0 0 12px var(--teal); animation: pulse 1.2s infinite; }
+.node-card[data-status="thinking"] { border-color: rgba(94, 234, 212, .42); }
+.node-card[data-status="replied"] .status-dot { background: var(--blue); }
+.node-card[data-status="error"] .status-dot { background: var(--red); box-shadow: 0 0 10px rgba(251, 113, 133, .6); }
+.node-card[data-status="waiting"] .status-dot { background: var(--amber); }
+.node-card[data-status="merged"] .status-dot { background: var(--green); }
+.node-card.assistant .role { color: var(--violet); }
+.node-card.mainline .role { color: var(--green); }
+#graph-hud {
+  position: absolute; right: 16px; bottom: 14px; z-index: 3; display: flex; gap: 6px;
+  padding: 6px 8px; border-radius: 11px; border: 1px solid var(--line);
+  background: rgba(8, 13, 23, .78); backdrop-filter: blur(8px);
+}
+#legend-dot { display: flex; gap: 10px; align-items: center; font-size: 10.5px; color: var(--dim); }
+#legend-dot span { display: inline-flex; align-items: center; gap: 4px; }
+.ld { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+
+/* variables & endpoints panels */
+.var-row { display: grid; grid-template-columns: 108px 1fr 22px; gap: 6px; margin-bottom: 6px; align-items: start; }
+.var-row .var-val { display: flex; flex-direction: column; gap: 4px; }
+.var-row input { padding: 6px 8px; font-size: 12px; }
+.builtins { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.var-chip { cursor: pointer; }
+.var-chip:hover { border-color: rgba(94, 234, 212, .4); }
+
+.ep-card {
+  border: 1px solid var(--line); border-radius: 12px; padding: 10px 11px; margin-bottom: 9px;
+  background: rgba(12, 19, 32, .74);
+}
+.ep-card.off { opacity: .58; }
+.ep-card.local { border-color: rgba(251, 191, 36, .22); }
+.ep-card .ep-top { display: flex; align-items: center; gap: 6px; }
+.ep-card .ep-name { font-weight: 650; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-card .ep-id { color: var(--faint); font-size: 10.5px; }
+.ep-card .ep-lines { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--dim); }
+.ep-card .ep-lines b { color: #cbd6e6; font-weight: 500; }
+.ep-card .ep-actions { display: flex; gap: 5px; margin-top: 8px; flex-wrap: wrap; }
+.health-dot { width: 8px; height: 8px; border-radius: 50%; background: #64748b; flex: none; }
+.health-dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(52, 211, 153, .6); }
+.health-dot.bad { background: var(--red); box-shadow: 0 0 8px rgba(251, 113, 133, .6); }
+.health-dot.unknown { background: var(--faint); }
+.tier-row { display: flex; gap: 8px; padding: 6px 0; border-bottom: 1px dashed rgba(148, 163, 184, .12); font-size: 11.5px; }
+.tier-row:last-child { border-bottom: 0; }
+.tier-num { width: 20px; height: 20px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 11px; flex: none; background: rgba(94, 234, 212, .12); color: var(--teal); border: 1px solid rgba(94, 234, 212, .24); }
+.tier-row .tier-name { color: var(--text); font-weight: 600; }
+.tier-row .tier-desc { color: var(--dim); font-size: 11px; line-height: 1.45; }
+.hp-bar { height: 4px; border-radius: 4px; background: rgba(148, 163, 184, .15); overflow: hidden; margin-top: 5px; }
+.hp-bar > i { display: block; height: 100%; background: linear-gradient(90deg, var(--teal), var(--blue)); }
+.console-transcript { min-height: 280px; max-height: 46vh; white-space: pre-wrap; }
+.console-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; font-size: 11.5px; }
+.console-meta-grid .k { color: var(--dim); font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; }
+.console-meta-grid .v { color: var(--text); word-break: break-word; }
+.tab { padding: 6px 3px; font-size: 12px; }
+
+/* drawer */
 #drawer {
-  width: 390px; flex: none; border-left: 1px solid var(--line);
-  background: linear-gradient(180deg, rgba(12,18,29,.95), rgba(8,12,20,.98));
+  width: 400px; flex: none; border-left: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(11, 17, 29, .96), rgba(6, 10, 18, .98));
   display: flex; flex-direction: column; min-height: 0; z-index: 3;
 }
 #drawer.hidden { display: none; }
-.drawer-head { padding: 18px 20px 12px; border-bottom: 1px solid var(--line); }
-.drawer-head h2 { margin: 0 0 6px; font-size: 17px; letter-spacing: .02em; }
-.drawer-head .sub { color: var(--dim); font-size: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
-.drawer-body { padding: 14px 20px 20px; overflow: auto; min-height: 0; }
-.field { margin-top: 14px; }
-.field label { display: block; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .09em; margin-bottom: 6px; }
-input, select, textarea {
-  width: 100%; color: var(--text); background: rgba(8,13,22,.9);
-  border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px;
-  font: inherit; font-size: 12.5px; outline: none; transition: border-color .15s;
-}
-input:focus, select:focus, textarea:focus { border-color: rgba(94,234,212,.5); }
-textarea { resize: vertical; min-height: 90px; line-height: 1.45; }
-textarea.script { min-height: 170px; font-family: "Cascadia Code", Consolas, monospace; font-size: 11.5px; }
-.row { display: flex; gap: 10px; }
-.row > * { flex: 1; }
-.btns { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.drawer-head { padding: 14px 16px 11px; border-bottom: 1px solid var(--line); }
+.drawer-head .row1 { display: flex; align-items: center; gap: 8px; }
+.drawer-head h2 { margin: 0; font-size: 16px; letter-spacing: .01em; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-head .sub { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; font-size: 11px; color: var(--dim); }
+.drawer-body { padding: 12px 16px 20px; overflow: auto; min-height: 0; }
+.field { margin-top: 11px; }
+.field > label { display: block; color: var(--dim); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; margin-bottom: 5px; }
+.field .inline { display: flex; align-items: center; gap: 8px; }
+.row2 { display: flex; gap: 9px; }
+.row2 > * { flex: 1; min-width: 0; }
+.switch { display: inline-flex; align-items: center; gap: 7px; color: var(--text); font-size: 12.5px; cursor: pointer; }
+.btns { display: flex; gap: 7px; margin-top: 13px; flex-wrap: wrap; }
+.divider { height: 1px; background: var(--line); margin: 14px 0; }
+.subhead { font-size: 10.5px; color: var(--dim); text-transform: uppercase; letter-spacing: .1em; margin: 12px 0 5px; }
 pre.output {
-  margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
-  background: rgba(6,10,17,.86); color: #b9c7da; font-size: 11.5px;
-  max-height: 190px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  margin: 0; padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line);
+  background: rgba(5, 9, 16, .88); color: #b7c5d8; font-size: 11px;
+  max-height: 168px; overflow: auto; white-space: pre-wrap; word-break: break-word;
   font-family: "Cascadia Code", Consolas, monospace;
 }
-.hint { color: var(--dim); font-size: 12px; line-height: 1.6; }
-.divider { height: 1px; background: var(--line); margin: 16px 0; }
-.console-tag { font-size: 10px; color: var(--dim); text-transform: uppercase; letter-spacing: .1em; }
+pre.output.error { color: #ffc5cf; }
+.preview-box { border: 1px solid var(--line); border-radius: 10px; background: rgba(5, 9, 16, .82); padding: 8px 10px; margin-top: 6px; }
+.preview-box .pv-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 5px; font-size: 10.5px; color: var(--dim); }
+.preview-box pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: "Cascadia Code", Consolas, monospace; font-size: 11px; color: #c3d0e2; max-height: 170px; overflow: auto; }
+.undef-chip { cursor: pointer; }
+details.script-box { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: rgba(8, 13, 23, .55); }
+details.script-box summary { cursor: pointer; color: var(--dim); font-size: 11.5px; user-select: none; }
+details.script-box textarea { margin-top: 8px; min-height: 190px; }
+.dep-list { display: flex; flex-wrap: wrap; gap: 5px; }
+.dep-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 7px; border: 1px solid var(--line); background: rgba(10, 16, 28, .75); font-size: 11.5px; cursor: pointer; }
+.dep-chip input { accent-color: #2dd4bf; }
+.var-insert { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.var-insert button { padding: 2px 6px; font-size: 10.5px; border-radius: 6px; }
+
+/* modal */
 #modal {
-  position: fixed; inset: 0; background: rgba(3,6,11,.66); backdrop-filter: blur(5px);
-  display: none; align-items: center; justify-content: center; z-index: 20;
+  position: fixed; inset: 0; background: rgba(3, 6, 11, .68); backdrop-filter: blur(6px);
+  display: none; align-items: center; justify-content: center; z-index: 20; padding: 20px;
 }
 #modal.open { display: flex; }
 .modal-card {
-  width: 420px; border-radius: 18px; border: 1px solid rgba(94,234,212,.2);
-  background: linear-gradient(180deg, rgba(20,28,43,.98), rgba(10,15,25,.98));
-  padding: 22px; box-shadow: 0 30px 80px rgba(0,0,0,.55);
+  width: min(680px, 96vw); max-height: 90vh; overflow: auto;
+  border-radius: 18px; border: 1px solid rgba(94, 234, 212, .2);
+  background: linear-gradient(180deg, rgba(19, 27, 43, .99), rgba(8, 12, 21, .99));
+  padding: 20px 22px; box-shadow: 0 30px 90px rgba(0, 0, 0, .6);
 }
-.modal-card h3 { margin: 0 0 14px; font-size: 16px; }
+.modal-card h3 { margin: 0 0 4px; font-size: 16px; }
+.modal-card .modal-sub { color: var(--dim); font-size: 12px; margin-bottom: 12px; }
+.modal-card .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.modal-card .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
+.modal-card .field { margin-top: 8px; }
+.modal-card .btns { margin-top: 16px; }
 #toast {
-  position: fixed; right: 22px; bottom: 22px; z-index: 30;
-  padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line);
-  background: rgba(12,18,29,.95); color: var(--text); font-size: 12.5px;
+  position: fixed; right: 20px; bottom: 20px; z-index: 30;
+  padding: 9px 13px; border-radius: 10px; border: 1px solid var(--line);
+  background: rgba(11, 17, 29, .96); color: var(--text); font-size: 12.5px;
   opacity: 0; transform: translateY(8px); transition: .2s ease; pointer-events: none;
+  max-width: 420px;
 }
 #toast.show { opacity: 1; transform: translateY(0); }
-.badge-live { color: var(--teal); }
-.error { color: var(--red); }
-@media (max-width: 1100px) {
-  #drawer { width: 330px; }
-  .task { display: none; }
+#toast.err { border-color: rgba(251, 113, 133, .5); color: #ffd7de; }
+.error-text { color: var(--red); font-size: 11.5px; min-height: 16px; }
+.ok-text { color: var(--green); }
+.warn-text { color: var(--amber); }
+.muted { color: var(--dim); }
+.wrap { white-space: normal; word-break: break-word; }
+@media (max-width: 1180px) {
+  #sidebar { width: 290px; }
+  #drawer { width: 350px; }
+  .task-line { display: none; }
+}
+@media (max-width: 900px) {
+  #sidebar { display: none; }
+  #drawer { width: 100%; position: absolute; right: 0; top: 58px; bottom: 0; }
 }
 </style>
 </head>
 <body>
 <div id="app">
   <header>
-    <div class="brand"><span class="dot"></span>DUEL BLUEPRINT <small>NLSay</small></div>
+    <div class="brand"><span class="dot"></span>TURBO AGENT <small>迭代蓝图</small></div>
     <div class="head-meta">
-      <span class="chip">round <b id="round">0</b></span>
-      <span class="chip teal">mainline <b id="mainline">—</b></span>
-      <span class="chip" id="pair-chip">pair <b id="pair">—</b></span>
-      <span class="chip amber" id="pending-chip">pending <b id="pending">—</b></span>
+      <span class="chip">轮次 <b id="h-round">0</b></span>
+      <span class="chip teal">主线 <b id="h-mainline">—</b></span>
+      <span class="chip" id="h-pair-chip">配对 <b id="h-pair">—</b></span>
+      <span class="chip amber" id="h-pending-chip">等待 <b id="h-pending">—</b></span>
+      <span class="chip green" id="h-slots-chip">槽位 <b id="h-slots">0</b></span>
     </div>
-    <div class="task" id="task">等待任务…</div>
+    <div class="task-line" id="h-task">等待任务…</div>
     <div class="actions">
-      <button class="ghost" onclick="refresh()">刷新</button>
-      <button class="primary" onclick="openAdd()">＋ 添加节点</button>
+      <button class="ghost sm" onclick="refreshNow()">刷新</button>
+      <button class="ghost sm" onclick="openIO()">导入 / 导出</button>
+      <button class="primary sm" onclick="openAdd()">＋ 添加节点</button>
     </div>
   </header>
   <main>
+    <aside id="sidebar">
+      <div class="tabs">
+        <button class="tab active" data-tab="nodes" onclick="switchTab('nodes')">节点 <span class="count" id="tab-nodes-count">0</span></button>
+        <button class="tab" data-tab="vars" onclick="switchTab('vars')">变量 <span class="count" id="tab-vars-count">0</span></button>
+        <button class="tab" data-tab="eps" onclick="switchTab('eps')">模型 <span class="count" id="tab-eps-count">0</span></button>
+        <button class="tab" data-tab="console" onclick="switchTab('console')">控制台 <span class="count" id="tab-console-dot">●</span></button>
+      </div>
+
+      <div class="panel active" id="panel-nodes">
+        <div class="section-head">
+          <h3>开发者节点（按执行顺序）</h3>
+          <button class="sm" onclick="openAdd()">＋ 新建</button>
+        </div>
+        <div class="hint" style="margin-bottom:9px">点击节点编辑；上下箭头调整蓝图顺序；并行节点同时开工，<code>顺序</code> 或 <code>依赖</code> 节点等待前置完成后启动。</div>
+        <div id="node-list"></div>
+      </div>
+
+      <div class="panel" id="panel-vars">
+        <div class="section-head">
+          <h3>全局变量</h3>
+          <button class="sm primary" onclick="addVarRow()">＋ 添加变量</button>
+        </div>
+        <div class="hint" style="margin-bottom:9px">在节点提示词或脚本中用 <code>{{变量名}}</code> 调用。内置值见下方。</div>
+        <div id="var-list"></div>
+        <div class="btns">
+          <button class="primary sm" onclick="saveVars()">保存变量</button>
+          <button class="sm ghost" onclick="resetVarsDraft()">还原</button>
+        </div>
+        <div class="error-text" id="var-error"></div>
+        <div class="divider"></div>
+        <div class="subhead">内置变量（只读）</div>
+        <div class="builtins" id="builtin-list"></div>
+        <div class="divider"></div>
+        <div class="subhead">节点字段（提示词中可用）</div>
+        <div class="hint">每个节点的提示词还可用 <code>{{agent}}</code> / <code>{{id}}</code> / <code>{{title}}</code> / <code>{{role}}</code> / <code>{{endpoint}}</code> / <code>{{slot}}</code> / <code>{{min_tier}}</code> / <code>{{run_mode}}</code>，以及 <code>{{node.title}}</code> 等写法。</div>
+      </div>
+
+      <div class="panel" id="panel-eps">
+        <div class="section-head">
+          <h3>模型端点</h3>
+          <div style="display:flex;gap:5px">
+            <button class="sm" onclick="probeAll()">探测全部</button>
+            <button class="sm primary" onclick="openEndpointEditor(null)">＋ 远端</button>
+          </div>
+        </div>
+        <div class="hint" style="margin-bottom:9px">本地只有一个可控服务；全部远端 API 由槽位管理器统一管理。节点可通过 <b>端点</b> 或 <b>最低能力等级</b> 申请槽位。</div>
+        <div id="endpoint-list"></div>
+        <div class="divider"></div>
+        <details class="script-box" open>
+          <summary>能力等级定义（申请槽位时使用）</summary>
+          <div id="tier-list" style="margin-top:8px"></div>
+        </details>
+      </div>
+
+      <div class="panel" id="panel-console">
+        <div class="section-head">
+          <h3>控制台</h3>
+          <button class="sm ghost" onclick="scrollConsoleBottom()">回到底部</button>
+        </div>
+        <div class="hint" style="margin-bottom:9px">本页面是交互式控制台显示的超集：实时会话转录、运行状态、服务器日志，以及节点编排 / 变量 / 模型端点管理。任意时刻按 <code>Ctrl+G</code>（或输入 <code>/web</code>）都可再次打开。</div>
+        <div class="ep-card" id="console-meta"><div class="hint">等待控制台数据…</div></div>
+        <div class="subhead">运行状态</div>
+        <pre class="output" id="console-status">—</pre>
+        <div class="subhead">会话转录（实时）</div>
+        <pre class="output console-transcript" id="console-transcript">—</pre>
+        <details class="script-box">
+          <summary>服务器日志（最近 80 行）</summary>
+          <pre class="output" id="console-serverlog" style="margin-top:8px;max-height:260px;white-space:pre-wrap">—</pre>
+        </details>
+      </div>
+    </aside>
+
     <div id="graph-wrap">
       <div id="graph">
         <svg id="edges"></svg>
-        <div id="slots"></div>
+      </div>
+      <div id="graph-hud">
+        <div id="legend-dot">
+          <span><i class="ld" style="background:var(--teal)"></i>思考</span>
+          <span><i class="ld" style="background:var(--blue)"></i>回复</span>
+          <span><i class="ld" style="background:var(--amber)"></i>配对</span>
+          <span><i class="ld" style="background:var(--green)"></i>主线更新</span>
+          <span><i class="ld" style="background:var(--red)"></i>错误</span>
+        </div>
+        <button class="icon ghost" onclick="resetLayout()" title="清空拖动位置，恢复自动布局">自动布局</button>
       </div>
     </div>
+
     <aside id="drawer" class="hidden">
       <div class="drawer-head">
-        <h2 id="d-title">节点</h2>
+        <div class="row1">
+          <h2 id="d-title">节点</h2>
+          <span class="badge" id="d-dirty" style="display:none">未保存</span>
+          <button class="icon ghost" onclick="closeDrawer()" title="关闭">✕</button>
+        </div>
         <div class="sub" id="d-sub"></div>
       </div>
       <div class="drawer-body">
-        <div class="row">
-          <div class="field"><label>标题</label><input id="d-title-input"></div>
-          <div class="field"><label>角色</label>
-            <select id="d-role">
-              <option value="architect">architect</option>
-              <option value="minimalist">minimalist</option>
-              <option value="verifier">verifier</option>
-              <option value="custom">custom</option>
-            </select>
+        <div id="d-fields">
+          <div class="row2">
+            <div class="field"><label>标题</label><input id="d-title-input"></div>
+            <div class="field"><label>角色（视角）</label><input id="d-role" list="role-list" placeholder="architect / detailer…"></div>
           </div>
+          <div class="field"><label>描述（给人类看，也可在提示词中引用 {{description}}）</label><input id="d-desc" placeholder="该节点在本任务中的职责/关注点"></div>
+          <div class="row2">
+            <div class="field"><label>模型端点</label><select id="d-endpoint"></select></div>
+            <div class="field"><label>最低能力等级</label><select id="d-mintier"></select></div>
+          </div>
+          <div class="row2">
+            <div class="field"><label>执行方式</label>
+              <select id="d-runmode">
+                <option value="parallel">parallel · 可与其它节点并行</option>
+                <option value="sequential">sequential · 等待前面节点完成</option>
+              </select>
+            </div>
+            <div class="field"><label>偏好槽位（亲和）</label><input id="d-slot" placeholder="s0 / local-0 / kimi-0"></div>
+          </div>
+          <div class="field">
+            <label>启用</label>
+            <label class="switch"><input type="checkbox" id="d-enabled"> 参与本次迭代</label>
+          </div>
+          <div class="field">
+            <label>前置依赖（after，全部完成后启动）</label>
+            <div class="dep-list" id="d-after"></div>
+            <div class="hint" id="d-deps-hint" style="margin-top:5px"></div>
+          </div>
+          <div class="field">
+            <label>节点提示词模板（支持 {{变量}}，保存后下次任务生效）</label>
+            <textarea id="d-prompt" rows="4" placeholder="例如：围绕主题 {{island_theme}}，重点打磨视觉层次与交互……"></textarea>
+            <div class="var-insert" id="d-var-insert"></div>
+            <div class="preview-box">
+              <div class="pv-head"><span>展开预览</span><span class="muted" id="d-pv-used"></span><span id="d-pv-undef"></span></div>
+              <pre id="d-preview">—</pre>
+            </div>
+          </div>
+          <div class="btns">
+            <button class="primary" onclick="saveSelected()">保存节点</button>
+            <button onclick="duplicateSelected()">复制节点</button>
+            <button class="danger" onclick="deleteSelected()">删除</button>
+          </div>
+          <details class="script-box">
+            <summary>NLSay 脚本（高级：默认由 developer.nl 模板生成）</summary>
+            <textarea id="d-script" class="mono" spellcheck="false"></textarea>
+            <div class="btns">
+              <button class="sm" onclick="regenerateSelected()">按角色重生成脚本</button>
+              <button class="sm ghost" onclick="copyScript()">复制脚本</button>
+              <span class="hint" id="d-script-state"></span>
+            </div>
+          </details>
         </div>
-        <div class="field"><label>槽位</label>
-          <select id="d-slot"><option>s0</option><option>s1</option><option>s2</option></select>
-        </div>
-        <div class="field"><label>节点提示词（下一批生效）</label>
-          <textarea id="d-prompt" rows="4" placeholder="这个节点的额外任务/风格/验收要求…"></textarea>
-        </div>
-        <div class="field"><label>NLSay 脚本（下一批生效）</label>
-          <textarea id="d-script" class="script" spellcheck="false"></textarea>
-        </div>
-        <div class="btns">
-          <button class="primary" onclick="saveSelected()">保存</button>
-          <button onclick="regenerateSelected()">按角色重生成脚本</button>
-          <button class="danger" onclick="deleteSelected()">删除节点</button>
-        </div>
+
         <div class="divider"></div>
-        <div class="console-tag">当前环节</div>
-        <div class="field"><div class="hint" id="d-stage">—</div></div>
-        <div class="console-tag" style="margin-top:14px">最近请求</div>
+        <div class="subhead">运行状态</div>
+        <div class="hint" id="d-stage">—</div>
+        <div class="subhead">最近请求（截断预览）</div>
         <pre class="output" id="d-prompt-log">—</pre>
-        <div class="console-tag" style="margin-top:14px">最近输出</div>
+        <div class="subhead">最近输出</div>
         <pre class="output" id="d-output">—</pre>
-        <div class="console-tag" style="margin-top:14px">错误</div>
+        <div class="subhead">错误</div>
         <pre class="output error" id="d-error">—</pre>
       </div>
     </aside>
   </main>
 </div>
 
-<div id="modal">
-  <div class="modal-card">
-    <h3>添加蓝图节点</h3>
-    <div class="row">
-      <div class="field"><label>ID</label><input id="a-id" placeholder="dev4"></div>
-      <div class="field"><label>标题</label><input id="a-title" placeholder="Fourth"></div>
-    </div>
-    <div class="row">
-      <div class="field"><label>角色</label>
-        <select id="a-role">
-          <option value="architect">architect</option>
-          <option value="minimalist">minimalist</option>
-          <option value="verifier">verifier</option>
-          <option value="custom">custom</option>
-        </select>
-      </div>
-      <div class="field"><label>槽位</label>
-        <select id="a-slot"><option>s0</option><option>s1</option><option>s2</option></select>
-      </div>
-    </div>
-    <div class="field"><label>提示词</label>
-      <textarea id="a-prompt" rows="3" placeholder="这个节点的独立机制/关注点…"></textarea>
-    </div>
-    <div class="btns">
-      <button class="primary" onclick="addNode()">创建并生成 NL 脚本</button>
-      <button class="ghost" onclick="closeAdd()">取消</button>
-    </div>
-    <div class="hint" id="add-error" style="margin-top:10px"></div>
-  </div>
-</div>
+<datalist id="role-list">
+  <option value="architect"></option>
+  <option value="minimalist"></option>
+  <option value="detailer"></option>
+  <option value="explorer"></option>
+  <option value="optimizer"></option>
+  <option value="innovator"></option>
+  <option value="pragmatist"></option>
+  <option value="integrator"></option>
+  <option value="reliability"></option>
+  <option value="interaction"></option>
+  <option value="developer"></option>
+  <option value="reviewer"></option>
+  <option value="verifier"></option>
+</datalist>
+
+<div id="modal"><div class="modal-card" id="modal-card"></div></div>
 <div id="toast"></div>
 
 <script>
+/* ======================================================================
+   State
+   ====================================================================== */
 let state = null;
+let endpointsInfo = { tiers: [], endpoints: [], local: '' };
+let variablesDraft = [];
+let builtins = {};
 let selectedId = null;
 let dirty = false;
-let lastScriptLoaded = '';
-let lastPromptLoaded = '';
+let varsDirty = false;
+let activeTab = 'nodes';
+let lastLoaded = { script: '', prompt: '', role: '' };
 let pollTimer = null;
+let previewTimer = null;
+let dragging = false;
+let initialSelectDone = false;
+const initialParams = new URLSearchParams(location.search);
+let customPos = {};
+try { customPos = JSON.parse(localStorage.getItem('ta_bp_pos') || '{}') || {}; } catch (_) { customPos = {}; }
+try { activeTab = localStorage.getItem('ta_bp_tab') || 'nodes'; } catch (_) {}
+if (initialParams.get('tab')) activeTab = initialParams.get('tab');
 
 const $ = (id) => document.getElementById(id);
-
-function toast(msg, error = false) {
-  const el = $('toast');
-  el.textContent = msg;
-  el.style.borderColor = error ? 'rgba(251,113,133,.45)' : 'rgba(94,234,212,.35)';
-  el.classList.add('show');
-  clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.remove('show'), 2600);
-}
-
-function shortHash(s) {
-  if (!s) return '—';
-  return String(s).slice(0, 9);
-}
+const TIER_LABELS = { 1: '基础', 2: '标准', 3: '进阶', 4: '专家', 5: '旗舰' };
+const TIER_NAMES = { 1: 'basic', 2: 'standard', 3: 'advanced', 4: 'expert', 5: 'flagship' };
 
 function esc(s) {
   return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function shortHash(s) { return s ? String(s).slice(0, 9) : '—'; }
+function tierLabel(t) { return t ? `Lv.${t} ${TIER_LABELS[t] || ''}` : '任意'; }
+function toast(msg, isErr = false) {
+  const el = $('toast');
+  el.textContent = msg;
+  el.classList.toggle('err', !!isErr);
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 3000);
+}
+async function api(path, opts) {
+  const res = await fetch(path, Object.assign({ cache: 'no-store' }, opts || {}));
+  let data = null;
+  try { data = await res.json(); } catch (_) { data = { ok: false, error: 'bad response' }; }
+  if (!res.ok || data.ok === false) {
+    const err = new Error((data && data.error) || ('HTTP ' + res.status));
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+function post(path, body) {
+  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
 }
 
-async function refresh() {
+/* ======================================================================
+   Polling / state
+   ====================================================================== */
+async function refreshNow() {
   try {
-    const res = await fetch('/api/state', { cache: 'no-store' });
-    state = await res.json();
-    render();
+    const [st, ep] = await Promise.all([
+      fetch('/api/state', { cache: 'no-store' }).then((r) => {
+        if (!r.ok) throw new Error('state HTTP ' + r.status);
+        return r.json();
+      }),
+      fetch('/api/endpoints', { cache: 'no-store' }).then((r) => r.json()).catch(() => endpointsInfo),
+    ]);
+    state = st;
+    endpointsInfo = ep || { tiers: [], endpoints: [], local: '' };
+    builtins = state.builtins || builtins || {};
+    if (!varsDirty) {
+      variablesDraft = JSON.parse(JSON.stringify(state.variables || []));
+      renderVars();
+    }
+    renderHeader();
+    renderNodeList();
+    if (!dragging) renderGraph();
+    renderEndpoints();
+    renderTierList();
+    renderConsole();
+    if (selectedId) fillDrawer(false);
+    if (selectedId && !dirty) schedulePreview();
+    if (!initialSelectDone && !selectedId) {
+      initialSelectDone = true;
+      const want = initialParams.get('select');
+      if (want && nodeById(want)) selectNode(want);
+    }
+    document.body.dataset.stale = '0';
   } catch (e) {
-    $('task').textContent = '无法连接蓝图服务…';
+    // Keep the last good snapshot visible; only surface the error when no
+    // state has ever been loaded (transient poll hiccups must not blank UI).
+    document.body.dataset.stale = '1';
+    if (!state) $('h-task').textContent = '无法连接蓝图服务…';
   }
   clearTimeout(pollTimer);
-  pollTimer = setTimeout(refresh, 850);
+  pollTimer = setTimeout(refreshNow, 1200);
 }
+function refresh() { return refreshNow(); }
 
-function render() {
+function renderHeader() {
   if (!state) return;
-  $('round').textContent = state.round ?? 0;
-  $('mainline').textContent = shortHash(state.mainline || state.mainline_commit);
+  $('h-round').textContent = state.round ?? 0;
+  $('h-mainline').textContent = shortHash(state.mainline || state.mainline_commit);
   const pair = state.pair || {};
-  $('pair').textContent = pair.a && pair.b ? `${pair.a} ↔ ${pair.b}` : '—';
-  $('pair-chip').classList.toggle('teal', !!pair.active);
-  $('pending').textContent = state.pending || '—';
-  $('pending-chip').style.opacity = state.pending ? 1 : .55;
-  $('task').textContent = state.task ? state.task.replace(/\s+/g, ' ').slice(0, 180) : '等待任务…';
-  renderGraph();
-  renderSlots();
-  if (selectedId) fillDrawer(false);
+  $('h-pair').textContent = pair.a && pair.b ? `${pair.a} ↔ ${pair.b}` : '—';
+  $('h-pair-chip').classList.toggle('teal', !!pair.active);
+  $('h-pending').textContent = state.pending || '—';
+  $('h-pending-chip').style.opacity = state.pending ? 1 : .55;
+  const slots = state.slots || [];
+  const busy = slots.filter((s) => s.busy).length;
+  $('h-slots').textContent = `${busy}/${slots.length}`;
+  const task = state.task ? String(state.task).replace(/\s+/g, ' ') : '';
+  $('h-task').innerHTML = task ? `任务：<b>${esc(task.slice(0, 160))}</b>` : '等待任务…';
+  $('tab-nodes-count').textContent = (state.nodes || []).length;
+  $('tab-vars-count').textContent = (variablesDraft || []).length;
+  $('tab-eps-count').textContent = (endpointsInfo.endpoints || []).length;
+  document.querySelectorAll('.tab').forEach((el) => el.classList.toggle('active', el.dataset.tab === activeTab));
+  document.querySelectorAll('.panel').forEach((el) => el.classList.toggle('active', el.id === 'panel-' + activeTab));
 }
 
-function nodesList() {
-  const list = (state.nodes || []).slice();
-  list.sort((a, b) => String(a.id).localeCompare(String(b.id)));
-  return list;
+/* ======================================================================
+   Nodes sidebar
+   ====================================================================== */
+function nodes() { return (state && state.nodes) || []; }
+function nodeById(id) { return nodes().find((n) => n.id === id) || null; }
+function endpointById(id) { return (endpointsInfo.endpoints || []).find((e) => e.id === id) || null; }
+
+function renderNodeList() {
+  const list = nodes();
+  const box = $('node-list');
+  if (!list.length) {
+    box.innerHTML = '<div class="hint">还没有节点，点击“新建”添加。</div>';
+    return;
+  }
+  box.innerHTML = list.map((n, i) => {
+    const ep = n.endpoint ? endpointById(n.endpoint) : null;
+    const epLabel = n.endpoint ? (ep ? (ep.label || ep.id) : n.endpoint) : '自动端点';
+    const dep = (n.after || []).length ? `← ${esc((n.after || []).join(', '))}` : '';
+    return `<div class="node-item ${n.id === selectedId ? 'selected' : ''} ${n.enabled === false ? 'disabled' : ''}"
+      data-id="${esc(n.id)}" data-status="${esc(n.status || 'idle')}" onclick="selectNode('${esc(n.id)}')">
+      <span class="dot"></span>
+      <div class="info">
+        <div class="name">${esc(n.title || n.id)} <span class="muted" style="font-weight:400">· ${esc(n.id)}</span></div>
+        <div class="meta">
+          <span class="badge ${n.min_tier ? 'teal' : ''}">${esc(tierLabel(n.min_tier))}</span>
+          <span class="badge ${n.endpoint ? 'violet' : ''}">${esc(epLabel)}</span>
+          ${n.run_mode === 'sequential' ? '<span class="badge amber">顺序</span>' : ''}
+          ${dep ? `<span class="badge">${dep}</span>` : ''}
+        </div>
+      </div>
+      <div class="move" onclick="event.stopPropagation()">
+        <button class="icon ghost" title="上移" onclick="moveNode('${esc(n.id)}',-1)" ${i === 0 ? 'disabled' : ''}>▲</button>
+        <button class="icon ghost" title="下移" onclick="moveNode('${esc(n.id)}',1)" ${i === list.length - 1 ? 'disabled' : ''}>▼</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function moveNode(id, delta) {
+  const ids = nodes().map((n) => n.id);
+  const i = ids.indexOf(id);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  try {
+    await post('/api/nodes/reorder', { ids });
+    toast('节点顺序已调整');
+    await refreshNow();
+  } catch (e) { toast(e.message, true); }
+}
+
+/* ======================================================================
+   Graph
+   ====================================================================== */
+function computeLayout() {
+  const list = nodes();
+  const levels = {};
+  const byId = {};
+  list.forEach((n) => { byId[n.id] = n; });
+  function levelOf(id, guard) {
+    if (levels[id] != null) return levels[id];
+    if (guard.has(id) || guard.size > 40) return 0;
+    guard.add(id);
+    const n = byId[id];
+    if (!n) return 0;
+    let lv = 0;
+    const deps = [];
+    (n.after || []).forEach((d) => deps.push(d));
+    if (n.run_mode === 'sequential') {
+      const idx = list.findIndex((x) => x.id === id);
+      for (let i = 0; i < idx; i++) deps.push(list[i].id);
+    }
+    deps.forEach((d) => {
+      if (byId[d]) lv = Math.max(lv, levelOf(d, guard) + 1);
+    });
+    levels[id] = lv;
+    return lv;
+  }
+  list.forEach((n) => levelOf(n.id, new Set()));
+  return { levels };
 }
 
 function renderGraph() {
   const graph = $('graph');
-  const nodes = nodesList();
-  const width = Math.max(980, 760 + 0);
-  const rowH = 122;
+  const list = nodes();
+  const { levels } = computeLayout();
+  const levelValues = Object.values(levels);
+  const maxLevel = levelValues.length ? Math.max(0, ...levelValues) : 0;
+  const colCount = maxLevel + 1;
+  const colX = (lv) => 292 + lv * 268;
+  const countByLevel = {};
+  list.forEach((n) => { const lv = levels[n.id] || 0; countByLevel[lv] = (countByLevel[lv] || 0) + 1; });
+  const maxRows = Math.max(1, ...Object.values(countByLevel));
   const startY = 78;
-  const centerY = Math.max(250, startY + (Math.max(1, nodes.length) - 1) * rowH / 2);
-  const positions = {};
-  positions['assistant'] = { x: 26, y: centerY - 46, w: 232, h: 92 };
-  positions['mainline'] = { x: 660, y: centerY - 42, w: 220, h: 84 };
-  nodes.forEach((n, i) => {
-    positions[n.id] = { x: 345, y: startY + i * rowH, w: 218, h: 104 };
+  const rowH = 136;
+  const centerY = Math.max(260, startY + (maxRows - 1) * rowH / 2);
+  const pos = {};
+  pos['assistant'] = { x: 26, y: centerY - 46, w: 236, h: 92 };
+  const mainX = colX(colCount - 1) + 286;
+  pos['mainline'] = { x: mainX, y: centerY - 42, w: 226, h: 84 };
+  const seen = {};
+  list.forEach((n) => {
+    const lv = levels[n.id] || 0;
+    const row = seen[lv] || 0;
+    seen[lv] = row + 1;
+    const auto = { x: colX(lv), y: startY + row * rowH, w: 228, h: 112 };
+    const custom = customPos[n.id];
+    pos[n.id] = custom ? { x: custom.x, y: custom.y, w: 228, h: 112 } : auto;
   });
-  const height = Math.max(620, startY + nodes.length * rowH + 90);
+  const width = Math.max(900, mainX + 246);
+  const height = Math.max(600, startY + maxRows * rowH + 90);
   graph.style.minWidth = width + 'px';
   graph.style.minHeight = height + 'px';
 
-  const old = graph.querySelectorAll('.node');
-  old.forEach((el) => el.remove());
+  graph.querySelectorAll('.node-card').forEach((el) => el.remove());
 
-  addCard('assistant', 'Assistant', 'orchestrator', positions['assistant'], {
+  addCard('assistant', 'Assistant', '调度器', pos['assistant'], {
     status: (state.assistant && state.assistant.status) || 'active',
-    stage: (state.assistant && state.assistant.stage) || 'planning',
-    preview: (state.assistant && (state.assistant.last_output || state.assistant.last_prompt)) || '计划 / 配对 / 综合',
-    slot: '', kind: 'assistant'
+    stage: (state.assistant && state.assistant.stage) || 'idle',
+    preview: (state.assistant && (state.assistant.last_output || state.assistant.last_prompt)) || '规划 · 需求 · 调度 · 配对',
+    slot: '', kind: 'assistant', enabled: true
   });
-  nodes.forEach((n) => {
-    addCard(n.id, n.title || n.id, n.role || '', positions[n.id], {
+  list.forEach((n) => {
+    const ep = n.endpoint ? endpointById(n.endpoint) : null;
+    const epTxt = n.endpoint ? (ep ? (ep.label || ep.id) : n.endpoint) : '';
+    const badges = [];
+    if (n.min_tier) badges.push(`<span class="badge teal">${esc(tierLabel(n.min_tier))}</span>`);
+    if (epTxt) badges.push(`<span class="badge violet">${esc(epTxt)}</span>`);
+    if (n.run_mode === 'sequential') badges.push('<span class="badge amber">顺序</span>');
+    if (n.slot) badges.push(`<span class="badge">${esc(n.slot)}</span>`);
+    addCard(n.id, n.title || n.id, n.role || '', pos[n.id], {
       status: n.status || 'idle',
       stage: n.stage || 'idle',
-      preview: (n.last_output || n.last_prompt || n.prompt || '等待下一批'),
-      slot: n.slot || '', kind: 'dev'
+      preview: n.last_output || n.last_prompt || n.description || n.prompt_preview || n.prompt || '等待调度',
+      foot: badges.join(''),
+      kind: 'dev',
+      enabled: n.enabled !== false
     });
   });
-  addCard('mainline', 'Mainline', 'ta/main', positions['mainline'], {
-    status: state.mainline ? 'merged' : 'idle',
+  addCard('mainline', 'Mainline', state.mainline_ref || 'ta/main', pos['mainline'], {
+    status: state.mainline || state.mainline_commit ? 'merged' : 'idle',
     stage: shortHash(state.mainline || state.mainline_commit),
-    preview: '完整可用版本 · 胜者合并 / 候选同步',
-    slot: '', kind: 'mainline'
+    preview: '当前主线 · 正向迭代的唯一发布版本',
+    slot: '', kind: 'mainline', enabled: true
   });
-
-  drawEdges(positions);
+  drawEdges(pos);
 }
 
 function addCard(id, title, role, pos, info) {
   const el = document.createElement('div');
-  el.className = 'node ' + (info.kind || 'dev') + (id === selectedId ? ' selected' : '');
+  el.className = 'node-card ' + (info.kind || 'dev') + (id === selectedId ? ' selected' : '') + (info.enabled === false ? ' disabled' : '');
   el.dataset.status = info.status || 'idle';
+  el.dataset.id = id;
   el.style.left = pos.x + 'px';
   el.style.top = pos.y + 'px';
   el.style.width = pos.w + 'px';
@@ -413,220 +830,844 @@ function addCard(id, title, role, pos, info) {
       <span class="title">${esc(title)}</span>
       <span class="role">${esc(role)}</span>
     </div>
-    <div class="stage"><b>${esc(info.stage)}</b></div>
-    <div class="preview">${esc(info.preview)}</div>
-    <div class="foot">${info.slot ? `<span class="slot-badge">${esc(info.slot)}</span>` : ''}
-      <span>${esc(id)}</span>
-      <span style="margin-left:auto">${info.status}</span>
-    </div>`;
+    <div class="stage"><b>${esc(info.stage || 'idle')}</b></div>
+    <div class="preview">${esc(info.preview || '—')}</div>
+    <div class="foot">${info.foot || ''}<span style="margin-left:auto">${esc(id)}</span></div>`;
   if (info.kind !== 'mainline') {
-    el.addEventListener('click', () => selectNode(id));
+    el.addEventListener('click', (ev) => {
+      if (el.dataset.dragged === '1') { el.dataset.dragged = '0'; return; }
+      selectNode(id);
+    });
+    el.addEventListener('mousedown', (ev) => startDrag(ev, el, id));
   }
   $('graph').appendChild(el);
 }
 
-function anchor(pos, side) {
-  if (side === 'left') return { x: pos.x, y: pos.y + 42 };
-  return { x: pos.x + pos.w, y: pos.y + 42 };
+function startDrag(ev, el, id) {
+  if (ev.button !== 0 || ev.target.closest('button')) return;
+  const rect = el.getBoundingClientRect();
+  const parent = $('graph').getBoundingClientRect();
+  const ox = ev.clientX - rect.left, oy = ev.clientY - rect.top;
+  let moved = false;
+  function onMove(e) {
+    if (!moved && Math.abs(e.clientX - ev.clientX) + Math.abs(e.clientY - ev.clientY) < 4) return;
+    moved = true;
+    dragging = true;
+    const x = Math.max(4, e.clientX - parent.left - ox);
+    const y = Math.max(4, e.clientY - parent.top - oy);
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
+    customPos[id] = { x, y };
+    redrawEdgesUsingDom();
+  }
+  function onUp() {
+    document.removeEventListener('mousemove', onMove);
+    document.removeEventListener('mouseup', onUp);
+    dragging = false;
+    if (moved) {
+      el.dataset.dragged = '1';
+      try { localStorage.setItem('ta_bp_pos', JSON.stringify(customPos)); } catch (_) {}
+    }
+  }
+  document.addEventListener('mousemove', onMove);
+  document.addEventListener('mouseup', onUp);
 }
 
-function bezier(a, b, kind) {
-  const dx = Math.max(40, Math.abs(b.x - a.x) * .55);
-  const c1 = { x: a.x + dx, y: a.y };
-  const c2 = { x: b.x - dx, y: b.y };
-  return `M ${a.x} ${a.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${b.x} ${b.y}`;
+function domPositions() {
+  const parent = $('graph').getBoundingClientRect();
+  const out = {};
+  document.querySelectorAll('.node-card').forEach((el) => {
+    const r = el.getBoundingClientRect();
+    out[el.dataset.id] = { x: r.left - parent.left + $('graph-wrap').scrollLeft, y: r.top - parent.top + $('graph-wrap').scrollTop, w: r.width, h: r.height };
+  });
+  return out;
+}
+function redrawEdgesUsingDom() { drawEdges(domPositions()); }
+
+function resetLayout() {
+  customPos = {};
+  try { localStorage.removeItem('ta_bp_pos'); } catch (_) {}
+  renderGraph();
+}
+
+function anchorRight(p) { return { x: p.x + p.w, y: p.y + 40 }; }
+function anchorLeft(p) { return { x: p.x, y: p.y + 40 }; }
+function bez(a, b, dxScale = 0.5) {
+  const dx = Math.max(46, Math.abs(b.x - a.x) * dxScale);
+  return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
 }
 
 function drawEdges(positions) {
   const svg = $('edges');
-  const edges = state.edges || [];
+  const edges = (state && state.edges) || [];
   let html = '';
+  const defs = `<defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="rgba(148,163,184,.5)"></path>
+    </marker>
+  </defs>`;
   for (const e of edges) {
     const a = positions[e.from];
     const b = positions[e.to];
     if (!a || !b) continue;
-    const pa = anchor(a, 'right');
-    const pb = anchor(b, 'left');
+    if (e.kind === 'sync') continue;
+    const pa = anchorRight(a);
+    const pb = anchorLeft(b);
     const cls = ['edge', e.kind || '', e.active ? 'active' : ''].join(' ');
-    let path = bezier(pa, pb);
+    let path = bez(pa, pb);
     if (e.kind === 'review') {
-      // Draw review edges slightly offset so both directions are visible.
-      const off = e.from < e.to ? -4 : 4;
-      path = bezier({ x: pa.x, y: pa.y + off }, { x: pb.x, y: pb.y + off });
+      const off = e.from < e.to ? -5 : 5;
+      path = bez({ x: pa.x, y: pa.y + off }, { x: pb.x, y: pb.y + off }, 0.45);
     }
-    if (e.kind === 'sync') {
-      const a2 = { x: b.x + b.w, y: b.y + 42 };
-      const b2 = { x: a.x + a.w, y: a.y + 74 };
-      path = `M ${a2.x} ${a2.y} C ${a2.x - 80} ${a2.y}, ${b2.x + 80} ${b2.y}, ${b2.x} ${b2.y}`;
+    if (e.kind === 'after') {
+      const pa2 = { x: a.x + a.w / 2, y: a.y + a.h };
+      const pb2 = { x: b.x + b.w / 2, y: b.y };
+      const dy = Math.max(30, Math.abs(pb2.y - pa2.y) * 0.5);
+      path = `M ${pa2.x} ${pa2.y} C ${pa2.x} ${pa2.y + dy}, ${pb2.x} ${pb2.y - dy}, ${pb2.x} ${pb2.y}`;
     }
-    html += `<path d="${path}" class="${cls}"></path>`;
+    html += `<path d="${path}" class="${cls}" marker-end="url(#arr)"></path>`;
   }
-  svg.innerHTML = html;
-  const w = $('graph').scrollWidth;
-  const h = $('graph').scrollHeight;
+  svg.innerHTML = defs + html;
+  const w = $('graph').scrollWidth || 1000;
+  const h = $('graph').scrollHeight || 620;
   svg.setAttribute('width', w);
   svg.setAttribute('height', h);
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 }
 
-function renderSlots() {
-  const slots = state.slots || [];
-  $('slots').innerHTML = slots.map((s) => `
-    <div class="slot ${s.busy ? 'busy' : ''}">
-      <span class="pill"></span>
-      <span>${esc(s.id)}</span>
-      <span style="color:var(--dim)">${s.busy ? esc(s.owner || '') + (s.context ? '/' + esc(s.context) : '') : 'idle'}</span>
-    </div>`).join('');
-}
-
-function nodeById(id) {
-  if (!state) return null;
-  if (id === 'assistant') return state.assistant || {};
-  if (id === 'mainline') {
-    return { status: 'merged', stage: shortHash(state.mainline), last_output: state.mainline || '' };
-  }
-  return (state.nodes || []).find((n) => n.id === id) || null;
-}
-
+/* ======================================================================
+   Drawer (node inspector)
+   ====================================================================== */
 function selectNode(id) {
-  if (dirty && selectedId && selectedId !== id && !confirm('当前编辑尚未保存，切换节点会丢弃修改。继续？')) return;
+  if (dirty && selectedId && selectedId !== id && !confirm('当前节点有未保存的修改，切换会丢弃。继续？')) return;
   selectedId = id;
   dirty = false;
   fillDrawer(true);
   $('drawer').classList.remove('hidden');
   renderGraph();
+  renderNodeList();
+  schedulePreview();
+}
+function closeDrawer() {
+  if (dirty && !confirm('有未保存的修改，确定关闭？')) return;
+  selectedId = null;
+  dirty = false;
+  $('drawer').classList.add('hidden');
+  renderGraph();
+  renderNodeList();
+}
+function markDirty() {
+  dirty = true;
+  $('d-dirty').style.display = '';
+  schedulePreview();
+}
+
+function populateEndpointSelect(sel, value, includeAuto) {
+  const opts = [];
+  if (includeAuto) opts.push(`<option value="">自动（任意满足能力等级的端点）</option>`);
+  (endpointsInfo.endpoints || []).forEach((e) => {
+    const label = `${e.label || e.id} · ${e.model || '?'} · Lv.${e.tier}${e.enabled ? '' : ' (停用)'}`;
+    opts.push(`<option value="${esc(e.id)}">${esc(label)}</option>`);
+  });
+  if (value && !opts.some((o) => o.includes(`value="${esc(value)}"`))) {
+    opts.push(`<option value="${esc(value)}">${esc(value)} (未配置)</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  sel.value = value || '';
+}
+function populateTierSelect(sel, value) {
+  const opts = ['<option value="0">任意（不限制能力等级）</option>'];
+  (endpointsInfo.tiers || []).forEach((t) => {
+    opts.push(`<option value="${t.tier}">${t.tier} · ${esc(t.label_zh)} (${esc(t.name)})</option>`);
+  });
+  for (let i = 1; i <= 5; i++) {
+    if (!(endpointsInfo.tiers || []).some((t) => t.tier === i)) {
+      opts.push(`<option value="${i}">${i} · ${TIER_LABELS[i]} (${TIER_NAMES[i]})</option>`);
+    }
+  }
+  sel.innerHTML = opts.join('');
+  sel.value = String(value || 0);
+}
+function effectiveDeps(n) {
+  const list = nodes();
+  const out = [];
+  (n.after || []).forEach((d) => { if (!out.includes(d)) out.push(d); });
+  if (n.run_mode === 'sequential') {
+    const idx = list.findIndex((x) => x.id === n.id);
+    for (let i = 0; i < idx; i++) if (!out.includes(list[i].id)) out.push(list[i].id);
+  }
+  return out;
 }
 
 function fillDrawer(force) {
   const n = nodeById(selectedId);
   if (!n) return;
-  $('d-title').textContent = n.title || n.id || selectedId;
-  $('d-sub').innerHTML = `<span class="badge-live">${esc(n.status || 'idle')}</span>
-    <span>${esc(n.role || '')}</span><span>${esc(selectedId)}</span>`;
-  $('d-stage').textContent = `环节：${n.stage || 'idle'} · context：${n.context || '—'} · slot：${n.slot || '—'}`;
+  $('d-title').textContent = n.title || n.id;
+  const ep = n.endpoint ? endpointById(n.endpoint) : null;
+  $('d-sub').innerHTML = `
+    <span class="badge ${n.status === 'error' ? 'red' : n.status === 'thinking' ? 'teal' : ''}">${esc(n.status || 'idle')}</span>
+    <span class="badge">${esc(n.role || '—')}</span>
+    <span class="badge">${esc(n.id)}</span>
+    ${n.endpoint ? `<span class="badge violet">${esc(ep ? (ep.label || ep.id) : n.endpoint)}</span>` : ''}
+    ${n.min_tier ? `<span class="badge teal">${esc(tierLabel(n.min_tier))}</span>` : ''}`;
+  $('d-stage').textContent = `环节：${n.stage || 'idle'} · context：${n.context || '—'} · slot：${n.slot || '—'} · script：${n.custom_script ? '自定义' : '模板生成'}`;
   $('d-prompt-log').textContent = n.last_prompt || '—';
   $('d-output').textContent = n.last_output || '—';
   $('d-error').textContent = n.last_error || '—';
+  $('d-dirty').style.display = dirty ? '' : 'none';
+
   if (!force && dirty) return;
-  $('d-title-input').value = n.title || n.id || selectedId;
-  $('d-role').value = n.role || 'custom';
-  $('d-slot').value = n.slot || 's0';
+  $('d-title-input').value = n.title || n.id;
+  $('d-role').value = n.role || '';
+  $('d-desc').value = n.description || '';
+  populateEndpointSelect($('d-endpoint'), n.endpoint || '', true);
+  populateTierSelect($('d-mintier'), n.min_tier || 0);
+  $('d-runmode').value = n.run_mode === 'sequential' ? 'sequential' : 'parallel';
+  $('d-slot').value = n.slot || '';
+  $('d-enabled').checked = n.enabled !== false;
+  const afterBox = $('d-after');
+  const others = nodes().filter((x) => x.id !== n.id);
+  afterBox.innerHTML = others.length ? others.map((o) => {
+    const checked = (n.after || []).includes(o.id) ? 'checked' : '';
+    return `<label class="dep-chip"><input type="checkbox" value="${esc(o.id)}" ${checked} onchange="markDirty()"> ${esc(o.title || o.id)} <span class="muted">${esc(o.id)}</span></label>`;
+  }).join('') : '<span class="hint">没有其它节点可依赖。</span>';
+  $('d-deps-hint').textContent = effectiveDeps(n).length
+    ? `实际等待：${effectiveDeps(n).join(', ')}${n.run_mode === 'sequential' ? '（含顺序模式的前置节点）' : ''}`
+    : '无前置依赖：首批并行启动。';
   $('d-prompt').value = n.prompt || '';
   $('d-script').value = n.script || '';
-  lastScriptLoaded = n.script || '';
-  lastPromptLoaded = n.prompt || '';
+  $('d-script-state').textContent = n.custom_script ? '自定义脚本' : '模板生成';
+  lastLoaded = { script: n.script || '', prompt: n.prompt || '', role: n.role || '' };
+  renderVarInsertButtons();
   dirty = false;
-  const fixed = selectedId === 'assistant' || selectedId === 'mainline';
-  $('d-title-input').disabled = fixed;
-  $('d-role').disabled = fixed;
-  $('d-slot').disabled = fixed;
-  $('d-prompt').disabled = fixed;
-  $('d-script').disabled = fixed;
+  $('d-dirty').style.display = 'none';
+  $('d-fields').style.opacity = '1';
 }
 
-function markDirty() { dirty = true; }
+function renderVarInsertButtons() {
+  const box = $('d-var-insert');
+  const names = [];
+  variablesDraft.forEach((v) => { if (v.name) names.push(v.name); });
+  Object.keys(builtins || {}).forEach((k) => { if (!names.includes(k)) names.push(k); });
+  ['agent', 'id', 'title', 'role', 'endpoint', 'slot', 'min_tier', 'run_mode'].forEach((k) => names.push(k));
+  box.innerHTML = names.map((k) => `<button class="ghost" title="插入 {{${esc(k)}}}" onclick="insertVar('${esc(k)}')">{{${esc(k)}}}</button>`).join('');
+}
+function insertVar(name) {
+  const ta = $('d-prompt');
+  const pos = ta.selectionStart || ta.value.length;
+  const text = `{{${name}}}`;
+  ta.value = ta.value.slice(0, pos) + text + ta.value.slice(ta.selectionEnd || pos);
+  ta.focus();
+  ta.selectionStart = ta.selectionEnd = pos + text.length;
+  markDirty();
+}
 
-async function post(path, body) {
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body || {})
-  });
-  const data = await res.json().catch(() => ({ ok: false, error: 'bad response' }));
-  if (!data.ok) throw new Error(data.error || 'request failed');
-  return data;
+function schedulePreview() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(runPreview, 240);
+}
+async function runPreview() {
+  if (!selectedId) return;
+  const body = {
+    id: selectedId,
+    prompt: $('d-prompt').value,
+    node: {
+      title: $('d-title-input').value,
+      role: $('d-role').value,
+      slot: $('d-slot').value,
+      endpoint: $('d-endpoint').value,
+      min_tier: Number($('d-mintier').value || 0),
+      run_mode: $('d-runmode').value,
+    },
+  };
+  try {
+    const r = await post('/api/prompt/preview', body);
+    $('d-preview').textContent = r.expanded || '(空)';
+    $('d-pv-used').textContent = (r.used || []).length ? `已用：${r.used.join(', ')}` : '';
+    const undef = r.undefined || [];
+    $('d-pv-undef').innerHTML = undef.length
+      ? undef.map((u) => `<span class="badge red undef-chip" title="未定义变量">${esc(u)}</span>`).join(' ')
+      : '';
+  } catch (e) {
+    $('d-preview').textContent = '(预览失败: ' + e.message + ')';
+  }
 }
 
 async function saveSelected() {
-  if (!selectedId || selectedId === 'assistant' || selectedId === 'mainline') return;
+  if (!selectedId) return;
+  const after = Array.from($('d-after').querySelectorAll('input:checked')).map((i) => i.value);
+  const body = {
+    id: selectedId,
+    title: $('d-title-input').value.trim() || selectedId,
+    role: $('d-role').value.trim(),
+    description: $('d-desc').value,
+    endpoint: $('d-endpoint').value,
+    min_tier: Number($('d-mintier').value || 0),
+    run_mode: $('d-runmode').value,
+    slot: $('d-slot').value.trim(),
+    enabled: $('d-enabled').checked,
+    after,
+    prompt: $('d-prompt').value,
+  };
+  const script = $('d-script').value;
+  if (script !== lastLoaded.script) body.script = script;
   try {
-    const body = {
-      id: selectedId,
-      title: $('d-title-input').value.trim() || selectedId,
-      role: $('d-role').value,
-      slot: $('d-slot').value,
-      prompt: $('d-prompt').value
-    };
-    const script = $('d-script').value;
-    if (script !== lastScriptLoaded) body.script = script;
     await post('/api/nodes/update', body);
     dirty = false;
-    toast('已保存；下一批生效');
-    await refresh();
-  } catch (e) { toast(e.message, true); }
-}
-
-async function regenerateSelected() {
-  if (!selectedId || selectedId === 'assistant' || selectedId === 'mainline') return;
-  try {
-    await post('/api/nodes/update', { id: selectedId, regenerate: true });
-    dirty = false;
-    toast('已按角色重新生成 NL 脚本；下一批生效');
-    await refresh();
+    toast('节点已保存；下次任务生效');
+    await refreshNow();
     fillDrawer(true);
   } catch (e) { toast(e.message, true); }
 }
-
+async function regenerateSelected() {
+  if (!selectedId) return;
+  try {
+    await post('/api/nodes/update', { id: selectedId, role: $('d-role').value.trim(), regenerate: true });
+    dirty = false;
+    toast('已按角色重新生成 NL 脚本');
+    await refreshNow();
+    fillDrawer(true);
+  } catch (e) { toast(e.message, true); }
+}
+function copyScript() {
+  const v = $('d-script').value;
+  if (navigator.clipboard) navigator.clipboard.writeText(v).then(() => toast('脚本已复制')).catch(() => toast('复制失败', true));
+  else toast('浏览器不支持剪贴板', true);
+}
+async function duplicateSelected() {
+  const n = nodeById(selectedId);
+  if (!n) return;
+  let base = n.id + '_copy';
+  let id = base, k = 2;
+  while (nodeById(id)) { id = base + k; k++; }
+  const body = {
+    id, title: (n.title || n.id) + ' 副本', role: n.role, slot: n.slot,
+    endpoint: n.endpoint || '', min_tier: n.min_tier || 0,
+    description: n.description || '', prompt: n.prompt || '',
+    enabled: n.enabled !== false, run_mode: n.run_mode || 'parallel',
+    after: [], caps: n.caps || {}, requirements: n.requirements || [],
+  };
+  if (n.custom_script && n.script) body.script = n.script;
+  try {
+    await post('/api/nodes', body);
+    toast('节点已复制');
+    await refreshNow();
+    selectNode(id);
+  } catch (e) { toast(e.message, true); }
+}
 async function deleteSelected() {
-  if (!selectedId || selectedId === 'assistant' || selectedId === 'mainline') return;
-  if (!confirm(`删除节点 ${selectedId}？当前批次结束后不再参与；工作树保留。`)) return;
+  if (!selectedId) return;
+  if (!confirm(`删除节点 ${selectedId}？正在运行的批次结束后不再参与；工作树保留。`)) return;
   try {
     await post('/api/nodes/delete', { id: selectedId });
     selectedId = null;
     dirty = false;
     $('drawer').classList.add('hidden');
-    toast('节点已删除；下一批生效');
-    await refresh();
+    toast('节点已删除');
+    await refreshNow();
   } catch (e) { toast(e.message, true); }
 }
 
-function openAdd() {
-  $('a-id').value = '';
-  $('a-title').value = '';
-  $('a-role').value = 'verifier';
-  $('a-slot').value = 's0';
-  $('a-prompt').value = '';
-  $('add-error').textContent = '';
-  $('modal').classList.add('open');
-  setTimeout(() => $('a-id').focus(), 40);
+/* ======================================================================
+   Variables
+   ====================================================================== */
+function renderVars() {
+  const box = $('var-list');
+  if (!variablesDraft.length) {
+    box.innerHTML = '<div class="hint">还没有变量。点击“添加变量”创建，例如 <code>theme</code> = <code>樱花小岛</code>。</div>';
+  } else {
+    box.innerHTML = variablesDraft.map((v, i) => `
+      <div class="var-row" data-i="${i}">
+        <input class="var-name" value="${esc(v.name || '')}" placeholder="变量名" oninput="onVarInput(${i},'name',this.value)">
+        <div class="var-val">
+          <input class="var-value" value="${esc(v.value || '')}" placeholder="值" oninput="onVarInput(${i},'value',this.value)">
+          <input class="var-desc" value="${esc(v.description || '')}" placeholder="说明（可选）" oninput="onVarInput(${i},'description',this.value)">
+        </div>
+        <button class="icon danger" title="移除" onclick="removeVarRow(${i})">✕</button>
+      </div>`).join('');
+  }
+  renderBuiltins();
+  $('tab-vars-count').textContent = variablesDraft.length;
+  renderVarInsertButtons();
+  if (selectedId && !dirty) schedulePreview();
 }
-function closeAdd() { $('modal').classList.remove('open'); }
+function onVarInput(i, key, value) {
+  varsDirty = true;
+  syncVar(i, key, value);
+}
+function syncVar(i, key, value) {
+  if (!variablesDraft[i]) return;
+  variablesDraft[i][key] = value;
+  if (key === 'name') renderVarInsertButtons();
+  if (selectedId) schedulePreview();
+}
+function addVarRow() {
+  variablesDraft.push({ name: '', value: '', description: '' });
+  varsDirty = true;
+  renderVars();
+  const inputs = $('var-list').querySelectorAll('.var-name');
+  if (inputs.length) inputs[inputs.length - 1].focus();
+}
+function removeVarRow(i) {
+  variablesDraft.splice(i, 1);
+  varsDirty = true;
+  renderVars();
+}
+function resetVarsDraft() {
+  variablesDraft = JSON.parse(JSON.stringify((state && state.variables) || []));
+  varsDirty = false;
+  $('var-error').textContent = '';
+  renderVars();
+}
+async function saveVars() {
+  try {
+    const res = await post('/api/variables', { variables: variablesDraft });
+    variablesDraft = JSON.parse(JSON.stringify(res.variables || []));
+    builtins = res.builtins || builtins;
+    varsDirty = false;
+    $('var-error').textContent = '';
+    toast('变量已保存');
+    await refreshNow();
+  } catch (e) { $('var-error').textContent = e.message; toast(e.message, true); }
+}
+function renderBuiltins() {
+  const box = $('builtin-list');
+  const keys = Object.keys(builtins || {});
+  if (!keys.length) { box.innerHTML = '<span class="hint">—</span>'; return; }
+  box.innerHTML = keys.map((k) => `<span class="badge var-chip" title="点击插入" onclick="insertVar('${esc(k)}')">{{${esc(k)}}} = ${esc(String(builtins[k] || '').slice(0, 42))}</span>`).join('');
+}
+
+/* ======================================================================
+   Endpoints
+   ====================================================================== */
+function healthClass(e) { return !e.health_known ? 'unknown' : (e.healthy ? 'ok' : 'bad'); }
+function renderEndpoints() {
+  const list = endpointsInfo.endpoints || [];
+  const box = $('endpoint-list');
+  if (!list.length) {
+    box.innerHTML = '<div class="hint">没有配置端点。</div>';
+  } else {
+    box.innerHTML = list.map((e) => {
+      const busyPct = e.slots_total ? Math.min(100, Math.round(100 * e.slots_busy / e.slots_total)) : 0;
+      const ctx = e.effective_context ? `${Math.round(e.effective_context / 1024)}k` : '—';
+      const serverCtx = e.server_context ? `${Math.round(e.server_context / 1024)}k` : '未知';
+      const clamped = e.server_context && e.effective_context < e.server_context;
+      const loc = e.kind === 'local';
+      return `<div class="ep-card ${loc ? 'local' : ''} ${e.enabled ? '' : 'off'}">
+        <div class="ep-top">
+          <span class="health-dot ${healthClass(e)}" title="${esc(e.healthy ? '健康' : (e.last_error || '未探测'))}"></span>
+          <span class="ep-name" title="${esc(e.label || e.id)}">${esc(e.label || e.id)}</span>
+          <span class="ep-id">${esc(e.id)}</span>
+          <span class="badge ${loc ? 'amber' : 'violet'}">${loc ? '本地可控' : '远端 API'}</span>
+          <span class="badge teal" title="${esc((tiers().find((t) => t.tier === e.tier) || {}).summary || '')}">Lv.${e.tier} ${esc(e.tier_label || '')}</span>
+          <label class="switch" style="margin-left:auto" title="启用/禁用">
+            <input type="checkbox" ${e.enabled ? 'checked' : ''} onchange="toggleEndpoint('${esc(e.id)}', this.checked)">
+          </label>
+        </div>
+        <div class="ep-lines">
+          <div>模型 <b>${esc(e.model || '—')}</b> · <b>${esc(e.protocol)}</b> · ${esc(e.scheme)}://${esc(e.host)}:${esc(e.port || (e.scheme === 'https' ? 443 : 80))}${esc(e.base_path || '')}</div>
+          <div>槽位 <b>${e.slots_busy}/${e.slots_total}</b>（配置 ${e.slots}）· 客户端上下文 <b>${ctx}</b> / 服务端 ${serverCtx}${clamped ? ' <span class="badge amber">自动低于服务端</span>' : ''}</div>
+          <div>${e.tools ? '<span class="badge green">tools</span>' : '<span class="badge">no-tools</span>'} ${e.vision ? '<span class="badge blue">vision</span>' : ''} ${e.priority ? `<span class="badge">优先级 ${e.priority}</span>` : ''} ${(e.tags || []).map((t) => `<span class="badge">${esc(t)}</span>`).join(' ')} ${e.api_key_env ? `<span class="badge ${e.has_api_key ? 'green' : 'red'}">${e.has_api_key ? '密钥已配置' : '缺少密钥'} · ${esc(e.api_key_env)}</span>` : (e.has_api_key ? '<span class="badge green">密钥已配置</span>' : '')}</div>
+          ${e.last_error ? `<div class="error-text" style="min-height:0">${esc(e.last_error)}</div>` : ''}
+          <div class="hp-bar"><i style="width:${busyPct}%"></i></div>
+        </div>
+        <div class="ep-actions">
+          <button class="sm" onclick="probeEndpoint('${esc(e.id)}')">探测</button>
+          <button class="sm" onclick="openEndpointEditor('${esc(e.id)}')">编辑</button>
+          ${loc ? `<button class="sm" onclick="localControl('restart')">重启本地服务</button>
+                   <button class="sm danger" onclick="localControl('stop')">停止</button>` :
+                   `<button class="sm danger" onclick="deleteEndpoint('${esc(e.id)}')">删除</button>`}
+        </div>
+      </div>`;
+    }).join('');
+  }
+  $('tab-eps-count').textContent = list.length;
+}
+function renderConsole() {
+  const c = state && state.console && typeof state.console === 'object' ? state.console : null;
+  const dot = $('tab-console-dot');
+  if (dot) dot.textContent = c ? '●' : '–';
+  if (!c) {
+    $('console-meta').innerHTML = '<div class="hint">当前为独立 Duel 运行时（无交互式控制台会话）。通过控制台启动 turbo-agent 后，这里会显示实时转录与状态。</div>';
+    $('console-status').textContent = '—';
+    $('console-transcript').textContent = '—';
+    $('console-serverlog').textContent = '—';
+    return;
+  }
+  const fields = [
+    ['model', c.model], ['endpoint', c.endpoint || 'local/auto'],
+    ['context', c.context ? String(c.context) : '—'],
+    ['power', (c.power_label || '') + (c.power ? ' (' + c.power + ')' : '')],
+    ['effort', c.effort || '—'], ['approval', c.approval || '—'],
+    ['vision', c.vision ? 'on' : 'off'], ['duel', c.duel_active ? '运行中' : '未激活'],
+    ['server', c.server || '—'], ['cwd', c.cwd || '—'],
+    ['budget', c.budget ? String(c.budget) : '—'], ['max_tokens', c.max_tokens ? String(c.max_tokens) : '—'],
+    ['端点配置', c.endpoints_config || '—'], ['技能目录', c.skills_dir || '—'],
+  ];
+  $('console-meta').innerHTML = '<div class="console-meta-grid">' + fields.map(([k, v]) =>
+    `<div><div class="k">${esc(k)}</div><div class="v">${esc(v == null ? '—' : String(v))}</div></div>`).join('') + '</div>';
+  const status = c.status_text || '—';
+  $('console-status').textContent = status;
+  const tr = $('console-transcript');
+  const nearBottom = tr.scrollHeight - tr.scrollTop - tr.clientHeight < 48 || !tr.dataset.init;
+  const text = c.transcript && String(c.transcript).trim() ? String(c.transcript) : (c.plain_mode ? '(--plain 模式不保留 TUI 转录；交互式 TUI 模式显示完整实时转录)' : '(暂无输出)');
+  if (tr.textContent !== text) tr.textContent = text;
+  tr.dataset.init = '1';
+  if (nearBottom) tr.scrollTop = tr.scrollHeight;
+  const sl = $('console-serverlog');
+  const logText = c.server_log && String(c.server_log).trim() ? String(c.server_log) : '(无服务器日志)';
+  if (sl.textContent !== logText) sl.textContent = logText;
+}
+function scrollConsoleBottom() {
+  const tr = $('console-transcript');
+  if (tr) tr.scrollTop = tr.scrollHeight;
+}
+function tiers() { return endpointsInfo.tiers || []; }
+function renderTierList() {
+  const rows = tiers();
+  if (!rows.length) { $('tier-list').innerHTML = '<span class="hint">—</span>'; return; }
+  $('tier-list').innerHTML = rows.map((t) => `
+    <div class="tier-row">
+      <span class="tier-num">${t.tier}</span>
+      <div>
+        <div><span class="tier-name">${esc(t.label_zh)}</span> <span class="muted">· ${esc(t.name)} · ${esc(t.label || '')}</span></div>
+        <div class="tier-desc">${esc(t.summary || '')}</div>
+        <div class="tier-desc">${esc((t.use_cases || []).join(', '))}</div>
+      </div>
+    </div>`).join('');
+}
+async function probeEndpoint(id) {
+  try {
+    const r = await post('/api/endpoints/probe', { id });
+    toast(r.healthy ? `端点 ${id} 健康` : `端点 ${id} 探测失败：${r.error || ''}`, !r.healthy);
+    if (r.endpoints) { endpointsInfo = r.endpoints; renderEndpoints(); renderTierList(); renderGraph(); }
+    await refreshNow();
+  } catch (e) { toast(e.message, true); }
+}
+async function probeAll() {
+  try {
+    const r = await post('/api/endpoints/probe', {});
+    if (r.endpoints) endpointsInfo = r.endpoints;
+    renderEndpoints();
+    toast('全部启用端点已探测');
+    await refreshNow();
+  } catch (e) { toast(e.message, true); }
+}
+async function toggleEndpoint(id, enabled) {
+  const e = endpointById(id);
+  if (!e) return;
+  try {
+    await saveEndpointPayload({ id, enabled });
+    toast(enabled ? `已启用 ${id}` : `已停用 ${id}`);
+  } catch (err) { toast(err.message, true); await refreshNow(); }
+}
+async function deleteEndpoint(id) {
+  if (!confirm(`删除远端端点 ${id}？将同时从配置文件移除。`)) return;
+  try {
+    await post('/api/endpoints/delete', { id });
+    toast('端点已删除');
+    await refreshNow();
+  } catch (e) { toast(e.message, true); }
+}
+async function localControl(action) {
+  const verb = action === 'restart' ? '重启' : '停止';
+  if (!confirm(`确定${verb}本地可控服务？进行中的任务可能中断。`)) return;
+  try {
+    toast(`正在${verb}本地服务…`);
+    const r = await post('/api/local/control', { action });
+    toast(`本地服务已${verb}${r.healthy ? '并就绪' : '（尚未就绪）'}`);
+    if (r.endpoints) endpointsInfo = r.endpoints;
+    renderEndpoints();
+    await refreshNow();
+  } catch (e) { toast(e.message, true); await refreshNow(); }
+}
+
+/* ======================================================================
+   Modals: add node / endpoint editor / import-export
+   ====================================================================== */
+function openModal(html) {
+  $('modal-card').innerHTML = html;
+  $('modal').classList.add('open');
+}
+function closeModal() { $('modal').classList.remove('open'); }
+
+function openAdd() {
+  const epOpts = (endpointsInfo.endpoints || []).map((e) =>
+    `<option value="${esc(e.id)}">${esc(e.label || e.id)} · ${esc(e.model || '')} · Lv.${e.tier}</option>`).join('');
+  const tierOpts = ['<option value="0">任意</option>', ...(tiers().length ? tiers().map((t) => `<option value="${t.tier}">${t.tier} · ${esc(t.label_zh)}</option>`) : [1,2,3,4,5].map((i) => `<option value="${i}">${i} · ${TIER_LABELS[i]}</option>`))].join('');
+  openModal(`
+    <h3>添加蓝图节点</h3>
+    <div class="modal-sub">新节点加入本轮迭代；提示词支持 {{变量}} 与能力等级/端点约束。</div>
+    <div class="grid2">
+      <div class="field"><label>节点 ID</label><input id="a-id" placeholder="dev4"></div>
+      <div class="field"><label>标题</label><input id="a-title" placeholder="Fourth Perspective"></div>
+    </div>
+    <div class="grid3">
+      <div class="field"><label>角色</label><input id="a-role" list="role-list" value="detailer"></div>
+      <div class="field"><label>模型端点</label><select id="a-endpoint"><option value="">自动</option>${epOpts}</select></div>
+      <div class="field"><label>最低能力等级</label><select id="a-mintier">${tierOpts}</select></div>
+    </div>
+    <div class="grid3">
+      <div class="field"><label>执行方式</label><select id="a-runmode"><option value="parallel">parallel 并行</option><option value="sequential">sequential 顺序</option></select></div>
+      <div class="field"><label>偏好槽位</label><input id="a-slot" placeholder="s0"></div>
+      <div class="field"><label>启用</label><label class="switch" style="margin-top:6px"><input type="checkbox" id="a-enabled" checked> 参与迭代</label></div>
+    </div>
+    <div class="field"><label>描述</label><input id="a-desc" placeholder="该节点在本任务中的职责"></div>
+    <div class="field"><label>节点提示词</label><textarea id="a-prompt" rows="3" placeholder="例如：以 {{role_hint}} 视角打磨 3D 岛屿的视觉层次与可探索性…"></textarea></div>
+    <div class="btns">
+      <button class="primary" onclick="addNode()">创建节点</button>
+      <button class="ghost" onclick="closeModal()">取消</button>
+    </div>
+    <div class="error-text" id="a-error"></div>
+  `);
+  setTimeout(() => $('a-id') && $('a-id').focus(), 40);
+}
 async function addNode() {
-  const id = $('a-id').value.trim();
+  const id = ($('a-id').value || '').trim();
+  if (!id) { $('a-error').textContent = '请填写节点 ID'; return; }
   try {
     await post('/api/nodes', {
       id,
-      title: $('a-title').value.trim() || id,
-      role: $('a-role').value,
-      slot: $('a-slot').value,
-      prompt: $('a-prompt').value
+      title: ($('a-title').value || '').trim() || id,
+      role: ($('a-role').value || '').trim() || 'developer',
+      endpoint: $('a-endpoint').value,
+      min_tier: Number($('a-mintier').value || 0),
+      run_mode: $('a-runmode').value,
+      slot: ($('a-slot').value || '').trim(),
+      enabled: $('a-enabled').checked,
+      description: $('a-desc').value,
+      prompt: $('a-prompt').value,
     });
-    closeAdd();
-    toast('节点已创建并生成 NL 脚本；下一批生效');
-    await refresh();
-  } catch (e) { $('add-error').textContent = e.message; }
+    closeModal();
+    toast('节点已创建');
+    await refreshNow();
+    selectNode(id);
+  } catch (e) { $('a-error').textContent = e.message; }
 }
 
-for (const id of ['d-title-input','d-role','d-slot','d-prompt','d-script']) {
-  document.addEventListener('input', (e) => {
-    if (e.target && e.target.id === id) markDirty();
-  }, true);
-  document.addEventListener('change', (e) => {
-    if (e.target && e.target.id === id) markDirty();
-  }, true);
+let e_selected_control = null;
+function openEndpointEditor(id) {
+  const e = id ? endpointById(id) : null;
+  e_selected_control = (e && e.control) || {};
+  const isLocal = e ? e.kind === 'local' : false;
+  const hasLocal = !!(endpointsInfo.local || (endpointsInfo.endpoints || []).some((x) => x.kind === 'local'));
+  const disabledLocal = !e && hasLocal;
+  const tierOpts = tiers().length
+    ? tiers().map((t) => `<option value="${t.tier}">${t.tier} · ${esc(t.label_zh)} (${esc(t.name)})</option>`).join('')
+    : [1,2,3,4,5].map((i) => `<option value="${i}">${i} · ${TIER_LABELS[i]}</option>`).join('');
+  const ctl = (e && e.control) || {};
+  openModal(`
+    <h3>${e ? '编辑端点' : '添加远端端点'}</h3>
+    <div class="modal-sub">保存后立即写入端点配置并更新槽位管理器；正在被占用的端点需等任务空闲后才能修改连接或槽数。</div>
+    <div class="grid3">
+      <div class="field"><label>ID</label><input id="e-id" value="${esc(e ? e.id : '')}" ${e ? 'disabled' : ''} placeholder="kimi / deepseek / opencode"></div>
+      <div class="field"><label>显示名</label><input id="e-label" value="${esc(e ? (e.label || e.id) : '')}" placeholder="Kimi (Moonshot)"></div>
+      <div class="field"><label>类型</label><select id="e-kind" ${e ? 'disabled' : ''}>
+        <option value="api" ${!isLocal ? 'selected' : ''}>远端 API (api)</option>
+        <option value="local" ${isLocal ? 'selected' : ''} ${disabledLocal ? 'disabled' : ''}>本地可控服务 (local)</option>
+      </select></div>
+    </div>
+    <div class="grid3">
+      <div class="field"><label>协议</label><select id="e-protocol">
+        <option value="openai" ${!e || e.protocol === 'openai' ? 'selected' : ''}>openai 兼容</option>
+        <option value="anthropic" ${e && e.protocol === 'anthropic' ? 'selected' : ''}>anthropic</option>
+      </select></div>
+      <div class="field"><label>scheme</label><select id="e-scheme">
+        <option value="http" ${!e || e.scheme === 'http' ? 'selected' : ''}>http</option>
+        <option value="https" ${e && e.scheme === 'https' ? 'selected' : ''}>https</option>
+      </select></div>
+      <div class="field"><label>启用</label><label class="switch" style="margin-top:6px"><input type="checkbox" id="e-enabled" ${!e || e.enabled ? 'checked' : ''}> 启用</label></div>
+    </div>
+    <div class="grid3">
+      <div class="field"><label>host</label><input id="e-host" value="${esc(e ? e.host : 'api.example.com')}"></div>
+      <div class="field"><label>port（0=默认）</label><input id="e-port" type="number" value="${e ? (e.port || 0) : 443}"></div>
+      <div class="field"><label>base_path（API 根）</label><input id="e-basepath" value="${esc(e ? (e.base_path || '/v1') : '/v1')}" placeholder="/v1 或 /"></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>模型</label><input id="e-model" value="${esc(e ? e.model : '')}" placeholder="deepseek-chat"></div>
+      <div class="field"><label>密钥环境变量（api_key_env）</label><input id="e-keyenv" value="${esc(e ? (e.api_key_env || '') : '')}" placeholder="DEEPSEEK_API_KEY"></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>密钥（只写，留空保持不变）</label><input id="e-key" type="password" autocomplete="new-password" placeholder="${e && e.has_api_key ? '已配置（留空不变）' : '可选，或使用环境变量'}"></div>
+      <div class="field"><label>能力等级（tier 1-5）</label><select id="e-tier">${tierOpts}</select></div>
+    </div>
+    <div class="grid3">
+      <div class="field"><label>可用槽数</label><input id="e-slots" type="number" min="1" value="${e ? e.slots : 2}"></div>
+      <div class="field"><label>客户端最大上下文</label><input id="e-context" type="number" min="0" value="${e ? e.context : 128000}"></div>
+      <div class="field"><label>服务端上下文（自报）</label><input id="e-serverctx" type="number" min="0" value="${e ? e.server_context : 128000}"></div>
+    </div>
+    <div class="grid3">
+      <div class="field"><label>max_output</label><input id="e-maxout" type="number" min="0" value="${e ? e.max_output : 16384}"></div>
+      <div class="field"><label>优先级（高优先）</label><input id="e-priority" type="number" value="${e ? e.priority : 0}"></div>
+      <div class="field"><label>标签（逗号分隔）</label><input id="e-tags" value="${esc(e ? (e.tags || []).join(', ') : 'remote')}"></div>
+    </div>
+    <div class="grid3">
+      <div class="field"><label>工具调用</label><label class="switch" style="margin-top:6px"><input type="checkbox" id="e-tools" ${!e || e.tools ? 'checked' : ''}> tools</label></div>
+      <div class="field"><label>视觉输入</label><label class="switch" style="margin-top:6px"><input type="checkbox" id="e-vision" ${e && e.vision ? 'checked' : ''}> vision</label></div>
+      ${e && e.has_api_key ? '<div class="field"><label>密钥</label><label class="switch" style="margin-top:6px"><input type="checkbox" id="e-clearkey"> 清除已保存密钥</label></div>' : '<div></div>'}
+    </div>
+    <div class="field"><label>reasoning_effort（留空=远端不发送）</label><input id="e-effort" value="${esc(e ? (e.reasoning_effort || '') : '')}" placeholder="low / high / 留空"></div>
+    <div class="grid2">
+      <div class="field"><label>temperature（-1=默认）</label><input id="e-temp" type="number" step="0.05" value="${e ? e.temperature : -1}"></div>
+      <div class="field"><label>本地控制模式（local）</label><input id="e-mode" value="${esc(ctl.mode || 'duel')}" placeholder="duel"></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>本地重启脚本（local，可选）</label><input id="e-restart" value="${esc(ctl.restart_script || '')}" placeholder=".../switch-mode.bat"></div>
+      <div class="field"><label>本地停止脚本（local，可选）</label><input id="e-stop" value="${esc(ctl.stop_script || '')}" placeholder=".../stop-server.bat"></div>
+    </div>
+    <div class="btns">
+      <button class="primary" onclick="saveEndpointEditor()">保存端点</button>
+      <button class="ghost" onclick="closeModal()">取消</button>
+    </div>
+    <div class="error-text" id="e-error"></div>
+  `);
+  if ($('e-tier')) $('e-tier').value = String(e ? e.tier : 3);
 }
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    if ($('modal').classList.contains('open')) closeAdd();
-    else if (selectedId && !dirty) {
-      selectedId = null;
-      $('drawer').classList.add('hidden');
-      renderGraph();
+async function saveEndpointEditor() {
+  const id = ($('e-id').value || '').trim();
+  if (!id) { $('e-error').textContent = '请填写端点 ID'; return; }
+  const ep = {
+    id,
+    label: ($('e-label').value || '').trim() || id,
+    kind: $('e-kind').value,
+    enabled: $('e-enabled').checked,
+    protocol: $('e-protocol').value,
+    scheme: $('e-scheme').value,
+    host: ($('e-host').value || '').trim(),
+    port: Number($('e-port').value || 0),
+    base_path: ($('e-basepath').value || '').trim(),
+    model: ($('e-model').value || '').trim(),
+    api_key_env: ($('e-keyenv').value || '').trim(),
+    tier: Number($('e-tier').value || 3),
+    slots: Number($('e-slots').value || 1),
+    context: Number($('e-context').value || 0),
+    server_context: Number($('e-serverctx').value || 0),
+    max_output: Number($('e-maxout').value || 0),
+    priority: Number($('e-priority').value || 0),
+    tags: ($('e-tags').value || '').split(',').map((s) => s.trim()).filter(Boolean),
+    tools: $('e-tools').checked,
+    vision: $('e-vision').checked,
+    reasoning_effort: $('e-effort').value.trim(),
+    temperature: Number($('e-temp').value),
+    control: Object.assign({}, (e_selected_control || {}), {
+      mode: ($('e-mode').value || '').trim() || 'duel',
+      restart_script: ($('e-restart').value || '').trim(),
+      stop_script: ($('e-stop').value || '').trim(),
+    }),
+  };
+  if ($('e-key') && $('e-key').value) ep.api_key = $('e-key').value;
+  if ($('e-clearkey') && $('e-clearkey').checked) ep.clear_api_key = true;
+  try {
+    const r = await post('/api/endpoints/save', { endpoint: ep });
+    if (r.warnings && r.warnings.length) toast(r.warnings.join('；'), true);
+    closeModal();
+    toast('端点已保存');
+    await refreshNow();
+  } catch (err) { $('e-error').textContent = err.message; }
+}
+
+async function saveEndpointPayload(body) {
+  const r = await post('/api/endpoints/save', { endpoint: body });
+  if (r.endpoints) endpointsInfo = r.endpoints;
+  renderEndpoints();
+  if (r.warnings && r.warnings.length) toast(r.warnings.join('；'), true);
+  await refreshNow();
+  return r;
+}
+
+function openIO() {
+  openModal(`
+    <h3>蓝图导入 / 导出</h3>
+    <div class="modal-sub">导出包含变量与节点（自定义脚本一并导出，模板脚本按角色重新生成）。导入按 ID 覆盖节点。</div>
+    <div class="field">
+      <label>蓝图 JSON（可粘贴导入，或查看/下载当前导出）</label>
+      <textarea id="io-text" class="mono" rows="12" placeholder='{"version":2,"variables":[...],"nodes":[...]}'></textarea>
+    </div>
+    <div class="field">
+      <label class="switch"><input type="checkbox" id="io-replacevars"> 导入时替换全部变量（否则按名称合并/更新）</label>
+    </div>
+    <div class="btns">
+      <button class="primary" onclick="importIO()">导入这份 JSON</button>
+      <button onclick="loadExportIntoIO()">读取当前导出</button>
+      <button onclick="downloadExport()">下载导出文件</button>
+      <button class="ghost" onclick="closeModal()">关闭</button>
+    </div>
+    <div class="error-text" id="io-error"></div>
+  `);
+}
+async function loadExportIntoIO() {
+  try {
+    const doc = await api('/api/export');
+    $('io-text').value = JSON.stringify(doc, null, 2);
+    $('io-error').textContent = '';
+  } catch (e) { $('io-error').textContent = e.message; }
+}
+async function downloadExport() {
+  try {
+    const doc = await api('/api/export');
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'blueprint-export.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast('导出文件已生成');
+  } catch (e) { $('io-error').textContent = e.message; }
+}
+async function importIO() {
+  const text = $('io-text').value.trim();
+  if (!text) { $('io-error').textContent = '请粘贴蓝图 JSON 或先点击“读取当前导出”'; return; }
+  let doc;
+  try { doc = JSON.parse(text); } catch (e) { $('io-error').textContent = 'JSON 解析失败：' + e.message; return; }
+  try {
+    const r = await post('/api/import', { doc, replace_variables: $('io-replacevars').checked });
+    const rep = r.report || {};
+    toast(`导入完成：新增 ${rep.added || 0}，更新 ${rep.updated || 0}，跳过 ${rep.skipped || 0}`);
+    closeModal();
+    await refreshNow();
+  } catch (e) { $('io-error').textContent = e.message; }
+}
+
+/* ======================================================================
+   Misc
+   ====================================================================== */
+function switchTab(tab) {
+  activeTab = tab;
+  try { localStorage.setItem('ta_bp_tab', tab); } catch (_) {}
+  renderHeader();
+}
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (!t || !t.id) return;
+  if (['d-title-input','d-role','d-desc','d-endpoint','d-mintier','d-runmode','d-slot','d-enabled','d-prompt','d-script'].includes(t.id)) {
+    markDirty();
+    if (t.id === 'd-runmode' || t.id === 'd-endpoint' || t.id === 'd-mintier') {
+      const n = nodeById(selectedId);
+      if (n && t.id === 'd-runmode') {
+        const clone = Object.assign({}, n, { run_mode: t.value, after: Array.from($('d-after').querySelectorAll('input:checked')).map((i) => i.value) });
+        $('d-deps-hint').textContent = effectiveDeps(clone).length ? `实际等待：${effectiveDeps(clone).join(', ')}` : '无前置依赖：首批并行启动。';
+      }
     }
   }
+}, true);
+document.addEventListener('change', (e) => {
+  const t = e.target;
+  if (t && t.id === 'd-enabled') markDirty();
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if ($('modal').classList.contains('open')) closeModal();
+    else if (selectedId) closeDrawer();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && selectedId) {
+    e.preventDefault();
+    saveSelected();
+  }
+});
+$('modal').addEventListener('mousedown', (e) => { if (e.target === $('modal')) closeModal(); });
 
-refresh();
+refreshNow();
 </script>
 </body>
 </html>

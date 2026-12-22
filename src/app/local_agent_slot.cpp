@@ -45,7 +45,7 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
     cfg.approval_mode = "yolo";
     cfg.fast_reply_enabled = false;
     cfg.quiet = true;
-    cfg.tools_enabled = true;
+    cfg.tools_enabled = base_.tools_enabled;
     if (context.rfind("compliance", 0) == 0 &&
         context.find("retry") != std::string::npos) {
         cfg.tools_enabled = false;

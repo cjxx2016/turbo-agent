@@ -39,7 +39,15 @@ final=true 仅用于 answer 已经完整解决当前提问、无需工具或补�
             : context + "\n\n最新用户输入:\n" + text;
         const std::string host = cfg.fast_host.empty() ? cfg.host : cfg.fast_host;
         const int port = cfg.fast_port > 0 ? cfg.fast_port : cfg.port;
-        ApiClient local(host, port, cfg.protocol);
+        ApiOptions fast_opt = api_options_for(cfg);
+        if (!cfg.fast_host.empty()) {
+            // a dedicated fast server is always a plain local llama-server
+            fast_opt = ApiOptions{};
+            fast_opt.protocol = cfg.protocol;
+        }
+        fast_opt.host = host;
+        fast_opt.port = port;
+        ApiClient local(fast_opt);
         active_fast_api_.store(&local);
         struct FastApiGuard {
             Agent * self;

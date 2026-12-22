@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const net = require('net');
 const { spawn } = require('child_process');
+const staticServer = require('./static_server.cjs');
 
 function findEdge() {
   const candidates = [
@@ -43,14 +44,30 @@ async function main() {
     console.log(JSON.stringify({ ok: false, error: 'usage: node web_smoke.cjs <file-path-or-url>' }));
     process.exit(2);
   }
+  staticServer.ensureWebSocket();
+  // Optional: --features <file.json> feature probes (see forward_check.cjs).
+  let featuresFile = '';
+  {
+    const fi = process.argv.indexOf('--features');
+    if (fi > 0 && process.argv[fi + 1]) featuresFile = process.argv[fi + 1];
+  }
   let url = arg;
+  let served = null;
   if (!/^[a-zA-Z]+:\/\//.test(arg)) {
     const abs = path.resolve(arg);
     if (!fs.existsSync(abs)) {
       console.log(JSON.stringify({ ok: false, error: 'file not found: ' + abs }));
       process.exit(2);
     }
-    url = 'file:///' + abs.replace(/\\/g, '/').replace(/^\/+/, '');
+    // Serve over loopback http so ES modules / importmaps / fetch() of local
+    // assets work exactly like in a real deployment (file:// blocks them).
+    served = await staticServer.start(abs);
+    url = served.url;
+    // Pick up the carried-forward feature manifest automatically when present.
+    if (!featuresFile) {
+      const autoFeatures = path.join(served.root, 'tests', 'features.json');
+      try { if (fs.existsSync(autoFeatures)) featuresFile = autoFeatures; } catch (_) {}
+    }
   }
   const edge = findEdge();
   if (!edge) {
@@ -65,6 +82,9 @@ async function main() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-web-smoke-'));
   const child = spawn(edge, [
     '--headless=new', '--disable-gpu', '--no-sandbox',
+    // Software WebGL (headless has no GPU): without these WebGL context
+    // creation fails and every three.js/WebGL deliverable looks broken.
+    '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist',
     '--no-first-run', '--no-default-browser-check', '--disable-extensions',
     `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
     '--window-size=1000,800', 'about:blank',
@@ -77,6 +97,7 @@ async function main() {
   const cleanup = () => {
     try { if (ws) ws.close(); } catch (_) {}
     try { child.kill(); } catch (_) {}
+    try { if (served) served.close(); } catch (_) {}
     try { fs.rmSync(profile, { recursive: true, force: true }); } catch (_) {}
   };
   try {
@@ -122,6 +143,7 @@ async function main() {
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Log.enable').catch(() => {});
+    await send('Network.enable').catch(() => {});
     // Capture in-page error events even when the page installs its own
     // window.onerror / error listener that calls preventDefault() (which can
     // hide the exception from CDP Runtime.exceptionThrown and the console).
@@ -205,6 +227,29 @@ async function main() {
     }
     await sleep(900);
     const after = await evalJs(summaryJs);
+    // Generic input exercise: orbit-drag, wheel zoom and movement keys on the
+    // primary canvas, so camera/controls/UI handlers that only run on input
+    // (and break after a merge) surface as exceptions instead of staying latent.
+    try {
+      const rect = await evalJs(`(() => { const c = document.querySelector('canvas'); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; })()`);
+      if (rect && rect.w > 0) {
+        await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect.x, y: rect.y });
+        await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect.x, y: rect.y, button: 'left', clickCount: 1 });
+        for (let i = 1; i <= 6; i++) {
+          await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect.x + i * 25, y: rect.y + i * 8, button: 'left', buttons: 1 });
+        }
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect.x + 150, y: rect.y + 48, button: 'left', clickCount: 1 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: rect.x, y: rect.y, deltaX: 0, deltaY: -240 });
+        await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: rect.x, y: rect.y, deltaX: 0, deltaY: 240 });
+      }
+      for (const k of ['w', 'a', 's', 'd', 'ArrowLeft', 'ArrowRight']) {
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, text: k.length === 1 ? k : undefined });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k });
+      }
+    } catch (_) {}
+    await sleep(500);
+    const glInfo = await evalJs(`(() => { try { const c = document.createElement('canvas'); const g = c.getContext('webgl') || c.getContext('experimental-webgl'); if (!g) return { webgl: false, renderer: '' }; const e = g.getExtension('WEBGL_debug_renderer_info'); return { webgl: true, renderer: e ? String(g.getParameter(e.UNMASKED_RENDERER_WEBGL)) : '' }; } catch (_) { return { webgl: false, renderer: '' }; } })()`);
+    const softwareGl = !!(glInfo && /swiftshader|llvmpipe|software|basic render/i.test(glInfo.renderer || ''));
     // Bounded runtime-performance sample: animation frame throughput, worst
     // frame gap, load timing, long tasks and JS heap. Reported generically so
     // evaluators can detect lag/complexity regressions, not only crashes.
@@ -252,6 +297,7 @@ async function main() {
       return out;
     })()`);
     result.perf = perf && typeof perf === 'object' ? perf : { error: String(perf) };
+    if (result.perf && typeof result.perf === 'object') { result.perf.softwareGl = softwareGl; }
     try {
       const shot = await send('Page.captureScreenshot', { format: 'png' });
       result.renderBytes = Buffer.from(shot.data, 'base64').length;
@@ -270,18 +316,69 @@ async function main() {
       .map((e) => (e.params.type || 'log') + ': ' + (e.params.args || []).map((a) => a.value !== undefined ? String(a.value) : (a.description || '')).join(' '));
     result.exceptions = exceptions.concat(pageErrors.map((e) => 'page_error_event: ' + e));
     result.console = consoleMsgs;
+    // Missing scripts/textures/models (404, blocked, DNS) are the typical
+    // "merge compiles but breaks at runtime" defect; report them explicitly.
+    const failedRequests = [];
+    for (const e of events) {
+      if (e.method === 'Network.loadingFailed' && e.params && !e.params.canceled) {
+        failedRequests.push('failed: ' + (e.params.errorText || '') + ' type=' + (e.params.type || ''));
+      } else if (e.method === 'Network.responseReceived' && e.params && e.params.response && e.params.response.status >= 400) {
+        const u = String(e.params.response.url || '');
+        if (!/favicon\.ico/.test(u)) failedRequests.push(e.params.response.status + ' ' + u);
+      }
+    }
+    result.failedRequests = failedRequests.slice(0, 15);
+    result.glInfo = glInfo;
+    // Only console.error/assert are failures; log/info/warn are recorded as
+    // evidence (three.js and most apps legitimately log warnings).
+    const consoleErrors = consoleMsgs.filter((m) => /^(error|assert):/.test(m));
+    const logErrors = events.filter((e) => e.method === 'Log.entryAdded' && e.params && e.params.entry && e.params.entry.level === 'error')
+      .map((e) => 'log_error: ' + String(e.params.entry.text || '') + ' ' + String(e.params.entry.url || ''));
+    if (logErrors.length) result.console = consoleMsgs.concat(logErrors.slice(0, 10));
     if (exceptions.length) result.failures.push('page_exception');
     if (pageErrors.length) result.failures.push('page_error_event');
-    if (consoleMsgs.length) result.failures.push('console_messages');
+    if (consoleErrors.length) result.failures.push('console_errors');
+    if (failedRequests.length) result.failures.push('resource_load_failed');
+    if (after && after.hasCanvas && glInfo && glInfo.webgl === false && !exceptions.length) {
+      result.envWarnings = ['webgl_unavailable_in_headless: canvas drawing cannot be verified; not counted as a candidate failure'];
+    }
+    // Feature probes: tests/features.json is the carried-forward acceptance
+    // manifest. Each entry {id, desc, probe} has a page-side JS expression that
+    // must stay truthy in every later version (forward-only gate).
+    if (featuresFile) {
+      try {
+        const manifest = JSON.parse(fs.readFileSync(featuresFile, 'utf8'));
+        const list = Array.isArray(manifest) ? manifest : (manifest.features || []);
+        const failedFeatures = [];
+        let total = 0;
+        for (const f of list) {
+          if (!f || !f.probe || f.retired) continue;
+          total++;
+          const okp = await evalJs(`(async () => { try { return !!(await (${f.probe})); } catch (e) { return false; } })()`);
+          if (okp !== true) failedFeatures.push(String(f.id || f.probe).slice(0, 80));
+        }
+        result.features = { total, failed: failedFeatures };
+        if (failedFeatures.length) result.failures.push('feature_probe_failed');
+      } catch (e) {
+        result.features = { error: String(e && e.message || e) };
+        result.failures.push('features_manifest_invalid');
+      }
+    }
     if (after && after.hasCanvas && result.renderBytes && result.renderBytes < 2500) result.failures.push('canvas_blank');
     if (result.perf && typeof result.perf === 'object') {
-      if (typeof result.perf.fps === 'number' && result.perf.fps < 8) {
+      // Headless software WebGL is 10-100x slower than a GPU: only fail on
+      // near-frozen output there, otherwise developers "fix" the gate by
+      // stripping scene content.
+      const minFps = softwareGl ? 1 : 8;
+      if (typeof result.perf.fps === 'number' && result.perf.fps < minFps) {
         result.failures.push('performance_low_fps');
       }
-      if (typeof result.perf.worstGapMs === 'number' && result.perf.worstGapMs > 1500) {
+      if (typeof result.perf.worstGapMs === 'number' && result.perf.worstGapMs > (softwareGl ? 6000 : 1500)) {
         result.failures.push('performance_frame_stall');
       }
-      if (typeof result.perf.loadMs === 'number' && result.perf.loadMs > 20000) {
+      // Heavy 3D scenes under software WebGL take much longer to compile/setup;
+      // relax the load ceiling there (fps/stall ceilings are relaxed above too).
+      if (typeof result.perf.loadMs === 'number' && result.perf.loadMs > (softwareGl ? 45000 : 20000)) {
         result.failures.push('performance_slow_load');
       }
     }
@@ -298,6 +395,9 @@ async function main() {
       perf: result.perf,
       renderBytes: result.renderBytes,
       failures: result.failures,
+      features: result.features,
+      failedRequests: result.failedRequests,
+      envWarnings: result.envWarnings,
       exceptions: result.exceptions,
       console: result.console,
       initial: result.initial,

@@ -47,7 +47,7 @@ bool LocalSlot::healthy(std::string & err) {
         err = "local slot has no host/port";
         return false;
     }
-    ApiClient api(base_.host, base_.port, base_.protocol);
+    ApiClient api(api_options_for(base_));
     if (!api.health()) {
         err = "local slot endpoint is not healthy";
         return false;

@@ -31,6 +31,8 @@ struct ReplServices {
     std::function<std::string()> copy_transcript;
     // clear the TUI transcript when switching conversations
     std::function<void()> clear_transcript;
+    // open (and return a message containing) the blueprint web console URL
+    std::function<std::string()> open_web_console;
     // stop the local llama-server and return a display message
     std::function<std::string()> shutdown_server;
     // spawn the updater; true means the client must exit so files can be replaced

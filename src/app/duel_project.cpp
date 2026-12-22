@@ -1365,6 +1365,27 @@ bool DuelProject::rollback_mainline(const std::string & after,
     return true;
 }
 
+bool DuelProject::read_mainline_file(const std::string & rel_path,
+                                     std::string & out, std::string & err) const {
+    out.clear();
+    if (!impl_->bootstrapped) {
+        err = "duel project is not bootstrapped";
+        return false;
+    }
+    const std::string mainline = impl_->mainline_locked(err);
+    if (mainline.empty()) return false;
+    workspace::GitRepo git(impl_->config.repo);
+    const workspace::GitResult r =
+        git.run({"show", mainline + ":" + rel_path}, 30000);
+    if (!r.ok) {
+        err = "not found in mainline: " + rel_path;
+        return false;
+    }
+    out = body(r.output);
+    err.clear();
+    return true;
+}
+
 bool DuelProject::sync_workspace(const std::string & agent_id, bool & conflict,
                                  std::string & err, bool * auto_merged) {
     conflict = false;

@@ -482,3 +482,91 @@ C++（`src/app/duel_project.cpp`）：
 - 互评与主线评估新增模块化/可移植性评估：`SELF_MODULARITY`/`PEER_MODULARITY`、
   `PAIR_MERGE_DIFFICULTY`、`MERGE_DIFFICULTY`；只有接口清晰、增量能力可干净移植
   (EASY/MEDIUM) 才允许 MIXED/合并；接口纠缠或难度 HARD 时直接判 FULL_WIN/FULL_LOSS。
+
+## 9. 3D 岛屿用例的正向迭代：根因分析与调整（2026-12-21）
+
+3 槽竞争迭代在贪吃蛇（2D canvas + 纯逻辑测试）上基本能稳定正向迭代，但在 3D 岛屿
+（three.js / WebGL 单文件大型交付物）上会出现「不前进 / 反复回退 / 最终不如单次实现」
+的现象。定位到以下根因并做了对应调整：
+
+### 9.1 根因
+
+1. **无头浏览器无法创建 WebGL 上下文（最直接的门禁失败）**
+   - `web_smoke.cjs` / `web_shot.cjs` 以 `--disable-gpu` 启动 headless Edge，且没有
+     启用软件 WebGL（SwiftShader）。3D 页面创建 `webgl` 上下文失败并抛异常 /
+     `canvas_blank`，而 2D 贪吃蛇只用 `2d` canvas 不受影响。
+   - 结果：每个 developer 迭代的 `project_run_smoke` 都失败，进入 repair 后仍失败，
+     该轮直接「skipping mainline/pair this iteration」；主线永远不动。
+   - `web_shot.cjs` 用 `file://` 打开本地文件，ES modules / importmap / 本地纹理
+     fetch 被 CORS 拦截，3D 截图空白或指标失真。
+2. **文本模型没有视觉，评估规则变成了「自动否决」**
+   - 本地 `qwen4-35b-a3b` 是纯文本模型，`view_image` 不可用；旧提示词要求评估方
+     「conservative: do not award FULL_WIN or MIXED to unverified visual changes;
+     prefer FULL_LOSS/mainline」，导致几乎所有 3D 视觉改进都无法被采纳，迭代停滞。
+   - 同时 `web_shot` 对 3D 页面截不到真实画面，连客观指标都没有。
+3. **功能正向性没有硬约束，合并/胜出会丢功能**
+   - 只有 `tests/run.cmd` 与通用 smoke 门禁，没有「已交付用户可见功能清单」的
+     跨版本继承机制；候选被 FULL_WIN/FULL_LOSS 覆盖、或 MIXED 合并时只参考
+     preferred 候选，可能丢掉另一个候选的独特功能/探针。
+   - 各路径门禁不一致：`mainline_flow` FULL_WIN 只跑 tests 不跑 smoke/features；
+     `merge_into_mainline` 不跑 smoke；pair MIXED 合并只把 preferred worktree
+     给合并 worker，peer 的独特能力容易丢失。
+4. **软件渲染下的性能阈值误杀**
+   - headless 软件 WebGL 帧率比 GPU 低 10–100 倍，旧 `fps < 8` / 卡顿 1500ms /
+     加载 20s 阈值会把正常 3D 场景判成性能失败，迫使模型删场景内容来「过门禁」。
+
+### 9.2 调整
+
+1. **浏览器工具适配 3D**
+   - `web_smoke.cjs` / `web_shot.cjs` 统一通过 `static_server.cjs` 以 loopback HTTP
+     提供交付物（ES modules/本地资源可用），并启用
+     `--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist`；
+   - 返回 `glInfo`（含 SwiftShader 识别）、`softwareGl` 标记、`failedRequests`、
+     `features`、`pageErrors`；只有 `console.error/assert` 算错误（warning/log 只作证据）；
+   - 软件渲染下放宽帧率（≥1fps）、卡顿（≤6s）与加载（≤45s）阈值；GPU/2D 场景阈值不变；
+   - 交互输入演练（拖拽/滚轮/WASD/方向键）以暴露只在输入路径触发的异常。
+2. **客观可视化证据取代「无视觉即否决」**
+   - `web_shot.cjs` 返回 `glInfo` + 构图指标：`width, height, fgCoveragePct,
+     topEdgeFgPct, smallIslands, largestComponentPct, colorBuckets` 与 PNG 路径；
+   - 提示词改为：无视觉模型必须记录 PNG 路径 + 指标并声明语义评估 pending/unverified，
+     但以「功能/特性探针/性能/渲染指标」作为可比较证据；把空白/近空渲染、
+     顶边严重裁切、`smallIslands` 激增（杂乱）、`colorBuckets`/主体占比骤降、
+     探针丢失视为回归；仅在存在此类回归时否决，不再因缺少视觉自动否决 3D 改进。
+3. **可继承功能清单 `tests/features.json`（正向迭代硬门禁）**
+   - 浏览器/UI 交付物维护 `tests/features.json`：`{id, desc, probe}` 数组（或
+     `{"features":[...]}`），`probe` 是在页面中求值的 JS 表达式，功能存在且可用时为真；
+   - `web_smoke.cjs` 自动发现（或 `--features` 指定）并执行全部探针，
+     `feature_probe_failed` 视为失败；主机 `project_run_smoke` 自动传入该清单；
+   - `project_features_check(scope, compare)` 主机接口：读取 mainline（git）与候选/
+     synthesis/peer worktree 的清单，要求 `scope` 保留 compare 范围内所有 active 探针
+     （目标缺失清单而 compare 存在时同样失败）；
+   - 门禁接入所有主线移动路径：
+     - 首次主线采纳：tests + smoke；
+     - `mainline_flow` FULL_WIN：tests + smoke + features⊇mainline；
+     - pair `try_mainline_after_pair` FULL_WIN：adopt 前 tests + smoke +
+       features⊇mainline，adopt 后 smoke 失败则 rollback；
+     - pair/mainline MIXED 合并：staging tests + smoke + features⊇(mainline + 候选)；
+   - pair 结论若为 FULL_WIN/FULL_LOSS，但胜者清单缺失败者的 active 探针，自动降级为
+     MIXED（保留双方 worktree）走合并流程，避免覆盖丢功能；
+   - 合并 worker 在 MIXED pair 时同时获得两个候选 worktree 作为只读来源，并必须
+     对双方 `tests/features.json` 取并集；测试/探针不可删除或弱化来伪造通过。
+4. **门禁一致化**
+   - 所有 adopt/merge/finalize 路径统一 tests + smoke(+features)；
+   - 无变化候选仍被拒绝（`no_changes`），每次主线更新都对应真实内容变化；
+   - 固定能力需求没有可用槽位时 `say::Runtime::acquire_index` 立即报错（此前 caps
+     不匹配时可能永久等待），避免节点因 `min_tier`/`endpoint` 分配错误卡死。
+5. **验证方式**
+   - 3D 交付物：`node scripts/duel/web_smoke.cjs <html>` 应 `ok:true` 且带
+     `glInfo.webgl=true`、`perf.softwareGl=true` 与 `features` 结果；
+     `web_shot.cjs <html> <png> 2500` 指标可对比前后版本（示例：voxel 宝塔页
+     `fgCoveragePct≈83.6, largestComponentPct≈67, colorBuckets≈250`，空白页则接近 0）；
+   - 5 槽测试环境：`--endpoints .turbo-agent/endpoints.json`（9005，5 槽，`context=240000`
+     自动低于服务端 262144），Duel 自动注册 `s0..s4` 槽位并由 SlotManager 租约管理。
+
+### 9.3 仍存在的边界
+
+- 纯文本模型无法做真正的语义审美判断：`VISUAL_EVIDENCE` 中语义部分仍是
+  pending/unverified；要获得语义视觉评审，可在端点配置中启用带 `vision: true` 的
+  远端模型并分配给评审/合并节点（蓝图中按节点指定 `endpoint`/`min_tier`）。
+- 单文件大型 3D 交付物的 MIXED 合并仍取决于合并 worker 的工程质量；features/tests
+  门禁保证「不丢功能、不坏运行」，但不保证每次合并都能提升美术品质。

@@ -20,13 +20,44 @@ start(input)
         return ws_info["path"]
     end
 
+    func enabled_nodes(nodes)
+        let out = array_new()
+        forin(node, nodes)
+            if node["enabled"] != 0
+                out = array_push(out, node)
+            end
+        end
+        return out
+    end
+
+    // Merge the node's explicit caps with its endpoint / minimum capability
+    // tier so the Say slot pool only hands it endpoints matching the request
+    // (min_tier maps to slot caps.tier; endpoint maps to slot caps.endpoint).
+    func node_req_caps(node)
+        let caps = node["caps"]
+        let mt = node["min_tier"]
+        if mt <= 0
+            mt = 1
+        end
+        if mt > 5
+            mt = 5
+        end
+        caps["min_tier"] = mt
+        let ep = node["endpoint"]
+        if host_call("str_len", ep) > 0
+            caps["endpoint"] = ep
+        end
+        return caps
+    end
+
     func ensure_nodes()
-        let nodes = host_call("blueprint_nodes")
+        let all_nodes = host_call("blueprint_nodes")
+        let nodes = enabled_nodes(all_nodes)
         forin(node, nodes)
             let id = node["id"]
             let src = node["script"]
             let slot = node["slot"]
-            let caps = node["caps"]
+            let caps = node_req_caps(node)
             if agent_has(id)
                 agent_reload(id, src)
                 agent_set_slot(id, slot)
@@ -78,6 +109,7 @@ start(input)
             "- Required gates: implementation must pass tests/run.cmd before IMPL_DONE; evaluation must inspect and run both sides' suites (in temp copies if needed) and report files/counts/results, treating a missing/broken/failing suite as a serious defect; merge must combine both sides' tests, keep valid mainline cases, update interface-changed cases, remove only truly obsolete cases, add regression cases for merged fixes, and pass the full suite before MERGE=SUCCESS. Host gates run tests/run.cmd on candidates before mainline adoption and on the merged staging tree before commit.\n" +
             "- Runtime cost and visual/experiential quality (generic for interactive/visual/simulation deliverables): add a fast, deterministic performance/complexity budget case to the fast suite where applicable (for example generation/update time, active entity/mesh/element counts, per-frame work, and caps on redundant/hidden geometry), with thresholds suited to this task; the suite must fail when budgets regress. Use the provided browser smoke check's runtime metrics (load time, frame rate, frame stall, long tasks) as additional evidence, not as the only check. Every iteration must preserve or improve measured runtime smoothness and visual clarity: do not add hidden, duplicate, or noisy low-value elements/clutter that inflate cost or obscure the composition; bound costs with instancing/culling/aggregation/caps. A performance regression, heavy clutter, or unverified smoothness claim is a defect, not a feature.\n" +
             "- For browser/HTML deliverables, the provided bounded headless smoke check remains an additional runtime smoke gate; it supplements and never replaces the fast direct-interface test suite.\n" +
+            "- Carried-forward feature manifest (required for browser/UI deliverables): maintain tests/features.json as a JSON array (or {\"features\":[...]}) of entries {id, desc, probe} where probe is a JavaScript expression evaluated in the rendered page by web_smoke.cjs that is truthy while that user-visible feature exists and works (controls, modes, interaction, scene elements, overlays, state). Add a probe for every user-visible capability you add; never delete, retire or weaken an active probe to make a gate pass (retired:true is only for a feature intentionally removed by the user's requirements). Merge workers must union both sides' manifests. Host gates reject candidates that drop an active mainline/peer feature probe, so functional regressions cannot win.\n" +
             "- If USER_REQUIREMENTS or TASK specify their own test plan, test command, or test location, follow those user requirements first; still provide tests/run.cmd as a thin adapter that runs the user's required test command/tests (unless the user explicitly forbids any extra file), and the assistant/agents may decide whether/how to create or extend additional internal modular cases under tests/ without conflicting with the user's plan.\n"
     end
 
@@ -173,9 +205,11 @@ start(input)
     env_set("goal_strategy", goal_strategy)
     log("goal strategy ready")
 
-    // Launch all enabled developers at once. Each developer script runs its
-    // own implementation -> mainline-compare / pair-review loop until
-    // duel_should_stop() becomes true or the run is cancelled.
+    // All enabled developer loops are launched at once. Dependency scheduling
+    // (after / run_mode=sequential) is enforced inside each developer script
+    // before its first iteration via host_call("duel_wait_deps"): a dependent
+    // node waits until each prerequisite has finished its first iteration,
+    // without blocking unrelated parallel nodes or the assistant.
     let node_ids = array_new()
     let batch_prompts = array_new()
     forin(node, initial_nodes)

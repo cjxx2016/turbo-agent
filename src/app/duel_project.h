@@ -50,6 +50,11 @@ public:
                           std::string & commit, std::string & err,
                           bool * changed = nullptr);
     std::string mainline_commit(std::string & err) const;
+    // Read a text file from the current mainline commit (e.g. the carried
+    // forward feature manifest tests/features.json). Returns false when the
+    // path does not exist in mainline.
+    bool read_mainline_file(const std::string & rel_path, std::string & out,
+                            std::string & err) const;
     // True when the mainline commit has a non-empty tree (an existing project
     // counts as having a mainline; a fresh empty repository does not).
     bool mainline_has_content(std::string & err) const;

@@ -6,6 +6,7 @@
 // nothing about this class beyond the observer interface.
 
 #include "../core/approval.h"
+#include "../json.hpp"
 #include "../observer.h"
 #include "../presentation/view_model.h"
 #include "keys.h"
@@ -76,6 +77,12 @@ public:
     void clear_transcript();
     // Ask the render thread for visible text and put it on the clipboard.
     std::string copy_transcript();
+    // Thread-safe snapshot of the visible console transcript (no clipboard
+    // side effect). Used by the always-available web console.
+    std::string transcript_text();
+    // Metadata displayed by the web console (model/context/power/...).
+    void set_console_meta(const nlohmann::json & meta);
+    nlohmann::json console_meta() const;
     // Return the last N lines of the server log (arg optional).
     std::string server_log_tail(const std::string & arg) const;
     // Multi-line server/session summary for /status.
@@ -95,8 +102,8 @@ public:
     // streamed request / child process at the next check.
     void set_cancel_handler(std::function<void()> handler);
 
-    // Ctrl+G: open the duel blueprint web console. Returns the message shown
-    // in the transcript.
+    // Ctrl+G: open the always-available blueprint web console. Returns the
+    // message shown in the transcript.
     void set_web_console_handler(std::function<std::string()> handler);
 
     // ViewModel path: the shell renders only this read model. It does not know
@@ -214,6 +221,10 @@ private:
     std::condition_variable copy_cv_;
     bool copy_ready_ = false;
     std::string copy_text_;
+    std::mutex copy_req_mu_;
+
+    mutable std::mutex meta_mu_;
+    nlohmann::json console_meta_ = nlohmann::json::object();
 
     mutable std::mutex snap_mu_;
     std::string snapshot_;

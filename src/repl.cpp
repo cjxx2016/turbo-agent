@@ -76,6 +76,7 @@ const std::vector<ReplCommandInfo> & repl_commands() {
         {"/approval",  "[mode]",   "show/set safety mode: auto|ask|yolo"},
         {"/image",     "[path]",   "attach image to next task (vision model)"},
         {"/power",     "[mode|N]", "switch: fast|daily|redblue|duel or integer N (N-developer iteration blueprint)"},
+        {"/web",       "",         "open the blueprint web console (same as Ctrl+G)"},
         {"/vision",    "[on|off]", "restart server with vision on/off"},
         {"/undo",      "",         "restore files changed by the last task"},
         {"/copy",      "",         "copy the console transcript to clipboard"},
@@ -291,6 +292,11 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
                            "' (fast/daily/redblue/duel/N · 低占用/日常/双路/3槽迭代/整数N)";
             } else if (!services.restart_server) {
                 r.output = "server control unavailable";
+            } else if (v == "duel") {
+                // 3-slot iteration never restarts the local service: it uses
+                // the already configured endpoints when they provide > 3
+                // usable slots (the entry handler validates and starts).
+                r.output = services.restart_server(v, -1);
             } else {
                 // /power is a mode switch, not a forced restart: keep the
                 // running server when it already has the requested mode and
@@ -345,6 +351,10 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
     } else if (cmd == "/copy") {
         r.output = services.copy_transcript ? services.copy_transcript()
                                             : "clipboard copy is only available in the TUI";
+    } else if (cmd == "/web" || cmd == "/blueprint") {
+        r.output = services.open_web_console
+                       ? services.open_web_console()
+                       : "blueprint web console unavailable";
     } else if (cmd == "/undo") {
         std::string msg;
         agent.undo_last(msg);

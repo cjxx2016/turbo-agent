@@ -83,6 +83,8 @@ target("turbo-agent")
                  "src/runtime/pool_task_runner.cpp",
                  "src/runtime/process_agent_endpoint.cpp",
                  "src/runtime/slot_pool.cpp",
+                 "src/runtime/slot_manager.cpp",
+                 "src/runtime/endpoint_config.cpp",
                  "src/workspace/git_repo.cpp",
                  "src/workspace/workspace_manager.cpp",
                  "src/persistence/run_state_store.cpp",
@@ -244,6 +246,7 @@ target("say-tests")
     add_files("tests/say_tests.cpp", "src/app/say_task_executor.cpp",
               "src/app/say_duel_service.cpp", "src/app/duel_project.cpp",
               "src/app/blueprint.cpp", "src/app/requirement_store.cpp",
+              "src/runtime/slot_manager.cpp",
               "src/tools.cpp", "src/http.cpp")
     add_deps("ta-say", "ta-workspace")
     add_includedirs("src", "tests")
@@ -264,6 +267,10 @@ target("duel-agent-tests")
               "src/app/mode_task_executor.cpp",
               "src/app/blueprint.cpp", "src/app/requirement_store.cpp",
               "src/runtime/agent_session.cpp",
+              "src/runtime/slot_manager.cpp",
+              "src/runtime/endpoint_config.cpp",
+              "src/app/endpoint_runtime.cpp",
+              "src/server_control.cpp",
               "src/context.cpp", "src/context/store.cpp",
               "src/agent.cpp", "src/agent_chat.cpp", "src/agent_fast.cpp",
               "src/agent_harness.cpp", "src/agent_util.cpp",

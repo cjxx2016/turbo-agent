@@ -5,6 +5,7 @@
 // allocation/sync/reset, candidate diff/promote/status, script templates, and
 // small string utilities. Every orchestration decision lives in the NL scripts.
 
+#include "../runtime/slot_manager.h"
 #include "../say/say_runtime.h"
 
 #include <atomic>
@@ -43,6 +44,10 @@ public:
     using SlotFactory =
         std::function<bool(const nlohmann::json &, std::string &)>;
     void set_slot_factory(SlotFactory factory);
+    // Optional endpoint registry exposed to scripts as manager_query /
+    // manager_state / manager_acquire / manager_release (capability-tier
+    // slot requests). The manager must outlive the service.
+    void set_slot_manager(std::shared_ptr<runtime::SlotManager> manager);
     // 0 means run until cancelled; positive values stop after that many
     // consecutive batches without a mainline update.
     void set_idle_limit(int limit);

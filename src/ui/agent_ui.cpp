@@ -352,6 +352,7 @@ void AgentUi::clear_transcript() {
 }
 
 std::string AgentUi::copy_transcript() {
+    std::lock_guard<std::mutex> req_lock(copy_req_mu_);
     {
         std::lock_guard<std::mutex> lock(copy_mu_);
         copy_ready_ = false;
@@ -368,6 +369,36 @@ std::string AgentUi::copy_transcript() {
     const std::string text = copy_text_;
     copy_ready_ = false;
     return copy_text_to_clipboard(text);
+}
+
+std::string AgentUi::transcript_text() {
+    if (!running_.load()) return {};
+    std::lock_guard<std::mutex> req_lock(copy_req_mu_);
+    {
+        std::lock_guard<std::mutex> lock(copy_mu_);
+        copy_ready_ = false;
+        copy_text_.clear();
+    }
+    Event ev;
+    ev.type = Event::Type::Copy;
+    post(std::move(ev));
+    std::unique_lock<std::mutex> lock(copy_mu_);
+    if (!copy_cv_.wait_for(lock, std::chrono::milliseconds(800),
+                           [&] { return copy_ready_; })) {
+        return {};
+    }
+    copy_ready_ = false;
+    return copy_text_;
+}
+
+void AgentUi::set_console_meta(const nlohmann::json & meta) {
+    std::lock_guard<std::mutex> lock(meta_mu_);
+    console_meta_ = meta.is_object() ? meta : nlohmann::json::object();
+}
+
+nlohmann::json AgentUi::console_meta() const {
+    std::lock_guard<std::mutex> lock(meta_mu_);
+    return console_meta_;
 }
 
 std::string AgentUi::server_log_tail(const std::string & arg) const {
@@ -1018,6 +1049,15 @@ void AgentUi::handle_event(const Event & ev) {
 }
 
 void AgentUi::handle_key(const KeyEvent & key) {
+    // Ctrl+G is always available: even while an approval modal is waiting
+    // for input, the user can open the blueprint/console web page.
+    if (key.key == Key::CtrlG) {
+        screen_.commit_line(
+            web_console_handler_ ? web_console_handler_()
+                                 : std::string("网页控制台不可用"),
+            Style::System);
+        return;
+    }
     {
         bool pending = false;
         {
@@ -1188,13 +1228,6 @@ void AgentUi::handle_key(const KeyEvent & key) {
     case Key::CtrlL:
         screen_.resize();
         sync_input();
-        break;
-    case Key::CtrlG:
-        screen_.commit_line(
-            web_console_handler_
-                ? web_console_handler_()
-                : std::string("网页控制台仅在 3槽迭代模式可用（先 /power 3槽迭代）"),
-            Style::System);
         break;
     case Key::CtrlO:
         toggle_thinking_impl();
@@ -1367,7 +1400,7 @@ void AgentUi::refresh_menu() {
             {"fast",    "低占用", "单槽 64K，关闭 vision；重启服务器"},
             {"daily",   "日常",   "单槽 128K + vision；重启服务器"},
             {"redblue", "双路",   "双槽 128K + vision；重启服务器"},
-            {"duel",    "3槽迭代", "三槽 128K + vision，助理+3开发两两互评；重启服务器并切换输入"},
+            {"duel",    "3槽迭代", "助理+3开发者竞争迭代；使用已连接服务与配置槽位（需 >3 槽），无需重启本地服务"},
         };
         const std::string rest = u8.size() > 6 ? trim_ascii(u8.substr(6)) : std::string();
         int selected = 0;

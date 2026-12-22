@@ -9,52 +9,277 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
+// Helpers defined in the WinHTTP section further down (same unnamed namespace).
+namespace {
+std::wstring u8w(const std::string & s);
+HINTERNET open_winhttp_session();
+long query_status(HINTERNET req);
+
+// The request handle of the in-flight WinHTTP exchange. cancel() may close it
+// from another thread, which makes the blocked call fail immediately; the
+// worker then sees that `req` no longer matches and must not close it again.
+struct WinHttpAbort {
+    std::mutex mu;
+    HINTERNET req = nullptr;
+};
+
+// One HTTP exchange over WinHTTP with streamed delivery. Returns the HTTP
+// status, or 0 on transport failure (err set). `on_chunk` may be empty, then
+// the body is not collected (callers pass a collecting lambda).
+long wh_exchange(const ApiOptions & o, bool post, const std::string & path,
+                 const std::vector<std::pair<std::string, std::string>> & headers,
+                 const std::string & body, const ChunkFn & on_chunk,
+                 std::string & err, WinHttpAbort & abort,
+                 const std::atomic<bool> & cancelled) {
+    err.clear();
+    const bool https = o.scheme == "https";
+    const int port = o.port > 0 ? o.port : (https ? 443 : 80);
+
+    HINTERNET session = open_winhttp_session();
+    if (!session) {
+        err = "WinHttpOpen failed";
+        return 0;
+    }
+    WinHttpSetTimeouts(session, 10000, 10000, 120000, 1800000);
+    HINTERNET conn = WinHttpConnect(session, u8w(o.host).c_str(),
+                                    (INTERNET_PORT) port, 0);
+    if (!conn) {
+        err = "connect setup failed";
+        WinHttpCloseHandle(session);
+        return 0;
+    }
+    HINTERNET req = WinHttpOpenRequest(
+        conn, post ? L"POST" : L"GET", u8w(path).c_str(), nullptr,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+        https ? WINHTTP_FLAG_SECURE : 0);
+    if (!req) {
+        err = "request setup failed";
+        WinHttpCloseHandle(conn);
+        WinHttpCloseHandle(session);
+        return 0;
+    }
+    {
+        std::lock_guard<std::mutex> lock(abort.mu);
+        abort.req = req;
+    }
+    long status = 0;
+    bool aborted_by_cancel = false;
+    auto finish = [&]() {
+        {
+            std::lock_guard<std::mutex> lock(abort.mu);
+            if (abort.req == req) {
+                abort.req = nullptr;
+                WinHttpCloseHandle(req);
+            } else {
+                aborted_by_cancel = true; // cancel() already closed it
+            }
+        }
+        WinHttpCloseHandle(conn);
+        WinHttpCloseHandle(session);
+    };
+
+    std::wstring hdr;
+    for (const auto & kv : headers) {
+        hdr += u8w(kv.first) + L": " + u8w(kv.second) + L"\r\n";
+    }
+    if (cancelled.load()) {
+        finish();
+        err = "cancelled";
+        return 0;
+    }
+    LPVOID body_ptr = body.empty() ? WINHTTP_NO_REQUEST_DATA
+                                   : const_cast<char *>(body.data());
+    const DWORD body_len = (DWORD) body.size();
+    if (!WinHttpSendRequest(req, hdr.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdr.c_str(),
+                            (DWORD) hdr.size(), body_ptr, body_len, body_len, 0)) {
+        const DWORD code = GetLastError();
+        finish();
+        err = cancelled.load() ? "cancelled"
+                               : "send failed, err " + std::to_string(code);
+        return 0;
+    }
+    if (!WinHttpReceiveResponse(req, nullptr)) {
+        const DWORD code = GetLastError();
+        finish();
+        err = cancelled.load() ? "cancelled"
+                               : "receive failed, err " + std::to_string(code);
+        return 0;
+    }
+    status = query_status(req);
+    std::vector<char> buf(64 * 1024);
+    while (true) {
+        DWORD avail = 0;
+        if (!WinHttpQueryDataAvailable(req, &avail) || avail == 0) break;
+        DWORD want = std::min<DWORD>(avail, (DWORD) buf.size());
+        DWORD got = 0;
+        if (!WinHttpReadData(req, buf.data(), want, &got) || got == 0) break;
+        if (on_chunk && !on_chunk(buf.data(), got)) break;
+    }
+    finish();
+    if (aborted_by_cancel || cancelled.load()) {
+        err = "cancelled";
+        return 0;
+    }
+    return status;
+}
+
+std::string trim_slashes_end(std::string s) {
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    return s;
+}
+
+} // namespace
+
 // ---------------------------------------------------------------------------
-// llama-server API client (cpp-httplib)
+// Chat API client: llama-server (plain http, cpp-httplib) and remote
+// OpenAI/Anthropic compatible APIs (https via WinHTTP, bearer/x-api-key auth)
 // ---------------------------------------------------------------------------
+
+bool parse_base_url(const std::string & url, ApiOptions & out) {
+    std::string rest;
+    if (url.rfind("https://", 0) == 0) {
+        out.scheme = "https";
+        rest = url.substr(8);
+    } else if (url.rfind("http://", 0) == 0) {
+        out.scheme = "http";
+        rest = url.substr(7);
+    } else {
+        return false;
+    }
+    const size_t slash = rest.find('/');
+    std::string hostport = slash == std::string::npos ? rest : rest.substr(0, slash);
+    std::string path = slash == std::string::npos ? std::string() : rest.substr(slash);
+    out.port = 0;
+    const size_t colon = hostport.rfind(':');
+    if (colon != std::string::npos && hostport.find(']') == std::string::npos) {
+        out.port = atoi(hostport.c_str() + colon + 1);
+        hostport = hostport.substr(0, colon);
+    }
+    if (hostport.empty()) return false;
+    out.host = hostport;
+    out.base_path = trim_slashes_end(path);
+    return true;
+}
 
 struct ApiClient::Impl {
-    httplib::Client cli;
-    std::string protocol;
+    ApiOptions opt;
+    bool tls = false;
+    std::unique_ptr<httplib::Client> cli; // plain-http transport only
     std::atomic<bool> cancel_requested{false};
+    WinHttpAbort abort;
 
-    Impl(const std::string & host, int port, const std::string & protocol)
-        : cli(host, port), protocol(protocol) {
-        cli.set_connection_timeout(std::chrono::seconds(10));
-        // generous read timeout: prompt processing of a long context on CPU
-        // can take minutes before the first token is streamed
-        cli.set_read_timeout(std::chrono::seconds(1800));
-        cli.set_write_timeout(std::chrono::seconds(120));
-        // Streaming responses may leave a stale keep-alive socket under load;
-        // a fresh local connection per request is cheap and much more robust.
-        cli.set_keep_alive(false);
+    explicit Impl(const ApiOptions & o) : opt(o) {
+        tls = opt.scheme == "https";
+        if (!tls) {
+            cli = std::make_unique<httplib::Client>(
+                opt.host, opt.port > 0 ? opt.port : 80);
+            cli->set_connection_timeout(std::chrono::seconds(10));
+            // generous read timeout: prompt processing of a long context on CPU
+            // can take minutes before the first token is streamed
+            cli->set_read_timeout(std::chrono::seconds(1800));
+            cli->set_write_timeout(std::chrono::seconds(120));
+            // Streaming responses may leave a stale keep-alive socket under load;
+            // a fresh connection per request is cheap and much more robust.
+            cli->set_keep_alive(false);
+            httplib::Headers dh;
+            for (const auto & kv : auth_headers()) dh.emplace(kv.first, kv.second);
+            if (!dh.empty()) cli->set_default_headers(dh);
+        }
+    }
+
+    std::vector<std::pair<std::string, std::string>> auth_headers() const {
+        std::vector<std::pair<std::string, std::string>> h;
+        if (!opt.api_key.empty()) {
+            if (opt.protocol == "anthropic") {
+                h.emplace_back("x-api-key", opt.api_key);
+            } else {
+                h.emplace_back("Authorization", "Bearer " + opt.api_key);
+            }
+        }
+        if (opt.protocol == "anthropic") {
+            h.emplace_back("anthropic-version", "2023-06-01");
+        }
+        return h;
+    }
+
+    // API root: "/v1" by default (historical), "/" means no prefix.
+    std::string root() const {
+        if (opt.base_path.empty()) return "/v1";
+        if (opt.base_path == "/") return "";
+        std::string p = trim_slashes_end(opt.base_path);
+        if (p.empty() || p[0] != '/') p = "/" + p;
+        return p;
+    }
+
+    // GET returning status (0 on transport error) and body.
+    long get(const std::string & path, std::string & body) {
+        body.clear();
+        if (tls) {
+            std::string err;
+            std::atomic<bool> never{false};
+            return wh_exchange(opt, false, path, auth_headers(), "",
+                               [&](const char * d, size_t n) {
+                                   if (body.size() < (1u << 20)) body.append(d, n);
+                                   return true;
+                               },
+                               err, abort, never);
+        }
+        auto res = cli->Get(path);
+        if (!res) return 0;
+        body = res->body;
+        return res->status;
     }
 };
 
-ApiClient::ApiClient(const std::string & host, int port, const std::string & protocol)
-    : impl_(std::make_unique<Impl>(host, port, protocol)) {}
+ApiClient::ApiClient(const std::string & host, int port, const std::string & protocol) {
+    ApiOptions o;
+    o.host = host;
+    o.port = port;
+    o.protocol = protocol;
+    impl_ = std::make_unique<Impl>(o);
+}
+
+ApiClient::ApiClient(const ApiOptions & options)
+    : impl_(std::make_unique<Impl>(options)) {}
 
 ApiClient::~ApiClient() = default;
 
 void ApiClient::cancel() {
     impl_->cancel_requested.store(true);
-    impl_->cli.stop();
+    if (impl_->cli) {
+        impl_->cli->stop();
+    }
+    std::lock_guard<std::mutex> lock(impl_->abort.mu);
+    if (impl_->abort.req) {
+        WinHttpCloseHandle(impl_->abort.req);
+        impl_->abort.req = nullptr;
+    }
 }
 
 bool ApiClient::health() {
-    auto res = impl_->cli.Get("/health");
-    return (res && res->status == 200) || !get_models().empty();
+    std::string body;
+    if (impl_->opt.remote) {
+        // third-party APIs have no /health; an authenticated model listing is
+        // the cheapest "reachable and key accepted" probe
+        const long st = impl_->get(impl_->root() + "/models", body);
+        return st >= 200 && st < 300;
+    }
+    const long st = impl_->get("/health", body);
+    return st == 200 || !get_models().empty();
 }
 
 std::vector<std::string> ApiClient::get_models() {
-    auto res = impl_->cli.Get("/v1/models");
-    if (!res || res->status != 200) {
+    std::string body;
+    const long st = impl_->get(impl_->root() + "/models", body);
+    if (st != 200) {
         return {};
     }
-    nlohmann::json j = nlohmann::json::parse(res->body, nullptr, false);
+    nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
     if (j.is_discarded() || !j.contains("data") || !j["data"].is_array()) {
         return {};
     }
@@ -68,9 +293,12 @@ std::vector<std::string> ApiClient::get_models() {
 }
 
 int ApiClient::get_n_ctx() {
-    auto res = impl_->cli.Get("/props");
-    if (res && res->status == 200) {
-        nlohmann::json j = nlohmann::json::parse(res->body, nullptr, false);
+    if (impl_->opt.remote) {
+        return 0; // remote context comes from configuration, not a probe
+    }
+    std::string body;
+    if (impl_->get("/props", body) == 200) {
+        nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
         if (!j.is_discarded()) {
             auto settings = j.find("default_generation_settings");
             if (settings != j.end() && settings->is_object()) {
@@ -81,9 +309,9 @@ int ApiClient::get_n_ctx() {
             }
         }
     }
-    auto res_models = impl_->cli.Get("/v1/models");
-    if (res_models && res_models->status == 200) {
-        nlohmann::json models_json = nlohmann::json::parse(res_models->body, nullptr, false);
+    std::string models_body;
+    if (impl_->get(impl_->root() + "/models", models_body) == 200) {
+        nlohmann::json models_json = nlohmann::json::parse(models_body, nullptr, false);
         if (!models_json.is_discarded() && models_json.contains("data") && models_json["data"].is_array()) {
             for (const auto & model : models_json["data"]) {
                 if (model.contains("meta") && model["meta"].is_object()) {
@@ -100,9 +328,12 @@ int ApiClient::get_n_ctx() {
 
 ServerCaps ApiClient::get_caps() {
     ServerCaps c;
-    auto res = impl_->cli.Get("/props");
-    if (res && res->status == 200) {
-        nlohmann::json j = nlohmann::json::parse(res->body, nullptr, false);
+    if (impl_->opt.remote) {
+        return c; // nothing to probe on a third-party API
+    }
+    std::string body;
+    if (impl_->get("/props", body) == 200) {
+        nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
         if (!j.is_discarded()) {
             auto s = j.find("default_generation_settings");
             if (s != j.end() && s->is_object()) {
@@ -183,19 +414,34 @@ long ApiClient::messages(const std::string & body, const ChunkFn & on_chunk,
         saw_sse = false;
         err_body.clear();
         err.clear();
-        const char * path = impl_->protocol == "anthropic" ? "/v1/messages" : "/v1/chat/completions";
-        httplib::Headers headers{{"Accept", "text/event-stream"}};
-        if (impl_->protocol == "anthropic") {
-            headers.emplace("anthropic-version", "2023-06-01");
+        const bool anthropic = impl_->opt.protocol == "anthropic";
+        const std::string path =
+            impl_->root() + (anthropic ? "/messages" : "/chat/completions");
+
+        long status = 0;
+        std::string transport_err;
+        if (impl_->tls) {
+            auto headers = impl_->auth_headers();
+            headers.emplace_back("Content-Type", "application/json");
+            headers.emplace_back("Accept", "text/event-stream");
+            status = wh_exchange(impl_->opt, true, path, headers, body, receiver,
+                                 transport_err, impl_->abort,
+                                 impl_->cancel_requested);
+        } else {
+            httplib::Headers headers{{"Accept", "text/event-stream"}};
+            auto res = impl_->cli->Post(path, headers, body, "application/json",
+                                        receiver);
+            if (res) {
+                status = res->status;
+            } else {
+                transport_err = httplib::to_string(res.error());
+            }
         }
-        auto res = impl_->cli.Post(path, headers,
-                                   body, "application/json", receiver);
         if (impl_->cancel_requested.load()) {
             err = "cancelled";
             return 0;
         }
-        if (res) {
-            const long status = res->status;
+        if (status > 0) {
             const bool retryable = status == 429 || status == 500 || status == 502 ||
                                    status == 503 || status == 504;
             if (retryable && !saw_sse && attempt < 2) {
@@ -205,11 +451,7 @@ long ApiClient::messages(const std::string & body, const ChunkFn & on_chunk,
             }
             return status;
         }
-        err = httplib::to_string(res.error());
-        if (impl_->cancel_requested.load()) {
-            err = "cancelled";
-            return 0;
-        }
+        err = transport_err;
         if (got_any) {
             break; // never replay a half-streamed response
         }

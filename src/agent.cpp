@@ -32,7 +32,7 @@ Agent::Agent(AgentConfig c, context::Manager * external_context)
       todos(ctx_->todos()) {
     tool_ctx_.checkpoint = &checkpoint_;
     tool_ctx_.tool_policy = cfg.tool_policy;
-    api_ = std::make_unique<ApiClient>(cfg.host, cfg.port, cfg.protocol);
+    api_ = std::make_unique<ApiClient>(api_options_for(cfg));
     default_observer_ = std::make_unique<PlainObserver>();
     observer = default_observer_.get();
     sys_prompt = base_system_prompt(workspace_);
@@ -402,8 +402,11 @@ bool Agent::undo_last(std::string & message) {
 }
 
 bool Agent::warmup() {
+    if (cfg.remote_api) {
+        return true; // no local prompt cache to prefill on a third-party API
+    }
     try {
-        ApiClient local(cfg.host, cfg.port, cfg.protocol);
+        ApiClient local(api_options_for(cfg));
         nlohmann::json payload;
         std::string sys = sys_prompt;
         if (cfg.protocol == "anthropic") {

@@ -23,6 +23,10 @@
 start(task)
     let sid = host_call("submission_id")
     env_set("sid", sid)
+    if !host_call("duel_wait_deps", "{{AGENT}}")
+        log("{{AGENT}}: dependency wait stopped")
+        return "{{AGENT}} stopped"
+    end
     let briefing = task
 
     func ask(prompt)
@@ -54,7 +58,7 @@ start(task)
         if tool == ""
             return ""
         end
-        return " For browser/web deliverables (HTML/JS pages), you MUST run the provided bounded smoke check on the deliverable file: node \"" + tool + "\" \"<absolute path or file:// URL of the deliverable>\". It opens headless Edge, clicks the primary visible button (or presses Enter/Space), returns JSON with exceptions/console messages/canvas_blank and a perf block (loadMs, fps, worstGapMs, longTasks, longTaskMs, jsHeapMB, renderBytes). Treat ok:false, any page exception, console error, canvas_blank, performance_low_fps, performance_frame_stall or performance_slow_load as a failure to fix; include the JSON result (keep the perf numbers) in your evidence. Measure load/fps before and after your changes: do not trade away smoothness or add redundant/hidden/noisy geometry that lowers fps or increases load/long-task cost without user-visible benefit. For read-only evaluation of a deliverable, extract/copy it to a temp file under %TEMP% before running the smoke check. Use this provided tool instead of building your own browser/CDP/jsdom/playwright harness or installing npm packages."
+        return " For browser/web deliverables (HTML/JS pages), you MUST run the provided bounded smoke check on the deliverable file: node \"" + tool + "\" \"<absolute path of the deliverable>\". It serves the project over loopback http and enables software WebGL so 3D/three.js pages render in headless Edge; it clicks the primary visible button (or presses Enter/Space), exercises drag/wheel/movement input, and returns JSON with ok, perf (loadMs, fps, worstGapMs, longTasks, jsHeapMB, renderBytes, softwareGl), glInfo, failures, features, failedRequests, exceptions/console, initial/after. Treat ok:false or any listed failure (page_exception, page_error_event, console_errors, resource_load_failed, feature_probe_failed, canvas_blank, performance_* on non-software GL) as a failure to fix; include the JSON result (keep perf/failure/feature fields) in your evidence. tests/features.json is auto-checked when present; add probes for every user-visible feature you add. softwareGl means headless fps numbers are software-rendered baseline evidence, not GPU thresholds; still record them and compare against the prior/mainline numbers and your fast complexity budget. Do not trade away smoothness or add hidden/redundant/noisy geometry without user-visible benefit. For read-only evaluation, copy the deliverable tree to %TEMP% before running. Use this provided tool instead of building your own browser/CDP/jsdom/playwright harness or installing npm packages."
     end
 
     func shot_hint()
@@ -62,11 +66,11 @@ start(task)
         if tool == ""
             return ""
         end
-        return " Visual/rendered observation helper: node \"" + tool + "\" \"<deliverable file or URL>\" \"<output .png path under %TEMP% or .turbo-agent/dev/{{AGENT}}/>\" then inspect the PNG. If a view_image tool is available to you, look at the image itself and judge the actual rendered result (composition, framing of the complete primary subject with margin, clarity, correctness of depicted elements, floating debris/noise, visual regressions) against USER_GOAL / VERIFICATION_PLAN / EXCELLENCE_BAR; if no image-viewing tool is available (text-only model), do NOT claim you visually inspected it: use web_shot's objective metrics (fgCoveragePct, topEdgeFgPct, smallIslands, largestComponentPct, colorBuckets) only as supporting numbers, explicitly mark semantic visual review as pending visual-gate review, and be conservative about unverified visual/camera/particle changes. Whenever VERIFICATION_PLAN requires visual observation (and for any visual/aesthetic/rendered/UI/scene deliverable), you MUST capture and actually view renders before and after changes as required, and never claim visual quality from code/tests alone; put temporary images only in %TEMP% or the agent's ignored directory and clean up repo/worktree artifacts."
+        return " Visual/rendered observation helper: node \"" + tool + "\" \"<deliverable file or URL>\" \"<output .png path under %TEMP% or .turbo-agent/dev/{{AGENT}}/>\" then inspect the PNG. It serves local files over loopback http and enables software WebGL so three.js/3D scenes render headlessly, and prints JSON with path, bytes, glInfo, pageErrors and objective composition metrics (width, height, fgCoveragePct, topEdgeFgPct, smallIslands, largestComponentPct, colorBuckets). If a view_image tool is available (vision-capable model), look at the image itself and judge the actual rendered result (composition, framing of the complete primary subject with margin, clarity, correctness of depicted elements, floating debris/noise, visual regressions) against USER_GOAL / VERIFICATION_PLAN / EXCELLENCE_BAR. If no image-viewing tool is available (text-only model), do NOT claim you visually inspected it: record the PNG path, glInfo and metrics, explicitly mark semantic visual review as pending/unverified, and use the metrics as objective regression evidence (blank/near-empty render, top-edge cropping, small-islands clutter explosion, color/largest-component collapse). Whenever VERIFICATION_PLAN requires visual observation (and for any visual/aesthetic/rendered/UI/scene deliverable), you MUST capture renders before and after changes; put temporary images only in %TEMP% or the agent's ignored directory and clean up repo/worktree artifacts."
     end
 
     func test_hint()
-        return " FAST TEST SUITE PROTOCOL (required for every task; if the user task/requirements specify their own test plan, test command, or test location, honor those first and still provide tests/run.cmd as a thin adapter that runs the user's required test command/tests unless the user explicitly forbids extra files, adding internal modular cases under tests/ where compatible): maintain tracked modular test cases under worktree/repo directory tests/ with entry tests/run.cmd. Run from the worktree root with: cmd /d /c tests/run.cmd. tests/run.cmd must execute ALL active modular cases/groups (including any user-required test command via adapter), print concise per-case PASS/FAIL lines and a summary, exit 0 only if every case passes, and stay fast, deterministic, and local (no network or package installs; use runtimes already available). Tests must directly call the implementation's functions/interfaces/exported logic or programmatic API; do NOT use screenshots, simulated mouse clicks, or browser automation as the fast-test mechanism. Evolve the suite each iteration: create modular cases for new/changed behavior, adjust cases whose contracts changed, remove cases for removed/obsolete behavior, add focused regression cases for every fixed bug, and never delete or weaken failing tests to fake a pass. tests/ files are auxiliary tracked files and must not break TASK deliverable constraints (for example a required single self-contained deliverable file must stay single and self-contained). Tests must not leave artifacts in the repo/worktree (use %TEMP% and clean up). Tests must be line-ending agnostic: when reading source/deliverable text, strip or normalize carriage returns before matching (for example, normalize CRLF to LF) so the suite passes both in the worktree and in a fresh checkout/archive on Windows. For interactive/visual/simulation deliverables, also add a fast deterministic performance/complexity budget case where applicable (e.g., generation/update time, active entity/mesh/element counts, per-frame work, caps against redundant/hidden geometry): pick thresholds appropriate to this task and fail when the budget regresses; avoid noisy low-value clutter and hidden/duplicate data that inflate cost. The full suite must pass before finishing and before merge."
+        return " FAST TEST SUITE PROTOCOL (required for every task; if the user task/requirements specify their own test plan, test command, or test location, honor those first and still provide tests/run.cmd as a thin adapter that runs the user's required test command/tests unless the user explicitly forbids extra files, adding internal modular cases under tests/ where compatible): maintain tracked modular test cases under worktree/repo directory tests/ with entry tests/run.cmd. Run from the worktree root with: cmd /d /c tests/run.cmd. tests/run.cmd must execute ALL active modular cases/groups (including any user-required test command via adapter), print concise per-case PASS/FAIL lines and a summary, exit 0 only if every case passes, and stay fast, deterministic, and local (no network or package installs; use runtimes already available). Tests must directly call the implementation's functions/interfaces/exported logic or programmatic API; do NOT use screenshots, simulated mouse clicks, or browser automation as the fast-test mechanism. Evolve the suite each iteration: create modular cases for new/changed behavior, adjust cases whose contracts changed, remove cases for removed/obsolete behavior, add focused regression cases for every fixed bug, and never delete or weaken failing tests to fake a pass. tests/ files are auxiliary tracked files and must not break TASK deliverable constraints (for example a required single self-contained deliverable file must stay single and self-contained). Tests must not leave artifacts in the repo/worktree (use %TEMP% and clean up). Tests must be line-ending agnostic: when reading source/deliverable text, strip or normalize carriage returns before matching (for example, normalize CRLF to LF) so the suite passes both in the worktree and in a fresh checkout/archive on Windows. For interactive/visual/simulation deliverables, also add a fast deterministic performance/complexity budget case where applicable (e.g., generation/update time, active entity/mesh/element counts, per-frame work, caps against redundant/hidden geometry): pick thresholds appropriate to this task and fail when the budget regresses; avoid noisy low-value clutter and hidden/duplicate data that inflate cost. The full suite must pass before finishing and before merge. Browser/UI deliverables must ALSO maintain the carried-forward feature manifest tests/features.json: a JSON array (or {\"features\":[...]}) of {id, desc, probe} entries where probe is a JavaScript expression evaluated in the rendered page by web_smoke.cjs that is truthy while that user-visible feature exists and works (controls, modes, interaction, scene elements, overlays, state). Add probes for every user-visible capability you add; never delete, retire or weaken an active probe to make a gate pass (retired:true only for a feature intentionally removed by user requirements). The full manifest must pass (feature_probe_failed is a failure); merges must union both sides' manifests."
     end
 
     func extract_between(text, start_marker, end_marker)
@@ -216,7 +220,7 @@ start(task)
             "- Do not run git reset, git checkout, git restore, git clean, or git stash on your worktree; keep your edits. Do not repeat identical tool commands whose output was unhelpful; switch approach.\n" +
             "- " + round_goal +
             "- Every enabled developer targets the same user-visible deliverable and acceptance criteria; do not replace the deliverable with a test harness, a partial fallback, or a different product. Honor every explicit constraint in TASK (for example a single HTML file). The required tracked fast test suite lives under worktree/repo tests/ with entry tests/run.cmd as auxiliary files; the shipped deliverable itself must still satisfy TASK constraints (for example remain a single self-contained HTML file). Do not create other extra files/directories (browser profiles, node_modules, logs, temp scripts) in the worktree/repo root; keep any temporary artifacts ONLY in system temp (%TEMP%) or .turbo-agent/dev/{{AGENT}}/ (ignored) and clean them up; tests must not leave artifacts in the worktree.\n" +
-            "- Before finishing: (1) create/update/remove modular fast test cases under tests/ as required for this iteration (cover new/changed functionality, adjust changed contracts, add regression cases for fixed bugs, remove obsolete cases); (2) run the full fast suite from the worktree root with cmd /d /c tests/run.cmd and ensure it exists and passes with exit code 0; (3) for browser/HTML deliverables run the provided web_smoke check and ensure ok:true with no exception/console/canvas_blank and with recorded perf metrics; (4) run one bounded actual acceptance/primary-flow check appropriate to the deliverable and fix failures; (5) measure runtime cost/complexity and visual clarity: keep the composition clean (remove noisy low-value clutter, hidden/duplicate geometry, or excessive elements) and preserve or improve load/fps/stall/heap metrics vs the baseline, covering the budget with a fast performance/complexity test; (6) if VERIFICATION_PLAN requires visual observation (or the deliverable is visual/aesthetic/rendered/UI/scene), capture the actual rendered image with web_shot and inspect it with view_image against USER_GOAL/EXCELLENCE_BAR and the prior render—fix visible defects, wrong elements, clutter or regressions before finishing. Your final output is the iteration completion report used by the shared evaluator: it MUST include TEST_EVIDENCE, SMOKE_EVIDENCE, PERF_EVIDENCE and VISUAL_EVIDENCE; do not omit them." + test_hint() + smoke_hint() + shot_hint() + " Do not build a large harness; if tooling fails, use a simpler bounded check. A fatal bug, crash, broken primary flow, runtime exception, missing/failing test suite or smoke check, performance regression, visible wrong/messy rendering, or requirement violation is not acceptable.\n" +
+            "- Before finishing: (1) create/update/remove modular fast test cases under tests/ as required for this iteration (cover new/changed functionality, adjust changed contracts, add regression cases for fixed bugs, remove obsolete cases); (2) run the full fast suite from the worktree root with cmd /d /c tests/run.cmd and ensure it exists and passes with exit code 0; (3) for browser/HTML deliverables run the provided web_smoke check and ensure ok:true with no exception/console/canvas_blank and with recorded perf metrics; (4) run one bounded actual acceptance/primary-flow check appropriate to the deliverable and fix failures; (5) measure runtime cost/complexity and visual clarity: keep the composition clean (remove noisy low-value clutter, hidden/duplicate geometry, or excessive elements) and preserve or improve load/fps/stall/heap metrics vs the baseline, covering the budget with a fast performance/complexity test; (6) if VERIFICATION_PLAN requires visual observation (or the deliverable is visual/aesthetic/rendered/UI/scene), capture the actual rendered image with web_shot before and after changes; if view_image is available inspect it against USER_GOAL/EXCELLENCE_BAR and the prior render and fix visible defects/wrong elements/clutter/regressions; if the model has no vision, record the PNG path plus glInfo and objective metrics (fgCoveragePct, topEdgeFgPct, smallIslands, largestComponentPct, colorBuckets, bytes) and report semantic visual review as pending/unverified rather than claiming you looked. Your final output is the iteration completion report used by the shared evaluator: it MUST include TEST_EVIDENCE, SMOKE_EVIDENCE, PERF_EVIDENCE and VISUAL_EVIDENCE; do not omit them." + test_hint() + smoke_hint() + shot_hint() + " Do not build a large harness; if tooling fails, use a simpler bounded check. A fatal bug, crash, broken primary flow, runtime exception, missing/failing test suite or smoke check, performance regression, visible wrong/messy rendering, or requirement violation is not acceptable.\n" +
             "- The host commits your worktree when you finish; do not rely on git commit. The host also runs tests/run.cmd as an iteration gate; if it fails you will get one bounded repair turn, and a still-failing suite blocks this iteration from mainline/pair review. Stop when your implementation and fast test suite are complete and passing.\n" +
             "- A no-op iteration is invalid: you must actually edit the deliverable (and tests when needed) to deliver substantive, goal-driven improvements; do not finish with only an analysis note, findings, or explanations. If no files changed, the host will request one bounded implementation turn and skip the iteration if still unchanged.\n" +
             "\nOUTPUT: concise summary of the substantial improvements and checks, including test-suite changes (created/adjusted/removed cases); include GOAL_PROGRESS=<which USER_GOAL gaps you judged and how this iteration closes them>; MODULE_MAP=<modules/sections + public interfaces/extension points + changes>; TEST_EVIDENCE=<full fast test suite command => observed result>; SMOKE_EVIDENCE=<web_smoke JSON result or PASS/FAIL, or N/A if non-web>; PERF_EVIDENCE=<measured load/fps/stall/long-task/heap or generation/complexity budgets before vs after, and the fast budget test result>; VISUAL_EVIDENCE=<actual screenshot path + what you observed with view_image and how it compares to USER_GOAL/EXCELLENCE_BAR and the prior render, or N/A if VERIFICATION_PLAN does not require visual observation>; final line IMPL_DONE. This final message is your iteration completion report and shared evaluators will rely on the test/smoke/perf evidence you include."
@@ -242,12 +246,12 @@ start(task)
             "\n- YOUR implementation worktree (read-only source): " + own_ws + " (branch ta/duel/{{AGENT}}).\n" +
             "\nREPORTS:\nREPORT_SELF_RELATIVE_TO_MAINLINE:\n" + clip(report_self, 20000) +
             "\n\nREPORT_MAINLINE_RELATIVE_TO_SELF:\n" + clip(report_target, 20000) + prior + "\n" +
-            "\nGOAL: Produce ONE mainline deliverable in the staging worktree that is a clearly stronger VERSION than both your current own implementation and the previous mainline against USER_GOAL/USER_REQUIREMENTS. Bring ALL compatible substantial strengths and new user-visible features from YOUR implementation into mainline (not just tiny bugfix patches), remove/fix mainline weaknesses, and preserve existing mainline features. Do not create a partial fallback or replace the deliverable with a test harness; the required fast test suite under tests/ is auxiliary and must be merged and maintained too.\n" +
+            "\nGOAL: Produce ONE mainline deliverable in the staging worktree that is a clearly stronger VERSION than both your current own implementation and the previous mainline against USER_GOAL/USER_REQUIREMENTS, combining all active features/tests from mainline and your candidate (feature manifest union). Bring ALL compatible substantial strengths and new user-visible features from YOUR implementation into mainline (not just tiny bugfix patches), remove/fix mainline weaknesses, and preserve existing mainline features. Do not create a partial fallback or replace the deliverable with a test harness; the required fast test suite under tests/ is auxiliary and must be merged and maintained too.\n" +
             "\nRULES:\n" +
             "- Edit intended deliverable files AND the tests/ fast test suite in the staging worktree; remove temp/log/screenshot artifacts; do not create other extra files/directories (browser profiles, node_modules, logs, temp scripts) inside any repository/worktree; keep temporary artifacts ONLY in system temp (%TEMP%) or .turbo-agent/dev/{{AGENT}}/ and clean them up; tests must not leave artifacts in the staging worktree; do not run git commit (the host commits).\n" +
-            "- Fast test suite merge and gate (required): combine BOTH sides' test suites under tests/ in the staging worktree - keep all valid mainline cases, bring in all valid cases from YOUR implementation, update cases whose interfaces/contracts changed, remove only truly obsolete cases, and add regression cases for merged fixes. Keep the suite modular by functionality; tests must call implementation functions/interfaces/exported logic directly (no screenshots, simulated clicks, or browser automation) and stay fast/deterministic/local. Run the FULL suite from the staging worktree root: cmd /d /c tests/run.cmd. It must exist and exit 0; if any case fails, fix the implementation/tests and re-run, and if you cannot make the full suite pass answer MERGE=FAILED." + test_hint() + "\n" +
+            "- Fast test suite merge and gate (required): combine BOTH sides' test suites and tests/features.json manifests under tests/ in the staging worktree - keep all valid mainline cases, bring in all valid cases from YOUR implementation, union every active feature probe from mainline and your candidate (never drop or weaken an active probe), update cases whose interfaces/contracts changed, remove only truly obsolete cases, and add regression cases for merged fixes. Keep the suite modular by functionality; tests must call implementation functions/interfaces/exported logic directly (no screenshots, simulated clicks, or browser automation) and stay fast/deterministic/local. Run the FULL suite from the staging worktree root: cmd /d /c tests/run.cmd. It must exist and exit 0; if any case fails, fix the implementation/tests and re-run, and if you cannot make the full suite pass answer MERGE=FAILED." + test_hint() + "\n" +
             "- Keep the remaining checks bounded and finish promptly: inspect the merged code, run an appropriate syntax/parse check, and run one primary-flow smoke check appropriate to the deliverable." + smoke_hint() + " Do NOT build your own DOM/CDP/jsdom/playwright harnesses, do not install npm packages, and do not loop on UI test tooling. You MUST run the provided smoke check on the staged deliverable before answering MERGE=SUCCESS; if it reports ok:false or any exception/console error/canvas_blank, fix the defect and re-run, and if you cannot fix it answer MERGE=FAILED.\n" +
-            "- Runtime performance and visual/experiential clarity preservation (when relevant): compare the smoke perf metrics (loadMs, fps, worstGapMs, longTasks, jsHeapMB, renderBytes) and complexity/element counts on the base vs the merged staging deliverable; remove or avoid hidden/duplicate/redundant geometry and noisy low-value clutter. Do not answer MERGE=SUCCESS if the merged result measurably degrades smoothness/load or becomes visibly messier than both inputs for the same user-visible features; optimize/simplify or answer MERGE=FAILED. Include the measured perf numbers in MERGE_EVIDENCE. When VERIFICATION_PLAN requires visual observation (or the deliverable is visual/aesthetic/rendered/UI/scene), capture and actually inspect renders of the base and merged staging deliverable with the provided web_shot helper and view_image; the merged result must be visually correct and at least as clean/impressive as both inputs - if it adds messy/wrong/cluttered elements or regresses, fix them or answer MERGE=FAILED; include screenshot paths and concrete observations in VISUAL_EVIDENCE.\n" + shot_hint() +
+            "- Runtime performance and visual/experiential clarity preservation (when relevant): compare the smoke perf metrics (loadMs, fps, worstGapMs, longTasks, jsHeapMB, renderBytes) and complexity/element counts on the base vs the merged staging deliverable; remove or avoid hidden/duplicate/redundant geometry and noisy low-value clutter. Do not answer MERGE=SUCCESS if the merged result measurably degrades smoothness/load or becomes visibly messier than both inputs for the same user-visible features; optimize/simplify or answer MERGE=FAILED. Include the measured perf numbers in MERGE_EVIDENCE. When VERIFICATION_PLAN requires visual observation (or the deliverable is visual/aesthetic/rendered/UI/scene), capture renders of the base and merged staging deliverable with the provided web_shot helper (which enables software WebGL for 3D pages); with vision inspect them with view_image, and without vision record the PNG paths + glInfo + objective metrics (fgCoveragePct, topEdgeFgPct, smallIslands, largestComponentPct, colorBuckets, bytes) and mark semantic review pending/unverified. The merged result must not regress the measured render metrics/composition or feature probes versus both inputs; if it adds messy/wrong/cluttered elements, loses features, or regresses, fix them or answer MERGE=FAILED; include screenshot paths and concrete observations/metrics in VISUAL_EVIDENCE.\n" + shot_hint() +
             "- A fatal bug (crash, initialization failure, broken core loop, runtime page exception, console error, blank primary rendering, missing/failing fast test suite, hard requirement violation) must be fixed before success. If you make no real improvement over the current mainline (the staging deliverable is identical to current mainline or only trivially different), answer MERGE=FAILED - never claim SUCCESS without an actual improved change. If the implementations are too different or you cannot achieve a correct version that is at least as good as your own implementation in every user-visible aspect and better overall, do NOT force a broken merge: answer MERGE=FAILED. Only answer MERGE=SUCCESS when the staged deliverable is actually changed, complete, preserves goal requirements, the merged fast test suite exists and fully passes, there are no fatal bugs, and the smoke check passes. The host independently runs tests/run.cmd on the staged tree and rejects the merge if it is missing or failing.\n" +
             "\nOUTPUT: MERGE_EVIDENCE=<fast test suite files/cases/command/result; smoke check JSON result; other checks/summary>; final line exactly MERGE=SUCCESS or MERGE=FAILED."
         let mout = ask(prompt)
@@ -266,7 +270,18 @@ start(task)
             log("{{AGENT}}: mainline merge rejected: fast test suite missing/failing on staged tree: " + clip(mt["output"], 600))
             return 0
         end
-        log("{{AGENT}}: staged fast test suite passed")
+        let ms = host_call("project_run_smoke", "@synthesis")
+        if !ms["ok"]
+            log("{{AGENT}}: mainline merge rejected: post-merge smoke/feature gate failed on staged tree: " + clip(ms["output"], 600))
+            return 0
+        end
+        let fc_main = host_call("project_features_check", "@synthesis", "mainline")
+        let fc_self = host_call("project_features_check", "@synthesis", "{{AGENT}}")
+        if !fc_main["ok"] || !fc_self["ok"]
+            log("{{AGENT}}: mainline merge rejected: carried-forward features missing: " + clip(fc_main["missing"], 250) + " " + clip(fc_self["missing"], 250))
+            return 0
+        end
+        log("{{AGENT}}: staged fast test suite and smoke/feature gates passed")
         let sc = host_call("project_synthesis_commit", prep["before"], round, "dev {{AGENT}} merge round " + round)
         if !sc["ok"]
             log("{{AGENT}}: mainline merge commit failed: " + clip(sc["error"], 200))
@@ -286,8 +301,9 @@ start(task)
         log("{{AGENT}}: mainline absent; checking fast test suite before adopting own implementation as first mainline")
         let adopted0 = 0
         let t0 = host_call("project_run_tests", "{{AGENT}}")
-        if !t0["ok"]
-            log("{{AGENT}}: initial mainline adopt blocked: fast test suite missing/failing: " + clip(t0["output"], 400))
+        let s0 = host_call("project_run_smoke", "{{AGENT}}")
+        if !t0["ok"] || !s0["ok"]
+            log("{{AGENT}}: initial mainline adopt blocked: tests=" + t0["ok"] + " smoke=" + s0["ok"] + " " + clip(t0["output"] + "\n" + s0["output"], 500))
             host_call("duel_note_no_update")
         else
             let ad0 = host_call("project_adopt", "{{AGENT}}", round, "dev {{AGENT}} initial mainline round " + round)
@@ -329,8 +345,10 @@ start(task)
         log("{{AGENT}}: mainline comparison verdict=" + verdict)
         if verdict == "FULL_WIN"
             let t1 = host_call("project_run_tests", "{{AGENT}}")
-            if !t1["ok"]
-                log("{{AGENT}}: FULL_WIN adopt blocked: fast test suite missing/failing: " + clip(t1["output"], 400))
+            let s1 = host_call("project_run_smoke", "{{AGENT}}")
+            let f1 = host_call("project_features_check", "{{AGENT}}", "mainline")
+            if !t1["ok"] || !s1["ok"] || !f1["ok"]
+                log("{{AGENT}}: FULL_WIN adopt blocked: tests=" + t1["ok"] + " smoke=" + s1["ok"] + " features=" + f1["ok"] + " " + clip(t1["output"] + "\n" + s1["output"] + "\n" + f1["missing"], 600))
                 host_call("duel_note_no_update")
             else
                 let ad = host_call("project_adopt", "{{AGENT}}", round, "dev {{AGENT}} full win round " + round)
@@ -456,7 +474,7 @@ start(task)
             "\nRULES:\n" +
             "- Be concise and bounded: inspect BOTH deliverables read-only using read_file/git show; read only relevant parts; do not read entire test files unless necessary; do not explore unrelated branches/history; do not edit files or create artifacts.\n" +
             "- Do NOT run tests/run.cmd and do NOT run web_smoke or any test execution. Iteration completion already ran tests and smoke and recorded results in the completion reports above. Rely on that evidence. If a completion report omits or fails test/smoke evidence, record that as a defect for that side (do not run tests yourself).\n" +
-            "- VISUAL OBSERVATION (required when VERIFICATION_PLAN requires visual observation, or the deliverable is visual/aesthetic/rendered/UI/scene): you MUST render and actually look at BOTH candidates yourself. Run the provided web_shot helper on each candidate worktree deliverable into %TEMP% (never write inside repo/worktrees). If a view_image tool is available, actually view each PNG and judge the rendered output against USER_GOAL/EXCELLENCE_BAR and against the other candidate: depicted elements must be correct/recognizable, the default frame must show the complete primary subject with margin (no accidental cropping/over-zooming), composition clean and intentional (no noisy clutter, floating debris/confetti dominance, hidden mess, or obviously wrong blocks), and no visible regression; code/tests/report claims never substitute for looking. If no image-viewing tool exists for you (text-only model), state clearly that semantic visual review is unverified/pending visual-gate review, use only the provided objective metrics (fgCoveragePct, topEdgeFgPct, smallIslands, largestComponentPct, colorBuckets) as supporting evidence, and NEVER claim you saw the render. In that no-vision case be conservative: do not award FULL_WIN or MIXED to unverified visual/camera/particle-heavy changes or when foreground coverage/complexity shifts substantially without measured user benefit; prefer FULL_LOSS/mainline unless other dimensions clearly justify with measured evidence. Record actual screenshot paths and concrete observations/limitations in SELF_VISUAL_EVIDENCE and PEER_VISUAL_EVIDENCE. If VERIFICATION_PLAN does not require visual observation, write N/A with rationale." + shot_hint() + "\n" +
+            "- VISUAL OBSERVATION (required when VERIFICATION_PLAN requires visual observation, or the deliverable is visual/aesthetic/rendered/UI/scene): you MUST render and actually look at BOTH candidates yourself. Run the provided web_shot helper on each candidate worktree deliverable into %TEMP% (never write inside repo/worktrees). If a view_image tool is available, actually view each PNG and judge the rendered output against USER_GOAL/EXCELLENCE_BAR and against the other candidate: depicted elements must be correct/recognizable, the default frame must show the complete primary subject with margin (no accidental cropping/over-zooming), composition clean and intentional (no noisy clutter, floating debris/confetti dominance, hidden mess, or obviously wrong blocks), and no visible regression; code/tests/report claims never substitute for looking. If no image-viewing tool exists for you (text-only model), state clearly that semantic visual review is unverified/pending visual-gate review, NEVER claim you saw the render, and record the PNG paths + glInfo + objective metrics (fgCoveragePct, topEdgeFgPct, smallIslands, largestComponentPct, colorBuckets, bytes) for BOTH candidates in SELF_VISUAL_EVIDENCE and PEER_VISUAL_EVIDENCE. Use these objective render metrics plus smoke/feature/perf/test evidence as the comparable basis: treat a blank/near-empty render (drastically lower render bytes or fgCoverage collapse), severe top-edge cropping, smallIslands/clutter explosion, or missing active feature probes as visual/functional regressions for that side; do NOT use missing vision as an automatic veto—when one side clearly improves functional/feature/perf/render-metric evidence without any such regression, award FULL_WIN/MIXED on that evidence even if semantic aesthetic review is pending. If VERIFICATION_PLAN does not require visual observation, write N/A with rationale." + shot_hint() + "\n" +
             "- Produce BOTH sides' evaluation reports with full category coverage and goal-grounded reasoning. Each side must explicitly fill ALL 15 categories plus fatal bugs and test/smoke evidence (<=1100 words per side).\n" +
             "- A fatal bug (crash, initialization failure, broken core flow, missing/failing iteration test or smoke evidence, hard requirement violation) is decisive for that side.\n" +
             "- Verdict rule: FULL_WIN/FULL_LOSS pick the clearly stronger single version to use as the next mainline; MIXED authorizes porting/combining complementary strengths only when the module interfaces are clear and porting is clean. Specifically: use MIXED ONLY if both sides pass the functional floor and each has clear, module-separable capability strengths with clean interfaces that can be ported with EASY/MEDIUM difficulty; if PAIR_MERGE_DIFFICULTY=HARD, or most differences are entangled rewrites/style/feature-count rather than clear capability upgrades with clean interfaces, you MUST NOT choose MIXED—choose FULL_WIN (SELF is the clearly better version to adopt overall on USER_GOAL/EXCELLENCE_BAR and architecture/modularity, with no verified fatal bug/evidence gap) or FULL_LOSS (PEER is clearly better) even if the loser has minor or non-cleanly-portable ideas. Do not force a winner if functional completeness/verification is genuinely uncertain; default conservatively only when evidence is lacking.\n" +
@@ -507,7 +525,7 @@ start(task)
             "\nRULES:\n" +
             "- Be concise and bounded: static read-only inspection of the mainline deliverable and candidate only; do not edit files and do not explore unrelated branches.\n" +
             "- Do NOT run tests/run.cmd and do NOT run web_smoke or any test execution. Iteration completion already verified the candidate; merge/post-merge will verify tests and smoke. Do not run tests yourself.\n" +
-            "- VISUAL OBSERVATION (required when VERIFICATION_PLAN requires visual observation, or the deliverable is visual/aesthetic/rendered/UI/scene): render the candidate worktree deliverable AND the current mainline deliverable (export ta/main to a temp dir outside the repo) using the provided web_shot helper into %TEMP%. If a view_image tool is available, actually view BOTH PNGs and compare them against USER_GOAL/EXCELLENCE_BAR, reporting concrete visual differences (correctness, framing of complete primary subject, clarity, composition, clutter/floating debris/noise, regressions, which looks better) in VISUAL_COMPARISON; code/tests/report claims never substitute. If no image-viewing tool exists for you (text-only model), state that semantic visual review is unverified/pending visual-gate review, use only objective metrics as supporting evidence, and be conservative: do not adopt (FULL_WIN) or MIXED for unverified visual/camera/particle-heavy changes or substantial foreground-coverage/complexity shifts without measured user-visible benefit; prefer FULL_LOSS/keep mainline unless other evidence is clearly stronger. If not required, write N/A with rationale." + shot_hint() + "\n" +
+            "- VISUAL OBSERVATION (required when VERIFICATION_PLAN requires visual observation, or the deliverable is visual/aesthetic/rendered/UI/scene): render the candidate worktree deliverable AND the current mainline deliverable (export ta/main to a temp dir outside the repo) using the provided web_shot helper into %TEMP%. If a view_image tool is available, actually view BOTH PNGs and compare them against USER_GOAL/EXCELLENCE_BAR, reporting concrete visual differences (correctness, framing of complete primary subject, clarity, composition, clutter/floating debris/noise, regressions, which looks better) in VISUAL_COMPARISON; code/tests/report claims never substitute. If no image-viewing tool exists for you (text-only model), state that semantic visual review is unverified/pending visual-gate review, NEVER claim you saw the render, record candidate and mainline PNG paths + glInfo + objective metrics (fgCoveragePct, topEdgeFgPct, smallIslands, largestComponentPct, colorBuckets, bytes), and treat blank/near-empty render, severe top-edge cropping, smallIslands/clutter explosion, or missing active feature probes as regressions; do NOT veto purely for lacking vision—when the candidate clearly improves functional/feature/perf/render-metric evidence without such a regression, adopt or MIXED as the evidence warrants. If not required, write N/A with rationale." + shot_hint() + "\n" +
             "- Check whether mainline has any user-visible feature/quality required or implied by USER_GOAL that is absent or weaker in CANDIDATE, and vice versa. Do not evaluate plan conformance or engineering trivia.\n" +
             "- Apply the task-specific GOAL_QUALITY_STRATEGY (GOAL_DIMENSIONS, EXCELLENCE_BAR, EVALUATION_GUIDE, MERGE_GUIDE) from GLOBAL CONTEXT: compare CANDIDATE vs MAINLINE against these derived dimensions using evidence from actual deliverable behavior/content, not feature lists or code structure; a merely functional/passing-tests version is not automatically excellent; detect depth/quality gaps and any regression on an already-achieved goal dimension.\n" +
             "- Assess modular architecture and portability against ARCHITECTURE_GUIDE and ENGINEERING & MODULARITY STANDARD: compare module/layer boundaries, public interface clarity/stability, coupling/duplication, testability, and whether candidate advantages are discrete capability upgrades with clean interfaces or entangled rewrites. Output MERGE_DIFFICULTY=EASY|MEDIUM|HARD with concrete evidence.\n" +
@@ -541,11 +559,17 @@ start(task)
         return ma
     end
 
-    func merge_candidate_into_mainline(round, candidate_agent, candidate_ws, shared_report, merge_plan, merge_base, briefing)
+    func merge_candidate_into_mainline(round, candidate_agent, candidate_ws, peer_agent, peer_ws, shared_report, merge_plan, merge_base, briefing)
         let prep = host_call("project_synthesis_prepare")
         if !prep["ok"]
             log("{{AGENT}}: mainline merge prepare failed: " + clip(prep["error"], 200))
             return 0
+        end
+        let peer_source = ""
+        if peer_agent != ""
+            if peer_ws != ""
+                peer_source = "\n- OTHER PAIR CANDIDATE WORKTREE (read-only source when the pair verdict was MIXED or the report lists its strengths): " + peer_ws + " (agent " + peer_agent + ", branch ta/duel/" + peer_agent + "). Port its unique user-visible capabilities, tests and feature probes too; do not lose them.\n"
+            end
         end
         let mctx = host_call("duel_unique", "mainline-merge")
         context_create(mctx)
@@ -555,21 +579,22 @@ start(task)
             "\nPATHS:\n- MAINLINE STAGING WORKTREE (your current workspace; edit the deliverable here): " + prep["path"] +
             "\n- Mainline base commit: " + prep["before"] +
             "\n- PREFERRED CANDIDATE WORKTREE (read-only source): " + candidate_ws + " (agent " + candidate_agent + ", branch ta/duel/" + candidate_agent + ").\n" +
+            peer_source +
             "\nEXISTING SHARED PAIR REPORT:\n" + clip(shared_report, 18000) +
             "\n\nMAINLINE MERGE PLAN:\n" + clip(merge_plan, 10000) +
             "\n\nMERGE_BASE (authoritative from mainline evaluator): " + merge_base +
-            "\n\nGOAL: Produce ONE mainline deliverable in the staging worktree that is a clearly stronger VERSION than both the preferred candidate and the previous mainline against USER_GOAL/USER_REQUIREMENTS. Bring ALL compatible substantial strengths and new user-visible features from the preferred candidate into mainline, remove/fix mainline weaknesses, and preserve existing mainline features. Do not create a partial fallback or replace the deliverable with a test harness; the required fast test suite under tests/ is auxiliary and must be merged and maintained too.\n" +
+            "\n\nGOAL: Produce ONE mainline deliverable in the staging worktree that is a clearly stronger VERSION than both the preferred candidate (and the other pair candidate when the pair verdict was MIXED) and the previous mainline against USER_GOAL/USER_REQUIREMENTS. Bring ALL compatible substantial strengths and new user-visible features from the candidate worktree(s) into mainline, remove/fix mainline weaknesses, and preserve existing mainline features. Merge the tests/features.json manifests by union: every active feature probe from mainline and both candidates must remain active and pass. Do not create a partial fallback or replace the deliverable with a test harness; the required fast test suite under tests/ is auxiliary and must be merged and maintained too.\n" +
             "\nRULES:\n" +
             "- Start acting immediately and stay action-oriented: do not spend turns on long analysis, repository-wide exploration, or reading entire files/test suites. Use targeted search/grep and read only the specific line ranges needed for MERGE_PLAN items. Finish the merge well within the task time budget.\n" +
             "- Do NOT run git checkout, git reset, git restore, git clean, or git stash in the staging worktree: they discard the copied candidate or merged edits. Do not repeat an identical tool command; if a result is useless or unchanged, switch approach.\n" +
             "- BASE SELECTION IS MANDATORY AND AUTHORITATIVE: follow MERGE_BASE and MERGE_PLAN. If MERGE_BASE=MAINLINE (or the plan says preserve mainline as base), keep the staging mainline deliverable as the base and do NOT overwrite the deliverable with the candidate file; port ONLY the missing candidate features/tests named in MERGE_PLAN via targeted edits. If MERGE_BASE=CANDIDATE, your first tool call MUST be ONE run_command copying the candidate deliverable + tests into staging, then port ALL mainline strengths listed in the report/plan via targeted edits. Never rebuild from scratch. Do NOT call list_dir/read_file before the base copy when base=CANDIDATE.\n" +
             "- Fast merge recipe: (1) apply base per MERGE_BASE (if MAINLINE, staging already contains the mainline deliverable—keep it; if CANDIDATE, copy candidate deliverable+tests first with ONE run_command); (2) run tests/run.cmd + provided smoke once on baseline if useful; (3) apply MERGE_PLAN additions with targeted edit_file patches; port every task-specific goal-dimension strength/behavior from the non-base side completely per MERGE_GUIDE, and verify each ported user-observable behavior/acceptance flow actually works (not just code presence); avoid reading whole files/test suites up front and finish promptly; (4) run tests + smoke, fix concrete failures in one focused batch, then answer. Do not finish without actual deliverable edits when the plan adds real value; if you truly cannot improve, answer MERGE=FAILED.\n" +
             "- Preservation invariant (apply MERGE_GUIDE from GLOBAL CONTEXT): the merged deliverable must retain and combine all stronger strengths along the task's derived goal dimensions from both sides; never downgrade or simplify a dimension previously achieved better by one side. If the base is weaker on any derived quality dimension, port that implementation completely and verify the corresponding user-observable behavior actually works.\n" +
-            "- Runtime performance and visual/experiential clarity preservation (when relevant): compare the smoke perf metrics (loadMs, fps, worstGapMs, longTasks, jsHeapMB, renderBytes) and complexity/element counts on the base vs the merged staging deliverable; remove or avoid hidden/duplicate/redundant geometry and noisy low-value clutter. Do not answer MERGE=SUCCESS if the merged result measurably degrades smoothness/load or becomes visibly messier than both inputs for the same user-visible features; optimize/simplify or answer MERGE=FAILED. Include the measured perf numbers in MERGE_EVIDENCE. When VERIFICATION_PLAN requires visual observation (or the deliverable is visual/aesthetic/rendered/UI/scene), capture and actually inspect renders of the base and merged staging deliverable with the provided web_shot helper and view_image; the merged result must be visually correct and at least as clean/impressive as both inputs - if it adds messy/wrong/cluttered elements or regresses, fix them or answer MERGE=FAILED; include screenshot paths and concrete observations in VISUAL_EVIDENCE.\n" + shot_hint() +
+            "- Runtime performance and visual/experiential clarity preservation (when relevant): compare the smoke perf metrics (loadMs, fps, worstGapMs, longTasks, jsHeapMB, renderBytes) and complexity/element counts on the base vs the merged staging deliverable; remove or avoid hidden/duplicate/redundant geometry and noisy low-value clutter. Do not answer MERGE=SUCCESS if the merged result measurably degrades smoothness/load or becomes visibly messier than both inputs for the same user-visible features; optimize/simplify or answer MERGE=FAILED. Include the measured perf numbers in MERGE_EVIDENCE. When VERIFICATION_PLAN requires visual observation (or the deliverable is visual/aesthetic/rendered/UI/scene), capture renders of the base and merged staging deliverable with the provided web_shot helper (which enables software WebGL for 3D pages); with vision inspect them with view_image, and without vision record the PNG paths + glInfo + objective metrics (fgCoveragePct, topEdgeFgPct, smallIslands, largestComponentPct, colorBuckets, bytes) and mark semantic review pending/unverified. The merged result must not regress the measured render metrics/composition or feature probes versus both inputs; if it adds messy/wrong/cluttered elements, loses features, or regresses, fix them or answer MERGE=FAILED; include screenshot paths and concrete observations/metrics in VISUAL_EVIDENCE.\n" + shot_hint() +
             "- Follow ARCHITECTURE_GUIDE and the ENGINEERING & MODULARITY STANDARD from GLOBAL CONTEXT: port only clear module-separable capability upgrades through the documented interfaces; preserve/update the module map and interface contracts instead of rewriting unrelated modules or adding hidden coupling. If MERGE_PLAN/MERGE_BASE turns out infeasible due entangled interfaces, report MERGE=FAILED instead of forcing a risky rewrite.\n" +
             "- Work efficiently: batch related test updates, run tests/smoke once per batch, and fix concrete failures directly instead of tweaking assertions one at a time. Tool calls are not hard-capped; stay focused on the merge goal and finish well within the task time budget.\n" +
             "- Edit intended deliverable files AND the tests/ fast test suite in the staging worktree; remove temp/log/screenshot artifacts; do not create other extra files/directories inside any repository/worktree; keep temporary artifacts ONLY in system temp (%TEMP%) or .turbo-agent/dev/{{AGENT}}/ and clean them up; tests must not leave artifacts in the staging worktree; do not run git commit (the host commits).\n" +
-            "- Fast test suite merge and gate (required): combine the preferred candidate's test suite with mainline's test suite under tests/ in the staging worktree - keep valid mainline cases, bring in valid candidate cases, update cases whose interfaces changed, remove only truly obsolete cases, and add regression cases for merged fixes. Run the FULL suite from staging root: cmd /d /c tests/run.cmd; it must exist and exit 0; if any case fails, fix and re-run, or answer MERGE=FAILED if you cannot make it pass." + test_hint() + "\n" +
+            "- Fast test suite merge and gate (required): combine the preferred candidate's test suite (and the other pair candidate's when merging a MIXED pair) with mainline's test suite under tests/ in the staging worktree - keep valid mainline cases, bring in valid candidate cases, union all active tests/features.json probes (never drop an active probe), update cases whose interfaces changed, remove only truly obsolete cases, and add regression cases for merged fixes. Run the FULL suite from staging root: cmd /d /c tests/run.cmd; it must exist and exit 0; if any case fails, fix and re-run, or answer MERGE=FAILED if you cannot make it pass." + test_hint() + "\n" +
             "- Merge smoke gate (required after merge): run the provided bounded smoke check on the merged deliverable in staging and include its JSON result in MERGE_EVIDENCE; treat ok:false or any exception/console error/canvas_blank as fatal; fix and re-run, or answer MERGE=FAILED if you cannot fix it." + smoke_hint() + "\n" +
             "- Keep the remaining checks bounded and finish promptly: inspect merged code and run an appropriate syntax/parse check. Do NOT build your own DOM/CDP/jsdom/playwright harnesses, do not install npm packages. The host independently runs tests/run.cmd and web_smoke on the staged tree and rejects the merge if either fails.\n" +
             "- A fatal bug (crash, initialization failure, broken core loop, runtime page exception, console error, blank primary rendering, missing/failing fast test suite or smoke check, hard requirement violation) must be fixed before success. If you make no real improvement over current mainline, answer MERGE=FAILED. If you cannot achieve a correct merged version at least as good as the preferred candidate in every user-visible aspect and better overall, answer MERGE=FAILED. Only answer MERGE=SUCCESS when the staged deliverable is actually changed, complete, preserves goal requirements, the merged fast test suite exists and passes, smoke passes, and there are no fatal bugs.\n" +
@@ -592,10 +617,20 @@ start(task)
         end
         let ms = host_call("project_run_smoke", "@synthesis")
         if !ms["ok"]
-            log("{{AGENT}}: mainline merge rejected: post-merge smoke failed on staged tree: " + clip(ms["output"], 600))
+            log("{{AGENT}}: mainline merge rejected: post-merge smoke/feature gate failed on staged tree: " + clip(ms["output"], 600))
             return 0
         end
-        log("{{AGENT}}: staged fast test suite and smoke passed")
+        let fc_main = host_call("project_features_check", "@synthesis", "mainline")
+        let fc_pref = host_call("project_features_check", "@synthesis", candidate_agent)
+        let fc_peer = {"ok": 1, "missing": ""}
+        if peer_agent != ""
+            fc_peer = host_call("project_features_check", "@synthesis", peer_agent)
+        end
+        if !fc_main["ok"] || !fc_pref["ok"] || !fc_peer["ok"]
+            log("{{AGENT}}: mainline merge rejected: carried-forward features missing: " + clip(fc_main["missing"], 250) + " " + clip(fc_pref["missing"], 250) + " " + clip(fc_peer["missing"], 250))
+            return 0
+        end
+        log("{{AGENT}}: staged fast test suite and smoke/feature gates passed")
         let sc = host_call("project_synthesis_commit", prep["before"], round, "dev " + candidate_agent + " merge round " + round)
         if !sc["ok"]
             log("{{AGENT}}: mainline merge commit failed: " + clip(sc["error"], 200))
@@ -618,6 +653,7 @@ start(task)
         end
         let st = host_call("project_status")
         let pref_ws = st["workspaces"][preferred]
+        let peer_ws = st["workspaces"][peer]
         let main_c = st["mainline_commit"]
         host_call("duel_note_attempt", preferred)
         let ma = mainline_assess(round, preferred, main_c, pref_ws, shared_report, briefing)
@@ -631,20 +667,28 @@ start(task)
         log("{{AGENT}}: mainline assessment preferred=" + preferred + " verdict=" + mv + " difficulty=" + md)
         let did_sync = 0
         if mv == "FULL_WIN"
-            let ad = host_call("project_adopt", preferred, round, "dev " + preferred + " full win round " + round)
-            if !ad["ok"]
-                log("{{AGENT}}: mainline adopt failed: " + clip(ad["error"], 200))
+            let pt = host_call("project_run_tests", preferred)
+            let ps = host_call("project_run_smoke", preferred)
+            let pf = host_call("project_features_check", preferred, "mainline")
+            if !pt["ok"] || !ps["ok"] || !pf["ok"]
+                log("{{AGENT}}: mainline adopt blocked: tests=" + pt["ok"] + " smoke=" + ps["ok"] + " features=" + pf["ok"] + " " + clip(pt["output"] + "\n" + ps["output"] + "\n" + pf["missing"], 600))
                 host_call("duel_note_no_update")
             else
-                let sm = host_call("project_run_smoke", preferred)
-                if sm["ok"]
-                    log("{{AGENT}}: mainline adopted preferred=" + preferred + " mainline=" + ad["after"] + " post-merge smoke passed")
-                    did_sync = 1
-                else
-                    log("{{AGENT}}: post-adopt smoke failed; rolling back: " + clip(sm["output"], 400))
-                    let rb = host_call("project_rollback", ad["after"], ad["before"])
-                    log("{{AGENT}}: rollback ok=" + rb["ok"])
+                let ad = host_call("project_adopt", preferred, round, "dev " + preferred + " full win round " + round)
+                if !ad["ok"]
+                    log("{{AGENT}}: mainline adopt failed: " + clip(ad["error"], 200))
                     host_call("duel_note_no_update")
+                else
+                    let sm = host_call("project_run_smoke", preferred)
+                    if sm["ok"]
+                        log("{{AGENT}}: mainline adopted preferred=" + preferred + " mainline=" + ad["after"] + " post-merge smoke passed")
+                        did_sync = 1
+                    else
+                        log("{{AGENT}}: post-adopt smoke failed; rolling back: " + clip(sm["output"], 400))
+                        let rb = host_call("project_rollback", ad["after"], ad["before"])
+                        log("{{AGENT}}: rollback ok=" + rb["ok"])
+                        host_call("duel_note_no_update")
+                    end
                 end
             end
         else
@@ -654,7 +698,7 @@ start(task)
                 host_call("duel_note_no_update")
             else
                 log("{{AGENT}}: MIXED with mainline; starting procedural mainline merge for " + preferred)
-                let merged = merge_candidate_into_mainline(round, preferred, pref_ws, shared_report, mplan, mb, briefing)
+                let merged = merge_candidate_into_mainline(round, preferred, pref_ws, peer, peer_ws, shared_report, mplan, mb, briefing)
                 if !merged
                     host_call("duel_note_merge_failure")
                 else
@@ -742,6 +786,7 @@ start(task)
                         running = 0
                     end
                 end
+                host_call("duel_node_iteration_done", "{{AGENT}}", round)
             end
             if ready_for_coord == 1 && running == 1
                 if cancelled() || host_call("duel_should_stop")
@@ -799,16 +844,38 @@ start(task)
                                     let self_advice_out = self_advice
                                     let peer_advice_out = peer_advice
                                     if sverdict == "FULL_WIN"
-                                        let cp = host_call("workspace_copy", peer, "{{AGENT}}")
-                                        log("{{AGENT}}: pair FULL_WIN over " + peer + "; peer workspace overwritten ok=" + cp["ok"])
-                                        preferred = "{{AGENT}}"
-                                        peer_advice_out = self_advice
+                                        let fc_win = host_call("project_features_check", "{{AGENT}}", peer)
+                                        if !fc_win["ok"]
+                                            log("{{AGENT}}: pair FULL_WIN over " + peer + " would drop carried-forward features (" + clip(fc_win["missing"], 300) + "); downgrading to MIXED so they are merged")
+                                            sverdict = "MIXED"
+                                            preferred = host_call("duel_pair_preferred", "{{AGENT}}", peer)
+                                            if host_call("str_len", preferred) == 0
+                                                preferred = "{{AGENT}}"
+                                            end
+                                            log("{{AGENT}}: MIXED with peer " + peer + "; preferred=" + preferred)
+                                        else
+                                            let cp = host_call("workspace_copy", peer, "{{AGENT}}")
+                                            log("{{AGENT}}: pair FULL_WIN over " + peer + "; peer workspace overwritten ok=" + cp["ok"])
+                                            preferred = "{{AGENT}}"
+                                            peer_advice_out = self_advice
+                                        end
                                     else
                                         if sverdict == "FULL_LOSS"
-                                            let cp = host_call("workspace_copy", "{{AGENT}}", peer)
-                                            log("{{AGENT}}: pair FULL_LOSS to " + peer + "; own workspace overwritten ok=" + cp["ok"])
-                                            preferred = peer
-                                            self_advice_out = peer_advice
+                                            let fc_loss = host_call("project_features_check", peer, "{{AGENT}}")
+                                            if !fc_loss["ok"]
+                                                log("{{AGENT}}: pair FULL_LOSS to " + peer + " would drop carried-forward features (" + clip(fc_loss["missing"], 300) + "); downgrading to MIXED so they are merged")
+                                                sverdict = "MIXED"
+                                                preferred = host_call("duel_pair_preferred", "{{AGENT}}", peer)
+                                                if host_call("str_len", preferred) == 0
+                                                    preferred = "{{AGENT}}"
+                                                end
+                                                log("{{AGENT}}: MIXED with peer " + peer + "; preferred=" + preferred)
+                                            else
+                                                let cp = host_call("workspace_copy", "{{AGENT}}", peer)
+                                                log("{{AGENT}}: pair FULL_LOSS to " + peer + "; own workspace overwritten ok=" + cp["ok"])
+                                                preferred = peer
+                                                self_advice_out = peer_advice
+                                            end
                                         else
                                             preferred = host_call("duel_pair_preferred", "{{AGENT}}", peer)
                                             if host_call("str_len", preferred) == 0
@@ -837,6 +904,7 @@ start(task)
             end
         end
     end
+    host_call("duel_node_exited", "{{AGENT}}")
     log("{{AGENT}}: loop stopped")
     return "{{AGENT}} stopped"
 end

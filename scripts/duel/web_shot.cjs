@@ -12,6 +12,7 @@ const net = require('net');
 const os = require('os');
 const { spawn } = require('child_process');
 const zlib = require('zlib');
+const staticServer = require('./static_server.cjs');
 
 function findEdge() {
   const candidates = [
@@ -162,14 +163,19 @@ async function main() {
   }
   const outAbs = path.resolve(out);
   fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+  staticServer.ensureWebSocket();
   let url = arg;
+  let served = null;
   if (!/^[a-zA-Z]+:\/\//.test(arg)) {
     const abs = path.resolve(arg);
     if (!fs.existsSync(abs)) {
       console.log(JSON.stringify({ ok: false, error: 'file not found: ' + abs }));
       process.exit(2);
     }
-    url = require('url').pathToFileURL(abs).href;
+    // Serve local deliverables over loopback http so ES modules, importmaps
+    // and local texture/model fetches work exactly as in a real deployment.
+    served = await staticServer.start(abs);
+    url = served.url;
   }
   const edge = findEdge();
   if (!edge) {
@@ -184,6 +190,9 @@ async function main() {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ta-shot-'));
   const child = spawn(edge, [
     '--headless=new', '--disable-gpu', '--no-sandbox',
+    // Software WebGL: headless Edge has no GPU; without these a three.js /
+    // WebGL deliverable cannot create a context and renders blank.
+    '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist',
     '--no-first-run', '--no-default-browser-check', '--disable-extensions',
     `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
     '--window-size=1280,900', 'about:blank',
@@ -224,6 +233,17 @@ async function main() {
     };
     await send('Page.enable');
     await send('Runtime.enable');
+    await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(function () {
+        window.__ta_page_errors = window.__ta_page_errors || [];
+        window.addEventListener('error', function (e) {
+          try { window.__ta_page_errors.push(String(e && (e.message || (e.error && e.error.message)) || 'error event')); } catch (_) {}
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          try { window.__ta_page_errors.push('unhandledrejection: ' + String(e && e.reason || '')); } catch (_) {}
+        });
+      })();`,
+    });
     await send('Page.navigate', { url });
     for (let i = 0; i < 150; i++) {
       if (await evalJs('document.readyState') === 'complete') break;
@@ -250,17 +270,20 @@ async function main() {
       })()`);
     }
     await sleep(waitMs);
+    const glInfo = await evalJs(`(() => { try { const c = document.createElement('canvas'); const g = c.getContext('webgl') || c.getContext('experimental-webgl'); if (!g) return { webgl: false, renderer: '' }; const e = g.getExtension('WEBGL_debug_renderer_info'); return { webgl: true, renderer: e ? String(g.getParameter(e.UNMASKED_RENDERER_WEBGL)) : '' }; } catch (_) { return { webgl: false, renderer: '' }; } })()`);
+    const pageErrors = await evalJs('(window.__ta_page_errors && window.__ta_page_errors.slice(0, 8)) || []');
     const img = await send('Page.captureScreenshot', { format: 'png' });
     const buf = Buffer.from(img.data, 'base64');
     fs.writeFileSync(outAbs, buf);
     const metrics = analyzePng(buf);
-    console.log(JSON.stringify({ ok: true, path: outAbs, bytes: buf.length, clicked, url, metrics }));
+    console.log(JSON.stringify({ ok: true, path: outAbs, bytes: buf.length, clicked, url, glInfo, pageErrors: Array.isArray(pageErrors) ? pageErrors : [], metrics }));
   } catch (e) {
     console.log(JSON.stringify({ ok: false, error: String(e && e.stack || e) }));
     process.exitCode = 1;
   } finally {
     try { if (ws) ws.close(); } catch (_) {}
     try { child.kill(); } catch (_) {}
+    try { if (served) served.close(); } catch (_) {}
     try { fs.rmSync(profile, { recursive: true, force: true }); } catch (_) {}
   }
 }

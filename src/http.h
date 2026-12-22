@@ -30,9 +30,24 @@ struct ServerCaps {
 // raw response bytes as they arrive; return false to abort
 using ChunkFn = std::function<bool(const char * data, size_t len)>;
 
+// Where and how an ApiClient talks. The default (http, no key, no base path)
+// is the historical llama-server behaviour. Remote APIs set scheme/base_path/
+// api_key: https goes through WinHTTP (system TLS, system proxy) and the
+// llama-specific /health and /props probes are replaced by GET <base>/models.
+struct ApiOptions {
+    std::string scheme = "http";   // http | https
+    std::string host = "127.0.0.1";
+    int port = 0;                  // 0 = 80/443 by scheme
+    std::string protocol = "openai"; // openai | anthropic
+    std::string base_path;         // e.g. "/v1"; empty = "/v1" (historical default)
+    std::string api_key;           // Bearer (openai) / x-api-key (anthropic); never logged
+    bool remote = false;           // true: third-party API (no /health, /props)
+};
+
 class ApiClient {
 public:
     ApiClient(const std::string & host, int port, const std::string & protocol);
+    explicit ApiClient(const ApiOptions & options);
     ~ApiClient();
     ApiClient(const ApiClient &) = delete;
     ApiClient & operator=(const ApiClient &) = delete;
@@ -64,3 +79,7 @@ private:
 
 // GET an absolute http(s) URL, cap response size
 HttpResponse http_get_url(const std::string & url, size_t max_bytes);
+
+// Split "https://host[:port]/base/path" into ApiOptions fields. Returns false
+// when the scheme is missing/unsupported. Does not touch protocol/api_key.
+bool parse_base_url(const std::string & url, ApiOptions & out);

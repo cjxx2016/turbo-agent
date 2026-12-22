@@ -236,9 +236,9 @@ struct Runtime::Impl {
             std::vector<std::string> reclaim;
             auto try_claim = [&](size_t i) -> bool {
                 SlotState & slot = slots[i];
-                any_match = true;
                 if (!slot.active || slot.retiring) return false;
                 if (!strict && !caps_match(slot.caps, required)) return false;
+                any_match = true;
                 if (!slot.busy) {
                     slot.busy = true;
                     slot.owner = owner;
@@ -269,6 +269,18 @@ struct Runtime::Impl {
                 }
             }
             if (!any_match) {
+                if (!strict && required.is_object() && !required.empty() &&
+                    !preferred.empty()) {
+                    throw std::runtime_error(
+                        "say runtime has no slot matching preferred '" +
+                        preferred + "' and required capabilities " +
+                        required.dump());
+                }
+                if (!strict && required.is_object() && !required.empty()) {
+                    throw std::runtime_error(
+                        "say runtime has no slot matching required capabilities " +
+                        required.dump());
+                }
                 throw std::runtime_error(preferred.empty()
                     ? "say runtime has no execution slot"
                     : "say runtime has no slot named '" + preferred + "'");

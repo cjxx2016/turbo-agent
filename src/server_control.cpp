@@ -176,4 +176,71 @@ bool stop_server(const std::string & host, int port, std::string & err) {
     return false;
 }
 
+bool run_script(const std::string & script, const std::string & args,
+                int wait_ms, std::string & err) {
+    err.clear();
+    std::error_code ec;
+    const auto path = std::filesystem::u8path(script);
+    if (script.empty() ||
+        !std::filesystem::exists(path, ec)) {
+        err = "control script not found: " + script;
+        return false;
+    }
+    const std::filesystem::path script_dir = path.parent_path();
+    const std::filesystem::path log_path = script + ".control.log";
+    const std::string cmd_text =
+        "call \"" + path.u8string() + "\"" +
+        (args.empty() ? std::string() : " " + args);
+    wchar_t sysdir[MAX_PATH]{};
+    GetSystemDirectoryW(sysdir, MAX_PATH);
+    const std::wstring cmd_exe = std::wstring(sysdir) + L"\\cmd.exe";
+    std::wstring cmd = L"\"" + cmd_exe + L"\" /d /c " + u8w(cmd_text) +
+                       L" >> \"" + native_sep(u8w(log_path.u8string())) +
+                       L"\" 2>&1 <nul";
+    std::vector<wchar_t> mutable_cmd(cmd.begin(), cmd.end());
+    mutable_cmd.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWMINNOACTIVE;
+    PROCESS_INFORMATION pi{};
+    std::wstring cwd = native_sep(script_dir.wstring());
+    if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE,
+                        CREATE_NEW_CONSOLE, nullptr,
+                        cwd.empty() ? nullptr : cwd.c_str(), &si, &pi)) {
+        err = "cannot launch control script (err " +
+              std::to_string(GetLastError()) + "): " + script;
+        return false;
+    }
+    const DWORD waited =
+        WaitForSingleObject(pi.hProcess, (DWORD) (wait_ms > 0 ? wait_ms : 30000));
+    if (waited == WAIT_OBJECT_0) {
+        DWORD code = 0;
+        GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        if (code != 0) {
+            err = "control script failed (exit " + std::to_string(code) + ")";
+            std::ifstream in(log_path, std::ios::binary);
+            if (in) {
+                const std::string text((std::istreambuf_iterator<char>(in)),
+                                       std::istreambuf_iterator<char>());
+                if (!text.empty()) {
+                    const size_t start =
+                        text.size() > 1200 ? text.size() - 1200 : 0;
+                    err += "\n" + text.substr(start);
+                }
+            }
+            return false;
+        }
+        return true;
+    }
+    // Still running: assume a long-lived server was launched; let the caller
+    // poll health. Do not kill it.
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return true;
+}
+
 } // namespace server_control

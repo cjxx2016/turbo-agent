@@ -288,6 +288,27 @@ bool translate_record(const INPUT_RECORD & rec, KeyEvent & out) {
         out.key = Key::Backspace;
         return true;
     }
+    // With ENABLE_VIRTUAL_TERMINAL_INPUT some terminals deliver Ctrl+letter
+    // only as the control character without a usable virtual key code (notably
+    // Ctrl+G = 0x07). Map the remaining control characters explicitly so the
+    // shortcuts keep working in every console host.
+    if (ch > 0 && ch < 0x20) {
+        switch (ch) {
+        case 0x01: out.key = Key::CtrlA; return true;
+        case 0x03: out.key = Key::CtrlC; return true;
+        case 0x04: out.key = Key::CtrlD; return true;
+        case 0x05: out.key = Key::CtrlE; return true;
+        case 0x07: out.key = Key::CtrlG; return true;
+        case 0x09: out.key = Key::Tab; return true;
+        case 0x0B: out.key = Key::CtrlK; return true;
+        case 0x0C: out.key = Key::CtrlL; return true;
+        case 0x0F: out.key = Key::CtrlO; return true;
+        case 0x15: out.key = Key::CtrlU; return true;
+        case 0x17: out.key = Key::CtrlW; return true;
+        case 0x19: out.key = Key::CtrlY; return true;
+        default: break;
+        }
+    }
     if (ch >= 0x20 && ch != 0x7F) {
         out.key = Key::Char;
         out.ch = ch;

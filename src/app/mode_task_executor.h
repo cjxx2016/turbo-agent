@@ -13,6 +13,8 @@
 
 namespace app {
 
+class BlueprintStore;
+
 class ModeTaskExecutor : public TaskExecutor {
 public:
     ModeTaskExecutor(TaskExecutor & normal, AgentConfig slot_base);
@@ -30,6 +32,16 @@ public:
     void set_duel_idle_limit(int limit);
     void set_duel_slots(int slots);
     void set_duel_developers(int developers);
+    // Endpoint registry loaded by the client at startup (local + remote APIs).
+    void set_endpoint_runtime(std::shared_ptr<runtime::SlotManager> manager,
+                              const std::string & config_path);
+    // Persistent blueprint store owned by the interactive ConsoleWeb. When
+    // set, duel runtimes share it and skip their own web server.
+    void set_console_blueprint(BlueprintStore * store);
+    // Live state/control forwarding for the always-available console webpage.
+    nlohmann::json web_state();
+    void sync_endpoint_slots();
+    void remove_agent(const std::string & id);
     int duel_slots() const;
     int duel_developers() const;
     bool duel_active() const;

@@ -1,4 +1,6 @@
 #include "agent.h"
+#include "app/console_web.h"
+#include "app/endpoint_runtime.h"
 #include "app/mode_task_executor.h"
 #include "app/say_duel_runtime.h"
 #include "app/say_task_executor.h"
@@ -28,6 +30,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -198,6 +201,8 @@ void print_help() {
         "\n"
         "usage: turbo-agent [options] [--task \"one-shot task\"]\n"
         "  --url HOST:PORT   server address        (default 127.0.0.1:9001)\n"
+        "  --endpoints FILE  endpoint config (local server + remote APIs; see docs/ENDPOINTS.md)\n"
+        "  --endpoint ID     use a configured endpoint id for the main agent\n"
         "  --protocol NAME   API protocol          (openai or anthropic; default openai)\n"
         "  --skills DIR      on-demand skills dir  (default .turbo-agent/skills)\n"
         "  --model NAME      model alias           (default qwen3-coder)\n"
@@ -240,7 +245,7 @@ void print_help() {
         "  --duel-gate CMD   optional trusted gate command, repeatable\n"
         "  --duel-run-dir D  run/worktree state directory\n"
         "  --duel-script-dir D assistant/developer NL scripts (default scripts/duel)\n"
-        "  --duel-slots N    execution slots sharing --url (default 3)\n"
+        "  --duel-slots N    cap local execution slots (default: endpoint config slots, or 3)\n"
         "  --duel-max-rounds N  stop after N batches (default 0 = infinite)\n"
         "  --duel-target-promotions N  stop after N successful mainline CAS (default 0)\n"
         "  --duel-developers N  developer nodes in iteration blueprint (default 3; alias --power N)\n"
@@ -365,19 +370,125 @@ bool is_local_host(std::string host) {
            host == "::1" || host == "[::1]";
 }
 
+// Total slots configured across all enabled endpoints (local + remote APIs).
+// Entering the 3-slot iteration mode only requires this to be > 3; the local
+// service is never restarted from the console.
+int configured_slot_total(
+    const std::shared_ptr<runtime::SlotManager> & mgr) {
+    if (!mgr) return 0;
+    int total = 0;
+    for (const auto & info : mgr->list()) {
+        if (!info.spec.enabled) continue;
+        const int n = info.slots_total > 0 ? info.slots_total : info.spec.slots;
+        if (n > 0) total += n;
+    }
+    return total;
+}
+
+bool open_url_in_browser(const std::string & url) {
+    if (url.empty()) return false;
+    const int n = MultiByteToWideChar(CP_UTF8, 0, url.data(),
+                                      (int) url.size(), nullptr, 0);
+    if (n <= 0) return false;
+    std::wstring wide((size_t) n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, url.data(), (int) url.size(), wide.data(),
+                        n);
+    return ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr,
+                         SW_SHOWNORMAL) > (HINSTANCE) 32;
+}
+
+struct ConsoleMetaState {
+    mutable std::mutex mu;
+    nlohmann::json meta = nlohmann::json::object();
+    void set(const nlohmann::json & m) {
+        std::lock_guard<std::mutex> lock(mu);
+        meta = m.is_object() ? m : nlohmann::json::object();
+    }
+    nlohmann::json get() const {
+        std::lock_guard<std::mutex> lock(mu);
+        return meta;
+    }
+};
+
+nlohmann::json console_meta_json(const Agent & agent, const std::string & cwd,
+                                 const std::string & endpoints_config_path) {
+    return nlohmann::json{
+        {"cwd", cwd},
+        {"model", agent.cfg.model},
+        {"endpoint", agent.cfg.endpoint_id},
+        {"protocol", agent.cfg.protocol},
+        {"context", agent.cfg.n_ctx},
+        {"max_tokens", agent.cfg.max_tokens},
+        {"budget", agent.cfg.token_budget},
+        {"effort", agent.cfg.reasoning_effort},
+        {"power", agent.power_mode()},
+        {"power_label", server_control::mode_label(agent.power_mode())},
+        {"vision", agent.vision_enabled()},
+        {"approval", agent.cfg.approval_mode},
+        {"skills_dir", agent.cfg.skills_dir},
+        {"server", agent.cfg.host + ":" + std::to_string(agent.cfg.port)},
+        {"endpoints_config", endpoints_config_path},
+    };
+}
+
 int run_plain_repl(Agent & agent, const std::string & host, int port,
                    const std::string & log_path, const std::string & say_script,
-                   int duel_slots, int duel_developers) {
+                   int duel_slots, int duel_developers,
+                   std::shared_ptr<runtime::SlotManager> slot_manager,
+                   const std::string & endpoints_config_path) {
     // Execution always goes through the flow kernel. Plain mode keeps the
     // historical line renderer so reasoning/diff/tool output is unchanged.
     app::FlowTaskExecutor flow(
         agent, std::make_shared<PlainObserver>(),
         [](const core::ApprovalRequest & req) { return plain_approval(req); });
     app::SayTaskExecutor say_executor(flow, say_script);
+    std::unique_ptr<app::ConsoleWeb> console_web;
+    auto plain_meta = std::make_shared<ConsoleMetaState>();
     app::ModeTaskExecutor executor(say_executor, agent.cfg);
     executor.set_duel_slots(duel_slots);
     executor.set_duel_developers(duel_developers);
-    executor.set_event_sink([](const nlohmann::json & event) {
+    executor.set_endpoint_runtime(slot_manager, endpoints_config_path);
+    {
+        app::ConsoleWebDeps deps;
+        deps.slot_manager = slot_manager;
+        deps.endpoints_config_path = endpoints_config_path;
+        deps.repo_dir = tools::cwd;
+        deps.script_dir = "scripts/duel";
+        deps.console_state = [plain_meta]() {
+            nlohmann::json c = plain_meta->get();
+            if (!c.is_object()) c = nlohmann::json::object();
+            return c;
+        };
+        deps.duel_state = [&executor]() { return executor.web_state(); };
+        deps.sync_endpoint_slots = [&executor]() { executor.sync_endpoint_slots(); };
+        deps.on_node_removed = [&executor](const std::string & id) {
+            executor.remove_agent(id);
+        };
+        console_web = std::make_unique<app::ConsoleWeb>(std::move(deps));
+        executor.set_console_blueprint(console_web->store());
+    }
+    auto open_web_console = [&console_web]() -> std::string {
+        std::string url;
+        std::string err;
+        if (!console_web || !console_web->ensure_started(url, err)) {
+            return "网页控制台不可用: " + err;
+        }
+        open_url_in_browser(url);
+        return "网页蓝图控制台: " + url + "（Ctrl+G / /web 可再次打开）";
+    };
+    auto update_plain_meta = [&agent, &executor, plain_meta, host, port,
+                              log_path, endpoints_config_path]() {
+        nlohmann::json meta =
+            console_meta_json(agent, tools::cwd, endpoints_config_path);
+        meta["status_text"] = plain_status(agent, host, port, log_path);
+        meta["transcript"] = "";
+        meta["plain_mode"] = true;
+        meta["duel_active"] = executor.duel_active();
+        plain_meta->set(meta);
+    };
+    update_plain_meta();
+    executor.set_event_sink([&console_web](const nlohmann::json & event) {
+        if (console_web) console_web->on_event(event);
         const std::string type = event.value("type", "");
         if (type == "slot_start") {
             fprintf(stderr, "[duel] %s/%s slot=%s thinking...\n",
@@ -412,25 +523,18 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
     svc.toggle_thinking = []() {
         return std::string("reasoning view is only available in the interactive TUI");
     };
-    svc.restart_server = [&agent, &executor](const std::string & mode, int vision) {
+    svc.open_web_console = open_web_console;
+    svc.restart_server = [&agent, &executor, slot_manager](const std::string & mode, int vision) {
         std::string err;
         int requested_devs = 0;
         const bool numeric_devs = parse_positive_int(mode, requested_devs);
         if (mode == "duel" || numeric_devs) {
             if (requested_devs <= 0) requested_devs = executor.duel_developers();
-            if (is_local_host(agent.cfg.host)) {
-                if (!server_control::switch_mode("duel", vision, agent.cfg.host,
-                                                 agent.cfg.port, err)) {
-                    return "server switch failed: " + err;
-                }
-            } else if (!agent.api().health()) {
-                return "server not reachable: " + agent.cfg.host + ":" +
-                       std::to_string(agent.cfg.port);
-            }
-            std::string cap_err;
-            agent.cfg.power_override.clear();
-            if (!agent.refresh_caps(cap_err)) {
-                return std::string("caps refresh failed: ") + cap_err;
+            const int total_slots = configured_slot_total(slot_manager);
+            if (total_slots <= 3) {
+                return "3槽迭代无法启动：配置中可用槽位数需大于 3（当前 " +
+                       std::to_string(total_slots) +
+                       "）；无需/不会重启本地服务，请检查端点配置的 slots 与启用状态";
             }
             if (!executor.enter_duel("", agent.cfg, {}, 5000, err, requested_devs)) {
                 return std::to_string(requested_devs) + "开发者迭代启动失败: " + err;
@@ -439,6 +543,7 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
             return "power = " + std::to_string(requested_devs) + "开发者迭代 (duel) · repo=" +
                    executor.duel_repo() +
                    " · slots " + std::to_string(executor.duel_slots()) +
+                   " · 配置可用槽位 " + std::to_string(total_slots) +
                    " · ctx " + std::to_string(agent.cfg.n_ctx) +
                    " · 输入内容将进入竞争迭代流程";
         }
@@ -497,6 +602,10 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
         }
         ReplResult r = repl_execute(agent, line, svc);
         if (r.handled) {
+            if (line.rfind("/power", 0) == 0 && console_web) {
+                console_web->reset_live();
+            }
+            update_plain_meta();
             if (!r.output.empty()) {
                 printf("%s\n", r.output.c_str());
             }
@@ -513,8 +622,10 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
         } catch (const std::exception & e) {
             fprintf(stderr, "[error] %s\n", e.what());
         }
+        update_plain_meta();
         printf("\n\n");
     }
+    if (console_web) console_web->stop();
     printf("bye\n");
     return 0;
 }
@@ -522,7 +633,9 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
 int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             const std::string & one_shot_task, bool one_shot,
             const std::string & say_script, int duel_slots,
-            int duel_developers) {
+            int duel_developers,
+            std::shared_ptr<runtime::SlotManager> slot_manager,
+            const std::string & endpoints_config_path) {
     ui::AgentUi ui(std::move(opts));
     std::string err;
     if (!ui.start(err)) {
@@ -543,12 +656,54 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         },
         view_sink);
     app::SayTaskExecutor say_executor(flow, say_script);
+    std::unique_ptr<app::ConsoleWeb> console_web;
     auto mode_executor =
         std::make_unique<app::ModeTaskExecutor>(say_executor, agent.cfg);
     app::ModeTaskExecutor * mode = mode_executor.get();
     mode->set_duel_slots(duel_slots);
     mode->set_duel_developers(duel_developers);
-    mode->set_event_sink([&ui](const nlohmann::json & event) {
+    mode->set_endpoint_runtime(slot_manager, endpoints_config_path);
+    {
+        app::ConsoleWebDeps deps;
+        deps.slot_manager = slot_manager;
+        deps.endpoints_config_path = endpoints_config_path;
+        deps.repo_dir = tools::cwd;
+        deps.script_dir = "scripts/duel";
+        deps.console_state = [&ui, mode]() {
+            nlohmann::json c = ui.console_meta();
+            if (!c.is_object()) c = nlohmann::json::object();
+            c["status_text"] = ui.status_text();
+            std::string tr = ui.transcript_text();
+            if (tr.size() > 600000) tr = tr.substr(tr.size() - 600000);
+            c["transcript"] = tr;
+            c["server_log"] = ui.server_log_tail("80");
+            c["duel_active"] = mode->duel_active();
+            return c;
+        };
+        deps.duel_state = [mode]() { return mode->web_state(); };
+        deps.sync_endpoint_slots = [mode]() { mode->sync_endpoint_slots(); };
+        deps.on_node_removed = [mode](const std::string & id) {
+            mode->remove_agent(id);
+        };
+        console_web = std::make_unique<app::ConsoleWeb>(std::move(deps));
+        mode->set_console_blueprint(console_web->store());
+    }
+    auto update_console_meta = [&ui, &agent, endpoints_config_path]() {
+        ui.set_console_meta(
+            console_meta_json(agent, tools::cwd, endpoints_config_path));
+    };
+    update_console_meta();
+    auto open_web_console = [&console_web]() -> std::string {
+        std::string url;
+        std::string err;
+        if (!console_web || !console_web->ensure_started(url, err)) {
+            return "网页控制台不可用: " + err;
+        }
+        open_url_in_browser(url);
+        return "网页蓝图控制台: " + url + "（Ctrl+G / /web 可再次打开）";
+    };
+    mode->set_event_sink([&ui, &console_web](const nlohmann::json & event) {
+        if (console_web) console_web->on_event(event);
         const std::string type = event.value("type", "");
         if (type == "slot_start") {
             const std::string agent = event.value("agent_id", "?");
@@ -573,21 +728,7 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
     });
     std::unique_ptr<app::TaskExecutor> executor = std::move(mode_executor);
     ui.set_cancel_handler([&executor]() { executor->cancel(); });
-    ui.set_web_console_handler([mode]() -> std::string {
-        std::string url;
-        std::string err;
-        if (!mode->open_web_console(url, err)) {
-            return "网页控制台不可用: " + err;
-        }
-        const int n = MultiByteToWideChar(CP_UTF8, 0, url.data(),
-                                          (int) url.size(), nullptr, 0);
-        std::wstring wide((size_t) n, L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, url.data(), (int) url.size(), wide.data(),
-                            n);
-        ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr,
-                      SW_SHOWNORMAL);
-        return "网页蓝图控制台: " + url + "（Ctrl+G 可再次打开）";
-    });
+    ui.set_web_console_handler(open_web_console);
     ui.show_system(banner, false);
 
     ReplServices svc;
@@ -604,30 +745,22 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
                "\napproval: " + agent.cfg.approval_mode;
     };
     svc.toggle_thinking = [&ui]() { return ui.toggle_thinking(); };
-    svc.restart_server = [&ui, &agent, mode](const std::string & requested,
+    svc.open_web_console = open_web_console;
+    svc.restart_server = [&ui, &agent, mode, slot_manager](const std::string & requested,
                                               int vision) {
         std::string err;
         int requested_devs = 0;
         const bool numeric_devs = parse_positive_int(requested, requested_devs);
         if (requested == "duel" || numeric_devs) {
             if (requested_devs <= 0) requested_devs = mode->duel_developers();
-            if (is_local_host(agent.cfg.host)) {
-                ui.show_system(
-                    "正在切换到迭代模式：重启本地服务器并加载模型，"
-                    "通常需要 10–40 秒；服务器会以最小化窗口出现在任务栏。",
-                    false);
-                if (!server_control::switch_mode("duel", vision, agent.cfg.host,
-                                                 agent.cfg.port, err)) {
-                    return "server switch failed: " + err;
-                }
-            } else if (!agent.api().health()) {
-                return "server not reachable: " + agent.cfg.host + ":" +
-                       std::to_string(agent.cfg.port);
-            }
-            std::string cap_err;
-            agent.cfg.power_override.clear();
-            if (!agent.refresh_caps(cap_err)) {
-                return std::string("caps refresh failed: ") + cap_err;
+            const int total_slots = configured_slot_total(slot_manager);
+            if (total_slots <= 3) {
+                const std::string msg =
+                    "3槽迭代无法启动：配置中可用槽位数需大于 3（当前 " +
+                    std::to_string(total_slots) +
+                    "）；不会重启本地服务，请检查端点配置的 slots 与启用状态。";
+                ui.show_system(msg, true);
+                return msg;
             }
             if (!mode->enter_duel("", agent.cfg, {}, 5000, err, requested_devs)) {
                 return std::to_string(requested_devs) + "开发者迭代启动失败: " + err;
@@ -636,15 +769,14 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             ui.set_power("duel");
             ui.set_context(agent.cfg.n_ctx);
             ui.show_system(
-                std::to_string(requested_devs) + "开发者迭代已就绪：slots " +
-                    std::to_string(mode->duel_slots()) +
-                    " · ctx " + std::to_string(agent.cfg.n_ctx) +
-                    " · vision " + (agent.vision_enabled() ? "on" : "off") +
-                    "。输入任务开始；/stop 结束当前迭代。",
+                "3槽迭代已就绪：沿用已连接服务与端点配置（可用槽位 " +
+                    std::to_string(total_slots) +
+                    "），无需重启本地服务。输入任务开始；/stop 结束当前迭代。",
                 false);
             return "power = " + std::to_string(requested_devs) +
                    "开发者迭代 (duel) · repo=" + mode->duel_repo() +
                    " · slots " + std::to_string(mode->duel_slots()) +
+                   " · 配置可用槽位 " + std::to_string(total_slots) +
                    " · ctx " + std::to_string(agent.cfg.n_ctx) +
                    " · 输入内容将进入竞争迭代流程";
         }
@@ -707,6 +839,7 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             ui.show_system(std::string("[error] ") + e.what(), true);
         }
         ui.wait_drained(3000);
+        if (console_web) console_web->stop();
         ui.stop();
         agent.set_observer(nullptr);
         return 0;
@@ -719,6 +852,10 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         }
         ReplResult r = repl_execute(agent, line, svc);
         if (r.handled) {
+            if (line.rfind("/power", 0) == 0 && console_web) {
+                console_web->reset_live();
+            }
+            update_console_meta();
             ui.set_effort(agent.cfg.reasoning_effort);
             ui.set_power(agent.power_mode());
             ui.set_approval_mode(agent.cfg.approval_mode);
@@ -742,7 +879,9 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         } catch (const std::exception & e) {
             ui.show_system(std::string("[error] ") + e.what(), true);
         }
+        update_console_meta();
     }
+    if (console_web) console_web->stop();
     ui.wait_drained(1200);
     ui.stop();
     agent.set_observer(nullptr);
@@ -764,7 +903,9 @@ int run_duel(const AgentConfig & base,
              int max_rounds,
              int target_promotions,
              int developer_count,
-             const std::string & task) {
+             const std::string & task,
+             std::shared_ptr<runtime::SlotManager> slot_manager,
+             const std::string & endpoints_config_path) {
     if (repo.empty()) {
         fprintf(stderr, "[duel] --duel-repo is required\n");
         return 2;
@@ -781,41 +922,60 @@ int run_duel(const AgentConfig & base,
     // checker.
     config.gate_commands = gates;
     config.tick_ms = tick_ms > 0 ? tick_ms : 5000;
-    config.slot_count = slot_count > 0 ? slot_count : 3;
+    config.slot_count = slot_count > 0 ? slot_count : 0;
     config.max_rounds = max_rounds > 0 ? max_rounds : 0;
     config.target_promotions = target_promotions > 0 ? target_promotions : 0;
     config.developer_count = developer_count > 0 ? developer_count : 0;
+    config.slot_manager = std::move(slot_manager);
+    config.endpoints_config_path = endpoints_config_path;
     // Duel slots use the same remote capability probe as the interactive
     // path: derive the context/completion budget from the server's reported
-    // n_ctx instead of relying only on compile-time defaults.
+    // n_ctx instead of relying only on compile-time defaults. Endpoint-managed
+    // bases already carry their clamped client context.
     AgentConfig slot_base = base;
     slot_base.approval_mode = "yolo";
     slot_base.fast_reply_enabled = false;
+    const bool endpoint_managed =
+        !slot_base.endpoint_id.empty() && slot_base.n_ctx > 0;
     try {
-        ApiClient probe(slot_base.host, slot_base.port, slot_base.protocol);
-        const ServerCaps caps = probe.get_caps();
-        if (caps.n_ctx > 0) {
-            slot_base.caps = caps;
-            slot_base.n_ctx = caps.n_ctx;
-            if (!slot_base.max_tokens_explicit) {
-                int out = caps.n_ctx / 8;
-                if (caps.n_predict > 0 && caps.n_predict < out) {
-                    out = caps.n_predict;
+        if (!slot_base.remote_api) {
+            ApiClient probe(api_options_for(slot_base));
+            const ServerCaps caps = probe.get_caps();
+            if (caps.n_ctx > 0) {
+                ServerCaps merged = caps;
+                merged.tools = slot_base.caps.tools || caps.tools;
+                merged.vision = slot_base.caps.vision || caps.vision;
+                if (caps.total_slots <= 0 && slot_base.caps.total_slots > 0) {
+                    merged.total_slots = slot_base.caps.total_slots;
                 }
-                if (out > 32768) out = 32768;
-                if (out < 8192) {
-                    out = caps.n_ctx / 4 < 8192 ? caps.n_ctx / 4 : 8192;
-                }
-                if (out > 0) slot_base.max_tokens = out;
-            }
-            if (!slot_base.token_budget_explicit) {
-                const int quarter = std::max(1024, caps.n_ctx / 4);
-                const int b = caps.n_ctx - slot_base.max_tokens - 1024;
-                slot_base.token_budget = b > quarter ? b : quarter;
+                slot_base.caps = merged;
+                (void) endpoint_managed;
             }
         }
     } catch (...) {
         // Keep the local defaults when the server cannot be probed.
+    }
+    if (slot_base.n_ctx <= 0) {
+        try {
+            ApiClient probe(api_options_for(slot_base));
+            const ServerCaps caps = probe.get_caps();
+            if (caps.n_ctx > 0) {
+                slot_base.n_ctx = caps.n_ctx;
+                if (!slot_base.max_tokens_explicit) {
+                    int out = caps.n_ctx / 8;
+                    if (caps.n_predict > 0 && caps.n_predict < out) out = caps.n_predict;
+                    if (out > 32768) out = 32768;
+                    if (out < 8192) out = caps.n_ctx / 4 < 8192 ? caps.n_ctx / 4 : 8192;
+                    if (out > 0) slot_base.max_tokens = out;
+                }
+                if (!slot_base.token_budget_explicit) {
+                    const int quarter = std::max(1024, caps.n_ctx / 4);
+                    const int b = caps.n_ctx - slot_base.max_tokens - 1024;
+                    slot_base.token_budget = b > quarter ? b : quarter;
+                }
+            }
+        } catch (...) {
+        }
     }
     config.slot_base = slot_base;
     if (slot_base.n_ctx > 0) {
@@ -828,6 +988,14 @@ int run_duel(const AgentConfig & base,
     if (!runtime.start(config, err)) {
         fprintf(stderr, "[duel] start failed: %s\n", err.c_str());
         return 2;
+    }
+    {
+        std::string web_url;
+        std::string web_err;
+        if (runtime.open_web_console(web_url, web_err)) {
+            fprintf(stderr, "[duel] web console: %s\n", web_url.c_str());
+        }
+        fprintf(stderr, "[duel] slots=%d\n", runtime.slot_count());
     }
     runtime.set_event_sink([](const nlohmann::json & event) {
         const std::string type = event.value("type", "");
@@ -929,6 +1097,14 @@ int main(int argc, char ** argv) {
     std::vector<std::string> duel_gates;
     int duel_tick_ms = 5000;
     int duel_slots = 3;
+    bool duel_slots_explicit = false;
+    std::string endpoints_path;
+    std::string endpoint_select;
+    bool url_set = false;
+    bool protocol_set = false;
+    bool model_set = false;
+    bool temp_set = false;
+    bool effort_set = false;
     int duel_max_rounds = 0;
     int duel_target_promotions = 0;
     int duel_developers = 0;
@@ -968,6 +1144,11 @@ int main(int argc, char ** argv) {
             } else {
                 cfg.host = u;
             }
+            url_set = true;
+        } else if (a == "--endpoints") {
+            endpoints_path = next("--endpoints");
+        } else if (a == "--endpoint") {
+            endpoint_select = next("--endpoint");
         } else if (a == "--fast-url") {
             std::string u = next("--fast-url");
             size_t colon = u.find(':');
@@ -984,14 +1165,17 @@ int main(int argc, char ** argv) {
                 fprintf(stderr, "invalid protocol: %s (expected openai or anthropic)\n", cfg.protocol.c_str());
                 return 2;
             }
+            protocol_set = true;
         } else if (a == "--skills") {
             cfg.skills_dir = next("--skills");
         } else if (a == "--sessions-dir") {
             cfg.sessions_dir = next("--sessions-dir");
         } else if (a == "--model") {
             cfg.model = next("--model");
+            model_set = true;
         } else if (a == "--temp") {
             cfg.temperature = atof(next("--temp").c_str());
+            temp_set = true;
         } else if (a == "--effort") {
             std::string v = next("--effort");
             for (char & c : v) {
@@ -1002,6 +1186,7 @@ int main(int argc, char ** argv) {
                 return 2;
             }
             cfg.reasoning_effort = v;
+            effort_set = true;
         } else if (a == "--max-tokens") {
             cfg.max_tokens = atoi(next("--max-tokens").c_str());
             cfg.max_tokens_explicit = true;
@@ -1066,6 +1251,7 @@ int main(int argc, char ** argv) {
             duel_tick_ms = atoi(next("--duel-tick-ms").c_str());
         } else if (a == "--duel-slots") {
             duel_slots = atoi(next("--duel-slots").c_str());
+            duel_slots_explicit = duel_slots > 0;
         } else if (a == "--duel-max-rounds") {
             duel_max_rounds = atoi(next("--duel-max-rounds").c_str());
         } else if (a == "--duel-target-promotions") {
@@ -1149,9 +1335,61 @@ int main(int argc, char ** argv) {
     GetCurrentDirectoryW(4096, wdir);
     tools::cwd = wu8(wdir);
 
+    // Endpoint configuration: the single client-side registry of the local
+    // controllable server and every remote API endpoint. Loaded before any
+    // local/remote connection so SlotManager owns all of them.
+    app::EndpointRuntime endpoint_rt;
+    std::shared_ptr<runtime::SlotManager> slot_manager;
+    std::string endpoint_config_path;
+    {
+        const std::string repo_dir = duel_flag ? duel_repo : tools::cwd;
+        const int fallback_slots = duel_slots_explicit ? duel_slots : 3;
+        std::string ep_err;
+        if (!app::init_endpoint_runtime(endpoint_rt, endpoints_path, repo_dir,
+                                        cfg, fallback_slots, ep_err)) {
+            fprintf(stderr, "endpoint config error: %s\n", ep_err.c_str());
+            return 2;
+        }
+        slot_manager = endpoint_rt.manager;
+        endpoint_config_path = endpoint_rt.config_path;
+        runtime::EndpointInfo selected;
+        const runtime::EndpointInfo * info =
+            app::select_endpoint(*slot_manager, endpoint_select, selected);
+        if (!info) {
+            fprintf(stderr, "unknown endpoint: %s\n", endpoint_select.c_str());
+            return 2;
+        }
+        const AgentConfig cli = cfg;
+        AgentConfig resolved = app::agent_config_for_endpoint(cli, *info);
+        if (url_set) {
+            resolved.host = cli.host;
+            resolved.port = cli.port;
+        }
+        if (protocol_set) resolved.protocol = cli.protocol;
+        if (model_set) resolved.model = cli.model;
+        if (temp_set) resolved.temperature = cli.temperature;
+        if (effort_set) resolved.reasoning_effort = cli.reasoning_effort;
+        if (max_tokens_set) {
+            resolved.max_tokens = cli.max_tokens;
+            resolved.max_tokens_explicit = true;
+        }
+        if (budget_set) {
+            resolved.token_budget = cli.token_budget;
+            resolved.token_budget_explicit = true;
+        }
+        cfg = resolved;
+    }
+
     // TUI mode folds startup diagnostics into the welcome panel instead of
     // printing raw log lines above the interactive screen.
     const bool tui_candidate = !plain_flag && ui::Terminal::is_console() && !harness2;
+    if (!tui_candidate && !cfg.endpoint_id.empty()) {
+        fprintf(stderr, "[endpoint] %s kind=%s protocol=%s %s://%s:%d model=%s ctx=%d max_tokens=%d budget=%d\n",
+                cfg.endpoint_id.c_str(), cfg.remote_api ? "api" : "local",
+                cfg.protocol.c_str(), cfg.scheme.c_str(), cfg.host.c_str(),
+                cfg.port, cfg.model.c_str(), cfg.n_ctx, cfg.max_tokens,
+                cfg.token_budget);
+    }
 
     // bring MSVC tools (cl/ninja/cmake) into this process env so every
     // run_command child inherits them; one-time cost, no per-command overhead
@@ -1169,9 +1407,11 @@ int main(int argc, char ** argv) {
     if (duel_flag) {
         return run_duel(cfg, duel_repo, duel_base, duel_mainline,
                         duel_worktree_root, duel_run_dir, duel_script_dir,
-                        duel_gates, duel_tick_ms, duel_slots,
+                        duel_gates, duel_tick_ms,
+                        duel_slots_explicit ? duel_slots : 0,
                         duel_max_rounds, duel_target_promotions,
-                        duel_developers, task);
+                        duel_developers, task, slot_manager,
+                        endpoint_config_path);
     }
 
     context::Store context_store;
@@ -1201,22 +1441,45 @@ int main(int argc, char ** argv) {
                 }
             }
             if (!found) {
-                if (!tui_candidate) {
-                    fprintf(stderr, "[warn] model '%s' not on server, using '%s'\n",
-                            cfg.model.c_str(), models[0].c_str());
+                if (agent.cfg.remote_api) {
+                    // Remote providers often expose aliases or a partial list;
+                    // never silently switch away from the configured model.
+                    if (!tui_candidate) {
+                        fprintf(stderr, "[warn] model '%s' not listed by endpoint '%s'; keeping configured model\n",
+                                cfg.model.c_str(), cfg.endpoint_id.c_str());
+                    }
+                } else {
+                    if (!tui_candidate) {
+                        fprintf(stderr, "[warn] model '%s' not on server, using '%s'\n",
+                                cfg.model.c_str(), models[0].c_str());
+                    }
+                    agent.cfg.model = models[0];
+                    cfg.model = models[0];
                 }
-                agent.cfg.model = models[0];
-                cfg.model = models[0];
             }
         }
 
         // adapt to what the server reports: context size, completion cap, tool support
+        const bool endpoint_managed =
+            !agent.cfg.endpoint_id.empty() && agent.cfg.n_ctx > 0;
         ServerCaps caps = agent.api().get_caps();
         if (caps.n_ctx > 0) {
-            agent.cfg.n_ctx = caps.n_ctx;
-            agent.cfg.caps = caps;
-            if (!max_tokens_set) {
-                int out = caps.n_ctx / 8; // a completion larger than this rarely helps
+            if (!endpoint_managed) agent.cfg.n_ctx = caps.n_ctx;
+            if (endpoint_managed) {
+                ServerCaps merged = caps;
+                merged.tools = agent.cfg.caps.tools || caps.tools;
+                merged.vision = agent.cfg.caps.vision || caps.vision;
+                if (caps.total_slots <= 0 && agent.cfg.caps.total_slots > 0) {
+                    merged.total_slots = agent.cfg.caps.total_slots;
+                }
+                agent.cfg.caps = merged;
+            } else {
+                agent.cfg.caps = caps;
+            }
+            const int eff_ctx =
+                agent.cfg.n_ctx > 0 ? agent.cfg.n_ctx : caps.n_ctx;
+            if (!max_tokens_set && !endpoint_managed) {
+                int out = eff_ctx / 8; // a completion larger than this rarely helps
                 if (caps.n_predict > 0 && caps.n_predict < out) {
                     out = caps.n_predict;
                 }
@@ -1224,19 +1487,19 @@ int main(int argc, char ** argv) {
                     out = 32768;
                 }
                 if (out < 8192) {
-                    out = caps.n_ctx / 4 < 8192 ? caps.n_ctx / 4 : 8192;
+                    out = eff_ctx / 4 < 8192 ? eff_ctx / 4 : 8192;
                 }
                 agent.cfg.max_tokens = out;
             }
-            if (!budget_set) {
-                int b = caps.n_ctx - agent.cfg.max_tokens - 1024;
-                agent.cfg.token_budget = b > caps.n_ctx / 4 ? b : caps.n_ctx / 4;
+            if (!budget_set && !endpoint_managed) {
+                int b = eff_ctx - agent.cfg.max_tokens - 1024;
+                agent.cfg.token_budget = b > eff_ctx / 4 ? b : eff_ctx / 4;
             }
             cfg = agent.cfg;
             if (!tui_candidate) {
                 fprintf(stderr, "[caps] n_ctx=%d n_predict=%d slots=%d tools=%d parallel_tools=%d "
                                 "-> max_tokens=%d budget=%d\n",
-                        caps.n_ctx, caps.n_predict, caps.total_slots, (int) caps.tools,
+                        agent.cfg.n_ctx, caps.n_predict, caps.total_slots, (int) agent.cfg.caps.tools,
                         (int) caps.parallel_tool_calls, agent.cfg.max_tokens, agent.cfg.token_budget);
             }
         }
@@ -1303,7 +1566,7 @@ int main(int argc, char ** argv) {
         banner << "prompt cache: warming system+tools in background\n";
     }
     banner << "输入任务；Ctrl+J/Shift+Enter 换行；/ 命令；Ctrl+O 收起思考；"
-              "Ctrl+G 网页蓝图；滚轮/PageUp 回滚；Shift+拖动选择；"
+              "Ctrl+G 网页蓝图(随时可用，同 /web)；滚轮/PageUp 回滚；Shift+拖动选择；"
               "Ctrl+Y/F2 复制全文；Ctrl+D 退出";
 
     if (use_tui) {
@@ -1324,7 +1587,8 @@ int main(int argc, char ** argv) {
 
         const bool one_shot = !task.empty();
         const int rc = run_tui(agent, uo, banner.str(), task, one_shot, say_script_opt,
-                               duel_slots, duel_developers);
+                               duel_slots_explicit ? duel_slots : 0, duel_developers,
+                               slot_manager, endpoint_config_path);
         if (rc >= 0) {
             return rc;
         }
@@ -1354,5 +1618,6 @@ int main(int argc, char ** argv) {
     }
 
     return run_plain_repl(agent, cfg.host, cfg.port, server_log, say_script_opt,
-                          duel_slots, duel_developers);
+                          duel_slots_explicit ? duel_slots : 0, duel_developers,
+                          slot_manager, endpoint_config_path);
 }

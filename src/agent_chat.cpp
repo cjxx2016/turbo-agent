@@ -72,8 +72,10 @@ nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet, bool 
             {"stream_options", {{"include_usage", true}}},
             {"temperature", cfg.temperature},
             {"max_tokens", cfg.max_tokens},
-            {"cache_prompt", true},
         };
+        if (!cfg.remote_api) {
+            payload["cache_prompt"] = true; // llama-server only; remote APIs may reject it
+        }
         msgs.push_back(nlohmann::json{{"role", "system"}, {"content", sys}});
         for (const auto & m : view.messages) {
             msgs.push_back(m);

@@ -6,6 +6,7 @@
 #include "duel_project.h"
 #include "local_agent_slot.h"
 #include "say_duel_service.h"
+#include "../runtime/slot_manager.h"
 #include "../say/say_runtime.h"
 
 #include <functional>
@@ -14,6 +15,8 @@
 #include <vector>
 
 namespace app {
+
+class BlueprintStore;
 
 struct DuelRuntimeConfig {
     std::string repo;
@@ -25,11 +28,22 @@ struct DuelRuntimeConfig {
     std::vector<std::string> gate_commands;
     int tick_ms = 5000;
     int idle_limit = 0; // 0 = run until cancelled
-    int slot_count = 3; // remote/llama-server slots; all share slot_base
+    // Cap for the local endpoint's slots; 0 = use the endpoint config's slot
+    // count (or 3 when no endpoint config exists).
+    int slot_count = 0;
     int developer_count = 0; // 0 = existing/default blueprint; >0 = N developer blueprint
     int max_rounds = 0; // 0 = infinite; test/ops cap
     int target_promotions = 0; // 0 = infinite; stop after N mainline updates
     AgentConfig slot_base;
+    // Endpoint registry preloaded at client startup. When null the runtime
+    // seeds a single local endpoint from slot_base / endpoints_config_path.
+    std::shared_ptr<runtime::SlotManager> slot_manager;
+    std::string endpoints_config_path;
+    // Optional persistently owned blueprint store (used by the interactive
+    // ConsoleWeb so the webpage and duel share one live configuration).
+    BlueprintStore * shared_blueprint = nullptr;
+    // Interactive console sessions host the web page in ConsoleWeb instead.
+    bool enable_web_console = true;
 };
 
 class SayDuelRuntime {
@@ -49,6 +63,13 @@ public:
     bool open_web_console(std::string & url, std::string & err);
     void stop_web_console();
     nlohmann::json blueprint_state();
+    std::shared_ptr<runtime::SlotManager> slot_manager() const;
+    std::string web_url() const;
+    int slot_count() const;
+    // Hot-sync Say slots after endpoint edits (returns warnings).
+    nlohmann::json sync_endpoint_slots();
+    // Drain and remove a deleted blueprint node's agent, if materialized.
+    void remove_agent(const std::string & id);
 
 private:
     struct Impl;
