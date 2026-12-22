@@ -8,6 +8,7 @@
 
 #include "task_executor.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -25,6 +26,10 @@ public:
     void cancel() override;
 
     bool reload(std::string & err);
+    // Replace the default agent's NL source (console assistant flow edits).
+    bool set_script_source(const std::string & source, std::string & err);
+    // Forward NLSay runtime events (step/log/...) to the blueprint observer.
+    void set_event_sink(std::function<void(const nlohmann::json &)> sink);
     bool active() const;
     const std::string & script_path() const;
 

@@ -146,6 +146,24 @@ bool SayTaskExecutor::reload(std::string & err) {
     return impl_->runtime_.reload_agent_file("default", err);
 }
 
+bool SayTaskExecutor::set_script_source(const std::string & source,
+                                        std::string & err) {
+    if (!impl_->enabled_) {
+        err = "say executor is disabled";
+        return false;
+    }
+    if (source.empty()) {
+        err = "script source is empty";
+        return false;
+    }
+    return impl_->runtime_.reload_agent("default", source, err);
+}
+
+void SayTaskExecutor::set_event_sink(
+    std::function<void(const nlohmann::json &)> sink) {
+    impl_->runtime_.set_event_sink(std::move(sink));
+}
+
 bool SayTaskExecutor::active() const {
     return impl_->enabled_;
 }

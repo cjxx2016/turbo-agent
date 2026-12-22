@@ -737,7 +737,13 @@ start(task)
                 let work_ctx = "work-" + sid + "-r" + round
                 context_create(work_ctx)
                 context_switch(work_ctx)
-                let impl_out = ask(impl_prompt(round, main_c, own_ws, advice, briefing))
+                let inbox_msgs = host_call("duel_node_inbox", "{{AGENT}}")
+                let inbox_note = ""
+                forin(msg, inbox_msgs)
+                    inbox_note = inbox_note + "\n\nOPERATOR_ADJUSTMENT (from console operator; apply in this iteration): " + msg
+                    log("{{AGENT}}: received operator adjustment: " + clip(msg, 160))
+                end
+                let impl_out = ask(impl_prompt(round, main_c, own_ws, advice, briefing) + inbox_note)
                 let tr = host_call("project_run_tests", "{{AGENT}}")
                 let sm = host_call("project_run_smoke", "{{AGENT}}")
                 if !tr["ok"] || !sm["ok"]

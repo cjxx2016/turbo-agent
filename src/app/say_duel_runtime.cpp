@@ -725,18 +725,68 @@ nlohmann::json SayDuelRuntime::blueprint_state() {
         {"mainline_ref", impl_->config.mainline_ref},
         {"mainline_commit", ""},
         {"nodes", nlohmann::json::array()},
+        {"design_nodes", nlohmann::json::array()},
+        {"runtime_agents", nlohmann::json::array()},
+        {"project", nlohmann::json::object()},
         {"agents", nlohmann::json::array()},
         {"slots", nlohmann::json::array()},
         {"requirements", nlohmann::json::object()},
     };
+    nlohmann::json design = nlohmann::json::array();
+    if (impl_->blueprint) design = impl_->blueprint->nodes_json();
+    state["design_nodes"] = design;
     if (impl_->project) {
         std::string project_err;
         state["mainline_commit"] = impl_->project->mainline_commit(project_err);
+        nlohmann::json ws = nlohmann::json::object();
+        for (const auto & kv : impl_->project->workspaces_map()) {
+            ws[kv.first] = nlohmann::json{{"path", kv.second},
+                                          {"branch",
+                                           "ta/duel/" + kv.first}};
+        }
+        state["project"] = nlohmann::json{
+            {"repo", impl_->config.repo},
+            {"is_git", true},
+            {"bootstrapped", impl_->project->bootstrapped()},
+            {"mainline_ref", impl_->config.mainline_ref},
+            {"mainline_commit", state["mainline_commit"]},
+            {"workspaces", ws},
+        };
     }
-    if (impl_->blueprint) state["nodes"] = impl_->blueprint->nodes_json();
-    if (impl_->service) state["requirements"] = impl_->service->requirements_state();
     if (impl_->runtime) {
-        state["agents"] = impl_->runtime->agents();
+        const std::vector<std::string> runtime_ids =
+            impl_->runtime->agents();
+        state["agents"] = runtime_ids;
+        state["runtime_agents"] = runtime_ids;
+        // Only materialized agents belong to the live architecture graph.
+        // Blueprint nodes remain design templates until the assistant script
+        // actually creates their agents (agent_create) at task start.
+        std::map<std::string, nlohmann::json> by_id;
+        for (const auto & item : design) {
+            if (item.is_object() && item.contains("id") &&
+                item["id"].is_string()) {
+                by_id[item["id"].get<std::string>()] = item;
+            }
+        }
+        nlohmann::json live_nodes = nlohmann::json::array();
+        for (const auto & id : runtime_ids) {
+            if (id == "assistant" || id.empty()) continue;
+            nlohmann::json node = nlohmann::json::object();
+            const auto it = by_id.find(id);
+            if (it != by_id.end() && it->second.is_object()) {
+                node = it->second;
+            } else {
+                node = {{"id", id},
+                        {"title", id},
+                        {"role", "developer"},
+                        {"enabled", true},
+                        {"script", ""}};
+            }
+            node["materialized"] = true;
+            node["runtime"] = true;
+            live_nodes.push_back(std::move(node));
+        }
+        state["nodes"] = std::move(live_nodes);
         nlohmann::json slots = nlohmann::json::array();
         for (const auto & slot : impl_->runtime->slot_status()) {
             slots.push_back({{"id", slot.id},
@@ -752,6 +802,7 @@ nlohmann::json SayDuelRuntime::blueprint_state() {
             state["web_url"] = impl_->web->url();
         }
     }
+    if (impl_->service) state["requirements"] = impl_->service->requirements_state();
     if (impl_->slot_manager) {
         state["endpoints"] = impl_->slot_manager->to_json();
     }
@@ -787,6 +838,24 @@ void SayDuelRuntime::remove_agent(const std::string & id) {
         std::string remove_err;
         impl_->runtime->remove_agent(id, true, remove_err);
     }
+}
+
+bool SayDuelRuntime::push_node_message(const std::string & id,
+                                       const std::string & text) {
+    if (id.empty() || text.empty()) return false;
+    if (impl_->service) {
+        impl_->service->push_node_message(id, text);
+        return true;
+    }
+    if (impl_->runtime && impl_->runtime->has_agent(id)) {
+        // Before the service is constructed there is no inbox consumer yet.
+        return false;
+    }
+    return false;
+}
+
+void SayDuelRuntime::on_console_input_applied(const std::string & text) {
+    (void) text;
 }
 
 void SayDuelRuntime::cancel() {

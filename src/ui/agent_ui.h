@@ -55,6 +55,9 @@ public:
 
     // blocks until a line is submitted (or the user exits)
     bool read_line(std::string & line);
+    // Thread-safe programmatic input (web main conversation): echoes the text
+    // and queues it exactly like pressing Enter in the console.
+    bool enqueue_input(const std::string & text);
     bool exit_requested() const { return exit_.load(); }
     void request_exit();
 
@@ -225,6 +228,14 @@ private:
 
     mutable std::mutex meta_mu_;
     nlohmann::json console_meta_ = nlohmann::json::object();
+
+    // Render-thread transcript mirror for the web console; avoids posting a
+    // Copy event (and blocking an HTTP worker) on every /api/state poll.
+    mutable std::mutex transcript_mu_;
+    std::string transcript_cache_;
+    std::atomic<unsigned long long> transcript_generation_{1};
+    unsigned long long transcript_rendered_generation_ = 0;
+    void refresh_transcript_cache();
 
     mutable std::mutex snap_mu_;
     std::string snapshot_;

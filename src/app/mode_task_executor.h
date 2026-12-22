@@ -42,6 +42,10 @@ public:
     nlohmann::json web_state();
     void sync_endpoint_slots();
     void remove_agent(const std::string & id);
+    // Send an operator adjustment message to a node (queued until the flow
+    // materializes the node, then consumed by its next iteration).
+    bool inject_node_message(const std::string & id, const std::string & text,
+                             std::string & err);
     int duel_slots() const;
     int duel_developers() const;
     bool duel_active() const;

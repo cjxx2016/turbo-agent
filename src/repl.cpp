@@ -282,8 +282,9 @@ ReplResult repl_execute(Agent & agent, const std::string & line, const ReplServi
             if (v == "低占用" || v == "低占用模式" || v == "fast") v = "fast";
             else if (v == "日常" || v == "daily") v = "daily";
             else if (v == "双路" || v == "双路模式" || v == "redblue") v = "redblue";
-            else if (v == "3槽迭代" || v == "三槽迭代" || v == "迭代" ||
-                     v == "duel" || v == "3slot") v = "duel";
+            else if (v == "3槽迭代" || v == "三槽迭代" || v == "3槽" ||
+                     v == "三槽" || v == "迭代" || v == "duel" ||
+                     v == "3slot") v = "duel";
             // keep the previous aliases working for existing scripts
             else if (v == "急速") v = "fast";
             else if (v == "红黑对抗" || v == "红黑") v = "redblue";

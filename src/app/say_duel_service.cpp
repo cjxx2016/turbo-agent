@@ -273,6 +273,24 @@ struct SayDuelService::Impl {
                 }
                 return nlohmann::json("");
             });
+        runtime_.bind_host("blueprint_assistant_prompt",
+            [this](const nlohmann::json &) {
+                if (!blueprint_) return nlohmann::json("");
+                const nlohmann::json a = blueprint_->assistant_json();
+                return nlohmann::json(a.value("prompt_preview", std::string()));
+            });
+        runtime_.bind_host("duel_node_inbox",
+            [this](const nlohmann::json & args) {
+                const std::string agent = arg_string(args, 0);
+                nlohmann::json out = nlohmann::json::array();
+                std::lock_guard<std::mutex> lock(inbox_mu_);
+                auto it = node_inboxes_.find(agent);
+                if (it != node_inboxes_.end()) {
+                    for (const auto & msg : it->second) out.push_back(msg);
+                    it->second.clear();
+                }
+                return out;
+            });
         runtime_.bind_host("requirements_reset",
             [this](const nlohmann::json & args) {
                 std::string err;
@@ -1675,6 +1693,8 @@ struct SayDuelService::Impl {
     std::shared_ptr<runtime::SlotManager> slot_manager_;
     std::mutex grants_mu_;
     std::map<long, runtime::SlotGrant> grants_;
+    std::mutex inbox_mu_;
+    std::map<std::string, std::vector<std::string>> node_inboxes_;
 
     // Cross-agent coordination state: one mainline lock (serializes all
     // mainline comparisons/merges), one waiter, and pair rendezvous records.
@@ -1704,6 +1724,7 @@ struct SayDuelService::Impl {
     int target_promotions_ = 0;
     int context_budget_ = 0;
     unsigned long long submission_id_ = 0;
+    std::string assistant_source_;
     std::atomic<bool> loaded_{false};
     std::atomic<bool> running_{false};
     std::thread worker_;
@@ -1729,10 +1750,16 @@ bool SayDuelService::load(std::string & err) {
     }
     const std::filesystem::path assistant_path =
         std::filesystem::u8path(impl_->script_dir_) / "assistant.nl";
-    std::string source = read_text(assistant_path, err);
-    if (!err.empty()) {
-        return false;
+    std::string source = impl_->blueprint_
+                             ? impl_->blueprint_->assistant_custom_script()
+                             : std::string();
+    if (source.empty()) {
+        source = read_text(assistant_path, err);
+        if (!err.empty()) {
+            return false;
+        }
     }
+    impl_->assistant_source_ = source;
     if (!impl_->requirements_->load(err)) {
         return false;
     }
@@ -1752,6 +1779,26 @@ bool SayDuelService::submit(const std::string & input, std::string & out,
         return false;
     }
     try {
+        if (impl_->blueprint_) {
+            std::string desired = impl_->blueprint_->assistant_custom_script();
+            if (desired.empty()) {
+                const std::filesystem::path assistant_path =
+                    std::filesystem::u8path(impl_->script_dir_) / "assistant.nl";
+                std::string rerr;
+                const std::string file_source =
+                    read_text(assistant_path, rerr);
+                if (rerr.empty() && !file_source.empty()) desired = file_source;
+            }
+            if (!desired.empty() && desired != impl_->assistant_source_) {
+                std::string rerr;
+                if (!impl_->runtime_.reload_agent("assistant", desired,
+                                                  rerr)) {
+                    err = "assistant script reload failed: " + rerr;
+                    return false;
+                }
+                impl_->assistant_source_ = desired;
+            }
+        }
         ++impl_->submission_id_;
         if (!impl_->requirements_->reset(input, err)) {
             return false;
@@ -1792,6 +1839,13 @@ void SayDuelService::set_slot_factory(SlotFactory factory) {
 void SayDuelService::set_slot_manager(
     std::shared_ptr<runtime::SlotManager> manager) {
     impl_->slot_manager_ = std::move(manager);
+}
+
+void SayDuelService::push_node_message(const std::string & agent_id,
+                                       const std::string & text) {
+    if (agent_id.empty() || text.empty()) return;
+    std::lock_guard<std::mutex> lock(impl_->inbox_mu_);
+    impl_->node_inboxes_[agent_id].push_back(text);
 }
 
 void SayDuelService::set_idle_limit(int limit) {

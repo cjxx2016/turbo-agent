@@ -62,6 +62,13 @@ bool file_exists(const std::string & path) {
     return std::filesystem::exists(std::filesystem::u8path(path), ec);
 }
 
+bool path_is_git_repo(const std::string & path) {
+    if (path.empty()) return false;
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::u8path(path) / ".git",
+                                   ec);
+}
+
 } // namespace
 
 struct ConsoleWeb::Impl {
@@ -116,14 +123,23 @@ struct ConsoleWeb::Impl {
                 {"repo", deps.repo_dir},
                 {"mainline_ref", "refs/heads/ta/main"},
                 {"mainline_commit", ""},
-                {"nodes", store ? store->nodes_json()
-                                : nlohmann::json::array()},
+                {"nodes", nlohmann::json::array()},
+                {"design_nodes", store ? store->nodes_json()
+                                       : nlohmann::json::array()},
+                {"runtime_agents", nlohmann::json::array({"assistant"})},
+                {"project",
+                 {{"repo", deps.repo_dir},
+                  {"is_git", path_is_git_repo(deps.repo_dir)},
+                  {"bootstrapped", false},
+                  {"mainline_ref", "refs/heads/ta/main"},
+                  {"mainline_commit", ""},
+                  {"workspaces", nlohmann::json::object()}}},
                 {"assistant", nlohmann::json::object()},
                 {"pair", nlohmann::json::object()},
                 {"pending", ""},
                 {"round", 0},
                 {"task", ""},
-                {"agents", nlohmann::json::array()},
+                {"agents", nlohmann::json::array({"assistant"})},
                 {"slots", nlohmann::json::array()},
             };
             if (deps.slot_manager) {
@@ -137,6 +153,41 @@ struct ConsoleWeb::Impl {
                 base["console"] = {{"error", e.what()}};
             } catch (...) {
                 base["console"] = {{"error", "console state unavailable"}};
+            }
+        }
+        if (!got_duel && base.contains("console") &&
+            base["console"].is_object()) {
+            const auto & c = base["console"];
+            const bool running = c.value("running", false);
+            const std::string status_text = c.value("status_text", "");
+            std::string stage = running ? "running" : "idle";
+            if (status_text.find("phase: thinking") != std::string::npos) {
+                stage = "thinking";
+            } else if (status_text.find("phase: answering") != std::string::npos) {
+                stage = "answering";
+            } else if (status_text.find("phase: tool") != std::string::npos) {
+                stage = "tool";
+            } else if (status_text.find("phase: waiting") != std::string::npos) {
+                stage = "waiting";
+            }
+            base["assistant"] = {
+                {"id", "assistant"},
+                {"title",
+                 store ? store->assistant_json().value("title", "Assistant")
+                       : std::string("Assistant")},
+                {"role", "assistant"},
+                {"status", running ? "thinking" : "idle"},
+                {"stage", stage},
+                {"context", "main"},
+                {"slot", ""},
+                {"last_prompt", c.value("last_input", "")},
+                {"last_output", ""},
+            };
+            if (running && stage == "thinking") {
+                // Live step line from the console's NLSay flow is merged by
+                // BlueprintServer::snapshot; keep the node active here.
+                base["assistant"]["active_line"] =
+                    base["assistant"].value("active_line", 0);
             }
         }
         return base;
@@ -222,6 +273,46 @@ struct ConsoleWeb::Impl {
                 res["endpoints"] = deps.slot_manager->to_json();
             }
             return res;
+        });
+        server->set_console_input([this](const nlohmann::json & req) {
+            const std::string text =
+                req.is_object() ? req.value("text", std::string())
+                                : std::string();
+            if (text.empty()) {
+                return nlohmann::json{{"ok", false},
+                                      {"error", "text is required"}};
+            }
+            std::string err;
+            if (!deps.console_input || !deps.console_input(text, err)) {
+                return nlohmann::json{
+                    {"ok", false},
+                    {"error", err.empty() ? "console input unavailable" : err}};
+            }
+            return nlohmann::json{{"ok", true}, {"error", ""}, {"queued", true}};
+        });
+        server->set_node_message([this](const nlohmann::json & req) {
+            const std::string id = req.is_object()
+                                       ? req.value("id", std::string())
+                                       : std::string();
+            const std::string text = req.is_object()
+                                         ? req.value("text", std::string())
+                                         : std::string();
+            if (id.empty() || text.empty()) {
+                return nlohmann::json{
+                    {"ok", false}, {"error", "id and text are required"}};
+            }
+            std::string err;
+            if (!deps.node_input || !deps.node_input(id, text, err)) {
+                return nlohmann::json{
+                    {"ok", false},
+                    {"error", err.empty() ? "node messaging unavailable" : err}};
+            }
+            if (server) {
+                server->on_event({{"type", "node_message"},
+                                  {"agent_id", id},
+                                  {"text", text}});
+            }
+            return nlohmann::json{{"ok", true}, {"error", ""}, {"queued", true}};
         });
     }
 };

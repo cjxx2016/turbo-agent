@@ -129,6 +129,7 @@ start(input)
             "\nAGENT_PLAN_BAR (SECONDARY, ADJUSTABLE):\n" + env_get("agent_plan_bar") +
             "\nAGENT_PLAN (SECONDARY, ADJUSTABLE):\n" + env_get("plan") +
             "\nGOAL_QUALITY_STRATEGY (task-specific; derived by assistant from USER_GOAL/USER_REQUIREMENTS; apply the sections relevant to your role):\n" + env_get("goal_strategy") +
+            "\nASSISTANT_OPERATOR_INSTRUCTIONS (from blueprint assistant node):\n" + host_call("blueprint_assistant_prompt") +
             "\nNODE_PROMPT:\n" + host_call("node_prompt", node_id) +
             "\nTEST_SUITE_POLICY (REQUIRED PROCESS):\n" + test_policy() +
             "\nENGINEERING & MODULARITY STANDARD:\n" + engineering_policy()
@@ -148,6 +149,7 @@ start(input)
     let initial_nodes = ensure_nodes()
     log("planning the task...")
     let plan_prompt = "ROLE: Planner for the enabled developer nodes.\n" +
+        "OPERATOR_INSTRUCTIONS (from blueprint assistant node; follow unless they conflict with TASK):\n" + host_call("blueprint_assistant_prompt") + "\n" +
         "OBJECTIVE: Produce a concise shared implementation approach and acceptance criteria for the single user-visible deliverable. Every enabled node targets the same deliverable and criteria; give each node a distinct implementation perspective relevant to this task (for example core architecture, strongest user-visible quality dimension, innovation/experience, reliability/performance—choose what fits TASK). Never assign a different deliverable, a partial fallback, or a verification-only role. If TASK requires a file or layout, all nodes honor it.\n" +
         "INPUTS:\nNODES:\n" + node_specs(initial_nodes) + "\nTASK:\n" + input + "\n" +
         "Also include a proposed functional decomposition and a fast modular test-suite strategy under tests/ (entry tests/run.cmd): direct interface/function checks, how cases will be created/adjusted/removed across iterations, and how suites will be combined at merge. Do not use screenshots or simulated clicks as the fast-test mechanism. If the user task specifies its own test plan or layout, adapt to that instead.
@@ -186,6 +188,7 @@ start(input)
 
     log("planning goal quality strategy...")
     let strategy_prompt = "ROLE: User-goal quality strategist (assistant thinking step before any development).\n" +
+        "OPERATOR_INSTRUCTIONS (from blueprint assistant node; follow unless they conflict with TASK/USER_REQUIREMENTS):\n" + host_call("blueprint_assistant_prompt") + "\n" +
         "OBJECTIVE: Convert TASK + USER_GOAL + USER_REQUIREMENTS into a task-specific quality strategy that later guides developers, evaluators, and merge workers. Derive everything ONLY from this task's user goal/requirements; do not import checklists or assumptions from other task types (do not assume visual/UI, performance, etc. unless this task's goal implies them).\n" +
         "INPUTS:\nTASK:\n" + input + "\nUSER_GOAL:\n" + user_goal + "\nUSER_REQUIREMENTS:\n" + host_call("requirements_digest_all") + "\nPLAN (advisory):\n" + clip(plan, 6000) + "\n" +
         "THINK THROUGH:\n" +

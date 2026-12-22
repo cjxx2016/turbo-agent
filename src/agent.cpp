@@ -35,6 +35,10 @@ Agent::Agent(AgentConfig c, context::Manager * external_context)
     api_ = std::make_unique<ApiClient>(api_options_for(cfg));
     default_observer_ = std::make_unique<PlainObserver>();
     observer = default_observer_.get();
+    build_system_prompt();
+}
+
+void Agent::build_system_prompt() {
     sys_prompt = base_system_prompt(workspace_);
     // Tool-call counts are not hard-limited; rely on prompt guidance plus a
     // high-cost time budget enforced by the task loop as a final fallback.
@@ -85,6 +89,12 @@ Agent::Agent(AgentConfig c, context::Manager * external_context)
             sys_prompt += ".";
         }
     }
+}
+
+void Agent::set_system_prompt_append(const std::string & append) {
+    if (cfg.system_prompt_append == append) return;
+    cfg.system_prompt_append = append;
+    build_system_prompt();
 }
 
 Agent::~Agent() {

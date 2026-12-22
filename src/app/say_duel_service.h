@@ -48,6 +48,9 @@ public:
     // manager_state / manager_acquire / manager_release (capability-tier
     // slot requests). The manager must outlive the service.
     void set_slot_manager(std::shared_ptr<runtime::SlotManager> manager);
+    // Operator adjustment message for a specific agent, consumed by the
+    // developer script at the start of its next iteration.
+    void push_node_message(const std::string & agent_id, const std::string & text);
     // 0 means run until cancelled; positive values stop after that many
     // consecutive batches without a mainline update.
     void set_idle_limit(int limit);

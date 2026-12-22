@@ -23,8 +23,10 @@
 #include <cstdio>
 #include <cctype>
 #include <algorithm>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -248,7 +250,7 @@ void print_help() {
         "  --duel-slots N    cap local execution slots (default: endpoint config slots, or 3)\n"
         "  --duel-max-rounds N  stop after N batches (default 0 = infinite)\n"
         "  --duel-target-promotions N  stop after N successful mainline CAS (default 0)\n"
-        "  --duel-developers N  developer nodes in iteration blueprint (default 3; alias --power N)\n"
+        "  --power N          manually activate N-developer 3-slot iteration at startup (alias --duel-developers)\n"
         "  --no-color        disable ANSI colours in the TUI (NO_COLOR also works)\n"
         "\n"
         "REPL commands: /help lists them all (also /status /serverlog /thinking)\n");
@@ -387,6 +389,10 @@ int configured_slot_total(
 
 bool open_url_in_browser(const std::string & url) {
     if (url.empty()) return false;
+    if (const char * no_browser = std::getenv("TURBO_AGENT_NO_BROWSER");
+        no_browser && *no_browser != '\0') {
+        return true; // automation/headless: keep the URL without launching a browser
+    }
     const int n = MultiByteToWideChar(CP_UTF8, 0, url.data(),
                                       (int) url.size(), nullptr, 0);
     if (n <= 0) return false;
@@ -400,13 +406,53 @@ bool open_url_in_browser(const std::string & url) {
 struct ConsoleMetaState {
     mutable std::mutex mu;
     nlohmann::json meta = nlohmann::json::object();
+    std::string transcript;
     void set(const nlohmann::json & m) {
         std::lock_guard<std::mutex> lock(mu);
         meta = m.is_object() ? m : nlohmann::json::object();
     }
+    void append_transcript(const std::string & chunk) {
+        std::lock_guard<std::mutex> lock(mu);
+        transcript += chunk;
+        if (transcript.size() > 600000) {
+            transcript.erase(0, transcript.size() - 600000);
+        }
+    }
     nlohmann::json get() const {
         std::lock_guard<std::mutex> lock(mu);
-        return meta;
+        nlohmann::json out = meta.is_object() ? meta : nlohmann::json::object();
+        out["transcript"] = transcript;
+        return out;
+    }
+};
+
+struct PlainInputQueue {
+    struct Item {
+        std::string text;
+        bool from_web = false;
+    };
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<Item> items;
+    bool eof = false;
+    void push(const std::string & text, bool from_web) {
+        std::lock_guard<std::mutex> lock(mu);
+        items.push_back({text, from_web});
+        cv.notify_all();
+    }
+    void close() {
+        std::lock_guard<std::mutex> lock(mu);
+        eof = true;
+        cv.notify_all();
+    }
+    bool pop(std::string & text, bool & from_web) {
+        std::unique_lock<std::mutex> lock(mu);
+        cv.wait(lock, [&] { return !items.empty() || eof; });
+        if (items.empty()) return false;
+        text = std::move(items.front().text);
+        from_web = items.front().from_web;
+        items.pop_front();
+        return true;
     }
 };
 
@@ -444,10 +490,29 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
     app::SayTaskExecutor say_executor(flow, say_script);
     std::unique_ptr<app::ConsoleWeb> console_web;
     auto plain_meta = std::make_shared<ConsoleMetaState>();
+    auto input_queue = std::make_shared<PlainInputQueue>();
+    auto task_running = std::make_shared<bool>(false);
     app::ModeTaskExecutor executor(say_executor, agent.cfg);
     executor.set_duel_slots(duel_slots);
     executor.set_duel_developers(duel_developers);
     executor.set_endpoint_runtime(slot_manager, endpoints_config_path);
+    auto console_input = [input_queue](const std::string & text,
+                                       std::string & err) -> bool {
+        if (text.empty()) {
+            err = "text is required";
+            return false;
+        }
+        input_queue->push(text, true);
+        return true;
+    };
+    auto node_input = [&executor, console_input](
+                          const std::string & id, const std::string & text,
+                          std::string & err) -> bool {
+        if (id == "assistant" || id.empty()) {
+            return console_input(text, err);
+        }
+        return executor.inject_node_message(id, text, err);
+    };
     {
         app::ConsoleWebDeps deps;
         deps.slot_manager = slot_manager;
@@ -464,9 +529,14 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
         deps.on_node_removed = [&executor](const std::string & id) {
             executor.remove_agent(id);
         };
+        deps.console_input = console_input;
+        deps.node_input = node_input;
         console_web = std::make_unique<app::ConsoleWeb>(std::move(deps));
         executor.set_console_blueprint(console_web->store());
     }
+    say_executor.set_event_sink([&console_web](const nlohmann::json & event) {
+        if (console_web) console_web->on_event(event);
+    });
     auto open_web_console = [&console_web]() -> std::string {
         std::string url;
         std::string err;
@@ -476,14 +546,32 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
         open_url_in_browser(url);
         return "网页蓝图控制台: " + url + "（Ctrl+G / /web 可再次打开）";
     };
-    auto update_plain_meta = [&agent, &executor, plain_meta, host, port,
-                              log_path, endpoints_config_path]() {
+    auto sync_assistant_prompt = [&agent, &console_web, &say_executor]() {
+        if (!console_web) return;
+        app::BlueprintStore * bp = console_web->store();
+        if (!bp) return;
+        try {
+            const nlohmann::json a = bp->assistant_json();
+            agent.set_system_prompt_append(
+                a.value("prompt_preview", std::string()));
+            std::string script_err;
+            if (a.value("console_script_custom", false)) {
+                (void) say_executor.set_script_source(
+                    a.value("console_script", std::string()), script_err);
+            } else {
+                (void) say_executor.reload(script_err);
+            }
+        } catch (...) {
+        }
+    };
+    auto update_plain_meta = [&agent, &executor, plain_meta, task_running,
+                              host, port, log_path, endpoints_config_path]() {
         nlohmann::json meta =
             console_meta_json(agent, tools::cwd, endpoints_config_path);
         meta["status_text"] = plain_status(agent, host, port, log_path);
-        meta["transcript"] = "";
         meta["plain_mode"] = true;
         meta["duel_active"] = executor.duel_active();
+        meta["running"] = *task_running;
         plain_meta->set(meta);
     };
     update_plain_meta();
@@ -512,6 +600,24 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
                     event.dump().substr(0, 200).c_str());
         }
     });
+    if (duel_developers > 0) {
+        const int total_slots = configured_slot_total(slot_manager);
+        if (total_slots <= 3) {
+            fprintf(stderr,
+                    "[duel] 3槽迭代未激活：配置中可用槽位数需大于 3（当前 %d）\n",
+                    total_slots);
+        } else {
+            std::string derr;
+            if (executor.enter_duel("", agent.cfg, {}, 5000, derr,
+                                    duel_developers)) {
+                agent.cfg.power_override = "duel";
+                update_plain_meta();
+            } else {
+                fprintf(stderr, "[duel] startup activation failed: %s\n",
+                        derr.c_str());
+            }
+        }
+    }
     ReplServices svc;
     svc.duel_active = [&executor]() { return executor.duel_active(); };
     svc.server_log = [log_path](const std::string & arg) {
@@ -590,16 +696,31 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
     };
 
     printf("type a task, or /help\n\n");
+    // Console input is read on a dedicated thread so the same queue can also
+    // receive real tasks/instructions submitted from the blueprint webpage.
+    std::thread([input_queue]() {
+        std::string l;
+        while (read_line_utf8(l)) {
+            input_queue->push(l, false);
+        }
+        input_queue->close();
+    }).detach();
     std::string line;
+    bool from_web = false;
     while (true) {
         fputs("\x1b[1mturbo>\x1b[0m ", stdout);
         fflush(stdout);
-        if (!read_line_utf8(line)) {
+        if (!input_queue->pop(line, from_web)) {
             break;
+        }
+        if (from_web) {
+            printf("\n%s\n", line.c_str());
+            fflush(stdout);
         }
         if (line.empty()) {
             continue;
         }
+        plain_meta->append_transcript((from_web ? "❯ " : "> ") + line + "\n");
         ReplResult r = repl_execute(agent, line, svc);
         if (r.handled) {
             if (line.rfind("/power", 0) == 0 && console_web) {
@@ -608,19 +729,31 @@ int run_plain_repl(Agent & agent, const std::string & host, int port,
             update_plain_meta();
             if (!r.output.empty()) {
                 printf("%s\n", r.output.c_str());
+                plain_meta->append_transcript(r.output + "\n");
             }
+            update_plain_meta();
             if (r.exit) {
                 break;
             }
             continue;
         }
         try {
+            sync_assistant_prompt();
+            *task_running = true;
+            update_plain_meta();
             const std::string answer = executor.run(line);
+            *task_running = false;
+            update_plain_meta();
             if (executor.duel_active() && !answer.empty()) {
                 printf("%s\n", answer.c_str());
+                plain_meta->append_transcript(answer + "\n");
+            } else if (!answer.empty()) {
+                plain_meta->append_transcript(answer + "\n");
             }
         } catch (const std::exception & e) {
+            *task_running = false;
             fprintf(stderr, "[error] %s\n", e.what());
+            plain_meta->append_transcript(std::string("[error] ") + e.what() + "\n");
         }
         update_plain_meta();
         printf("\n\n");
@@ -657,18 +790,36 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         view_sink);
     app::SayTaskExecutor say_executor(flow, say_script);
     std::unique_ptr<app::ConsoleWeb> console_web;
+    auto task_running = std::make_shared<bool>(false);
     auto mode_executor =
         std::make_unique<app::ModeTaskExecutor>(say_executor, agent.cfg);
     app::ModeTaskExecutor * mode = mode_executor.get();
     mode->set_duel_slots(duel_slots);
     mode->set_duel_developers(duel_developers);
     mode->set_endpoint_runtime(slot_manager, endpoints_config_path);
+    auto console_input = [&ui](const std::string & text, std::string & err) -> bool {
+        if (!ui.enqueue_input(text)) {
+            err = "input is empty or the console is not accepting input";
+            return false;
+        }
+        return true;
+    };
+    auto node_input = [console_input, mode](const std::string & id,
+                                            const std::string & text,
+                                            std::string & err) -> bool {
+        if (id == "assistant" || id.empty()) {
+            return console_input(text, err);
+        }
+        return mode->inject_node_message(id, text, err);
+    };
     {
         app::ConsoleWebDeps deps;
         deps.slot_manager = slot_manager;
         deps.endpoints_config_path = endpoints_config_path;
         deps.repo_dir = tools::cwd;
         deps.script_dir = "scripts/duel";
+        deps.console_input = console_input;
+        deps.node_input = node_input;
         deps.console_state = [&ui, mode]() {
             nlohmann::json c = ui.console_meta();
             if (!c.is_object()) c = nlohmann::json::object();
@@ -688,9 +839,33 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
         console_web = std::make_unique<app::ConsoleWeb>(std::move(deps));
         mode->set_console_blueprint(console_web->store());
     }
-    auto update_console_meta = [&ui, &agent, endpoints_config_path]() {
-        ui.set_console_meta(
-            console_meta_json(agent, tools::cwd, endpoints_config_path));
+    say_executor.set_event_sink([&console_web](const nlohmann::json & event) {
+        if (console_web) console_web->on_event(event);
+    });
+    auto sync_assistant_prompt = [&agent, &console_web, &say_executor]() {
+        if (!console_web) return;
+        app::BlueprintStore * bp = console_web->store();
+        if (!bp) return;
+        try {
+            const nlohmann::json a = bp->assistant_json();
+            agent.set_system_prompt_append(
+                a.value("prompt_preview", std::string()));
+            std::string script_err;
+            if (a.value("console_script_custom", false)) {
+                (void) say_executor.set_script_source(
+                    a.value("console_script", std::string()), script_err);
+            } else {
+                (void) say_executor.reload(script_err);
+            }
+        } catch (...) {
+        }
+    };
+    auto update_console_meta = [&ui, &agent, endpoints_config_path,
+                                task_running]() {
+        nlohmann::json meta =
+            console_meta_json(agent, tools::cwd, endpoints_config_path);
+        meta["running"] = *task_running;
+        ui.set_console_meta(meta);
     };
     update_console_meta();
     auto open_web_console = [&console_web]() -> std::string {
@@ -726,6 +901,24 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             ui.show_system("[duel] " + event.dump().substr(0, 240), false);
         }
     });
+    if (duel_developers > 0) {
+        const int total_slots = configured_slot_total(slot_manager);
+        if (total_slots <= 3) {
+            ui.show_system("3槽迭代未激活：配置中可用槽位数需大于 3（当前 " +
+                               std::to_string(total_slots) + "）",
+                           true);
+        } else {
+            std::string derr;
+            if (mode->enter_duel("", agent.cfg, {}, 5000, derr,
+                                 duel_developers)) {
+                agent.cfg.power_override = "duel";
+                ui.set_power("duel");
+            } else {
+                ui.show_system("[duel] startup activation failed: " + derr,
+                               true);
+            }
+        }
+    }
     std::unique_ptr<app::TaskExecutor> executor = std::move(mode_executor);
     ui.set_cancel_handler([&executor]() { executor->cancel(); });
     ui.set_web_console_handler(open_web_console);
@@ -872,11 +1065,16 @@ int run_tui(Agent & agent, ui::AgentUiOptions opts, const std::string & banner,
             break;
         }
         try {
+            sync_assistant_prompt();
+            *task_running = true;
+            update_console_meta();
             const std::string answer = executor->run(line);
+            *task_running = false;
             if (mode->duel_active() && !answer.empty()) {
                 ui.show_system(answer, false);
             }
         } catch (const std::exception & e) {
+            *task_running = false;
             ui.show_system(std::string("[error] ") + e.what(), true);
         }
         update_console_meta();
@@ -1260,9 +1458,19 @@ int main(int argc, char ** argv) {
             const std::string raw = next(a.c_str());
             int parsed = 0;
             if (!parse_positive_int(raw, parsed)) {
-                fprintf(stderr, "invalid %s '%s' (expected a positive integer)\n",
-                        a.c_str(), raw.c_str());
-                return 2;
+                // Accept "3槽迭代" / "3槽" style CLI values by reading the
+                // leading integer.
+                std::string digits;
+                for (char c : raw) {
+                    if (c >= '0' && c <= '9') digits += c;
+                    else break;
+                }
+                if (digits.empty() || !parse_positive_int(digits, parsed)) {
+                    fprintf(stderr,
+                            "invalid %s '%s' (expected a positive integer or e.g. 3槽迭代)\n",
+                            a.c_str(), raw.c_str());
+                    return 2;
+                }
             }
             duel_developers = parsed;
         } else if (a == "--plain" || a == "--no-ui") {

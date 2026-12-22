@@ -162,6 +162,7 @@ struct Runtime::Impl {
         std::mutex mu;
         std::filesystem::file_time_type mtime{};
         bool has_mtime = false;
+        int last_step_line = 0;
     };
 
     struct Lease {
@@ -586,6 +587,18 @@ struct Runtime::Impl {
     void bind(NL::Script & script, AgentState & state) {
         const std::string agent_id = state.id;
         const std::string preferred = state.preferred_slot;
+        // Live control-flow observation: report the source line of each
+        // statement as it begins executing (deduped per line change).
+        if (script.ctx) {
+            script.ctx->statementObserver = [this, &state](int line) {
+                if (line <= 0 || line == state.last_step_line) return;
+                state.last_step_line = line;
+                emit({{"type", "step"},
+                      {"agent_id", state.id},
+                      {"context", state.active_context},
+                      {"line", line}});
+            };
+        }
         script.bind("agent_task", [this, &state, agent_id, preferred](
                                       NL::RuntimeInspector &,
                                       const std::vector<Value> & args) {
@@ -750,12 +763,21 @@ struct Runtime::Impl {
             std::string err;
             const bool ok = add_agent(args[0].asString(), args[1].asString(),
                                       "", err, preferred);
+            nlohmann::json caps = nlohmann::json::object();
             if (ok && args.size() >= 4 && args[3].type == Value::Type::MAP) {
+                caps = value_to_json(args[3]);
                 std::lock_guard<std::mutex> lock(mu);
                 const auto it = agents.find(args[0].asString());
                 if (it != agents.end()) {
-                    it->second->required_caps = value_to_json(args[3]);
+                    it->second->required_caps = caps;
                 }
+            }
+            if (ok) {
+                emit({{"type", "agent_created"},
+                      {"agent_id", args[0].asString()},
+                      {"script", args[1].asString()},
+                      {"slot", preferred},
+                      {"caps", caps}});
             }
             if (!ok) emit({{"type", "agent_create_error"},
                            {"agent_id", args[0].asString()}, {"error", err}});
@@ -779,6 +801,11 @@ struct Runtime::Impl {
             if (args.size() < 2) return Value(false);
             std::string err;
             const bool ok = reload_agent(args[0].asString(), args[1].asString(), err);
+            if (ok) {
+                emit({{"type", "agent_updated"},
+                      {"agent_id", args[0].asString()},
+                      {"script", args[1].asString()}});
+            }
             if (!ok) emit({{"type", "agent_reload_error"},
                            {"agent_id", args[0].asString()}, {"error", err}});
             return Value(ok);
@@ -817,6 +844,10 @@ struct Runtime::Impl {
             const bool drain = args.size() < 2 || args[1].asInt() != 0;
             std::string err;
             const bool ok = remove_agent(args[0].asString(), drain, err);
+            if (ok) {
+                emit({{"type", "agent_removed"},
+                      {"agent_id", args[0].asString()}});
+            }
             if (!ok) emit({{"type", "agent_remove_error"},
                            {"agent_id", args[0].asString()}, {"error", err}});
             return Value(ok);
@@ -877,8 +908,9 @@ struct Runtime::Impl {
             }
             return Value(std::move(out));
         });
-        script.bind("host_call", [this](NL::RuntimeInspector &,
-                                        const std::vector<Value> & args) {
+        script.bind("host_call", [this, &state, agent_id](
+                                     NL::RuntimeInspector &,
+                                     const std::vector<Value> & args) {
             if (args.empty()) {
                 throw std::runtime_error("host_call needs a function name");
             }
@@ -893,8 +925,96 @@ struct Runtime::Impl {
                 throw std::runtime_error("unknown host function: " + name);
             }
             nlohmann::json argv = nlohmann::json::array();
-            for (size_t i = 1; i < args.size(); ++i) argv.push_back(value_to_json(args[i]));
-            return json_to_value(fn(argv));
+            for (size_t i = 1; i < args.size(); ++i) {
+                argv.push_back(value_to_json(args[i]));
+            }
+            auto clip_summary = [](std::string s, size_t limit) {
+                if (s.size() > limit) {
+                    s.resize(limit);
+                    s += "…";
+                }
+                return s;
+            };
+            nlohmann::json brief_args = nlohmann::json::array();
+            for (size_t i = 0;
+                 i < argv.size() && i < 3; ++i) {
+                std::string text = argv[i].is_string()
+                                       ? argv[i].get<std::string>()
+                                       : argv[i].dump();
+                brief_args.push_back(clip_summary(std::move(text), 180));
+            }
+            // Live blueprint telemetry: every host call marks the current
+            // operation of the calling agent (git worktree/commit, pair wait,
+            // review, mainline promotion, verification...).
+            emit({{"type", "host_op"},
+                  {"agent_id", agent_id},
+                  {"name", name},
+                  {"phase", "start"},
+                  {"args", brief_args}});
+            nlohmann::json result;
+            try {
+                result = fn(argv);
+            } catch (const std::exception & e) {
+                emit({{"type", "host_op"},
+                      {"agent_id", agent_id},
+                      {"name", name},
+                      {"phase", "done"},
+                      {"ok", false},
+                      {"error", e.what()}});
+                throw;
+            } catch (...) {
+                emit({{"type", "host_op"},
+                      {"agent_id", agent_id},
+                      {"name", name},
+                      {"phase", "done"},
+                      {"ok", false},
+                      {"error", "host call failed"}});
+                throw;
+            }
+            nlohmann::json summary = nlohmann::json::object();
+            bool ok = true;
+            if (result.is_object()) {
+                if (result.contains("ok")) {
+                    if (result["ok"].is_boolean()) {
+                        ok = result["ok"].get<bool>();
+                    } else if (result["ok"].is_number()) {
+                        ok = result["ok"].get<double>() != 0.0;
+                    }
+                }
+                static const char * kKeep[] = {
+                    "ok",       "error",  "commit", "after",  "before",
+                    "reason",   "path",   "branch", "changed", "action",
+                    "peer",     "pair_id", "evaluator", "stop", "count",
+                    "healthy",  "missing", "round",  "result", "agent_id",
+                    "sibling_agents",
+                };
+                for (const char * k : kKeep) {
+                    if (!result.contains(k)) continue;
+                    const auto & v = result[k];
+                    if (v.is_string()) {
+                        summary[k] = clip_summary(v.get<std::string>(), 260);
+                    } else if (v.is_boolean() || v.is_number() ||
+                               v.is_null()) {
+                        summary[k] = v;
+                    } else if (v.size() <= 8) {
+                        summary[k] = v;
+                    }
+                }
+            } else if (result.is_string()) {
+                summary["value"] = clip_summary(result.get<std::string>(), 260);
+            } else if (result.is_boolean() || result.is_number() ||
+                       result.is_null()) {
+                summary["value"] = result;
+            } else if (result.is_array()) {
+                summary["count"] = result.size();
+            }
+            emit({{"type", "host_op"},
+                  {"agent_id", agent_id},
+                  {"name", name},
+                  {"phase", "done"},
+                  {"ok", ok},
+                  {"summary", summary}});
+            return json_to_value(result);
         });
         script.bind("emit", [this, agent_id](NL::RuntimeInspector &,
                                              const std::vector<Value> & args) {
@@ -1137,6 +1257,7 @@ struct Runtime::Impl {
             ~StackGuard() { stack.pop_back(); }
         } guard{g_run_stack};
         std::lock_guard<std::mutex> agent_lock(state->mu);
+        state->last_step_line = 0;
         if (state->removing) {
             throw std::runtime_error("say agent was removed: " + id);
         }

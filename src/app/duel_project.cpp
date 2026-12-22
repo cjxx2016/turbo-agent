@@ -730,6 +730,11 @@ std::string DuelProject::workspace_for(const std::string & agent_id) const {
     return impl_->workspace_locked(agent_id);
 }
 
+std::map<std::string, std::string> DuelProject::workspaces_map() const {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    return impl_->workspaces;
+}
+
 bool DuelProject::commit_candidate(const std::string & agent_id, int round,
                                    std::string & commit, std::string & err,
                                    bool * changed) {

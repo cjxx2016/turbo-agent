@@ -234,6 +234,7 @@ bool AgentUi::start(std::string & err) {
 
     running_ = true;
     started_ = true;
+    refresh_transcript_cache();
     input_thread_ = std::thread(&AgentUi::input_loop, this);
     render_thread_ = std::thread(&AgentUi::render_loop, this);
     health_thread_ = std::thread(&AgentUi::health_loop, this);
@@ -300,6 +301,24 @@ void AgentUi::echo_user(const std::string & text) {
     ev.type = Event::Type::EchoUser;
     ev.a = text;
     post(std::move(ev));
+}
+
+bool AgentUi::enqueue_input(const std::string & text) {
+    if (!running_.load()) return false;
+    if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+        return false;
+    }
+    Event ev;
+    ev.type = Event::Type::EchoUser;
+    ev.a = text;
+    post(std::move(ev));
+    {
+        std::lock_guard<std::mutex> lock(sub_mu_);
+        submitted_.push_back(text);
+    }
+    queued_ += 1;
+    sub_cv_.notify_all();
+    return true;
 }
 
 void AgentUi::show_system(const std::string & text, bool error) {
@@ -373,22 +392,18 @@ std::string AgentUi::copy_transcript() {
 
 std::string AgentUi::transcript_text() {
     if (!running_.load()) return {};
-    std::lock_guard<std::mutex> req_lock(copy_req_mu_);
+    std::lock_guard<std::mutex> lock(transcript_mu_);
+    return transcript_cache_;
+}
+
+void AgentUi::refresh_transcript_cache() {
+    const unsigned long long gen = transcript_generation_.load();
+    std::string text = screen_.export_text();
     {
-        std::lock_guard<std::mutex> lock(copy_mu_);
-        copy_ready_ = false;
-        copy_text_.clear();
+        std::lock_guard<std::mutex> lock(transcript_mu_);
+        transcript_cache_ = std::move(text);
     }
-    Event ev;
-    ev.type = Event::Type::Copy;
-    post(std::move(ev));
-    std::unique_lock<std::mutex> lock(copy_mu_);
-    if (!copy_cv_.wait_for(lock, std::chrono::milliseconds(800),
-                           [&] { return copy_ready_; })) {
-        return {};
-    }
-    copy_ready_ = false;
-    return copy_text_;
+    transcript_rendered_generation_ = gen;
 }
 
 void AgentUi::set_console_meta(const nlohmann::json & meta) {
@@ -611,6 +626,10 @@ void AgentUi::render_loop() {
         }
         try {
             tick();
+            if (transcript_generation_.load() !=
+                transcript_rendered_generation_) {
+                refresh_transcript_cache();
+            }
             screen_.redraw();
         } catch (const std::exception & e) {
             try {
@@ -792,6 +811,7 @@ void AgentUi::render_view_model(const presentation::ViewModel & model) {
 }
 
 void AgentUi::handle_event(const Event & ev) {
+    transcript_generation_.fetch_add(1);
     switch (ev.type) {
     case Event::Type::ViewModel:
         if (ev.view_model) {

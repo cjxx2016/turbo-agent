@@ -8,6 +8,7 @@
 // The NL scripts own every decision: when to bootstrap, which agents exist,
 // who reviews whom, which candidate wins, and when to sync or reset.
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -43,6 +44,7 @@ public:
                           const std::string & base, std::string & path,
                           std::string & err);
     std::string workspace_for(const std::string & agent_id) const;
+    std::map<std::string, std::string> workspaces_map() const;
     // Host-side completion commit for a developer candidate: stages/commits
     // only the worktree content (scratch files belong in the ignored
     // .turbo-agent/dev/<agent>/ directory). Existing commits are returned.

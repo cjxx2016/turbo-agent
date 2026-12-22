@@ -3,7 +3,9 @@
 #include "../httplib.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -275,6 +277,39 @@ bool is_standard_dev_node(const BlueprintNode & node) {
     return true;
 }
 
+// True only for an untouched auto-generated devN node; any user edit (prompt,
+// description, deps, endpoint, tier, caps, requirements, role/title, script)
+// marks it as real configuration that regeneration must preserve.
+bool is_pristine_dev_node(const BlueprintNode & node) {
+    if (!is_standard_dev_node(node)) return false;
+    if (!node.prompt.empty() || !node.description.empty() ||
+        !node.after.empty() || !node.endpoint.empty() ||
+        node.min_tier != 0 || !node.requirements.empty() ||
+        node.run_mode != "parallel" ||
+        (node.caps.is_object() && !node.caps.empty())) {
+        return false;
+    }
+    int index = 0;
+    try {
+        index = std::stoi(node.id.substr(3)) - 1;
+    } catch (...) {
+        return false;
+    }
+    if (index < 0) return false;
+    const size_t count =
+        sizeof(kDeveloperPerspectives) / sizeof(kDeveloperPerspectives[0]);
+    std::string role;
+    std::string title;
+    if ((size_t) index < count) {
+        role = kDeveloperPerspectives[index].role;
+        title = kDeveloperPerspectives[index].title;
+    } else {
+        role = "developer" + std::to_string(index + 1);
+        title = "Developer " + std::to_string(index + 1);
+    }
+    return node.role == role && node.title == title;
+}
+
 void load_node_fields(const nlohmann::json & item, BlueprintNode & node) {
     node.title = json_string(item, "title", node.id);
     node.role = json_string(item, "role", "detailer");
@@ -326,17 +361,46 @@ void load_variable_fields(const nlohmann::json & item,
 
 bool BlueprintStore::load(std::string & err) {
     std::lock_guard<std::mutex> lock(mu_);
-    template_ = read_text(std::filesystem::u8path(script_dir_) / "developer.nl");
+    const std::filesystem::path sdir = std::filesystem::u8path(script_dir_);
+    template_ = read_text(sdir / "developer.nl");
+    assistant_default_script_ = read_text(sdir / "assistant.nl");
+    console_default_script_ = read_text(sdir.parent_path() / "default_agent.nl");
+    if (console_default_script_.empty()) {
+        console_default_script_ =
+            "start(prompt)\n    let result = agent_task(prompt)\n    return result\nend\n";
+    }
     const std::string current_signature =
         template_.empty() ? std::string() : template_signature(template_);
     nodes_.clear();
     variables_.clear();
+    assistant_title_ = "Assistant";
+    assistant_prompt_.clear();
+    assistant_script_.clear();
+    console_script_.clear();
     if (std::filesystem::exists(path_)) {
         std::ifstream in(path_, std::ios::binary);
         const std::string text((std::istreambuf_iterator<char>(in)),
                                std::istreambuf_iterator<char>());
         const nlohmann::json root = nlohmann::json::parse(text, nullptr, false);
         if (!root.is_discarded() && root.is_object()) {
+            if (root.contains("assistant") &&
+                root["assistant"].is_object()) {
+                const auto & a = root["assistant"];
+                if (a.contains("title") && a["title"].is_string() &&
+                    !a["title"].get<std::string>().empty()) {
+                    assistant_title_ = a["title"].get<std::string>();
+                }
+                if (a.contains("prompt") && a["prompt"].is_string()) {
+                    assistant_prompt_ = a["prompt"].get<std::string>();
+                }
+                if (a.contains("script") && a["script"].is_string()) {
+                    assistant_script_ = a["script"].get<std::string>();
+                }
+                if (a.contains("console_script") &&
+                    a["console_script"].is_string()) {
+                    console_script_ = a["console_script"].get<std::string>();
+                }
+            }
             if (root.contains("variables") && root["variables"].is_array()) {
                 for (const auto & item : root["variables"]) {
                     load_variable_fields(item, variables_);
@@ -400,16 +464,29 @@ bool BlueprintStore::load(std::string & err) {
         }
     };
 
+    if (developer_count_ == 0 && !nodes_.empty()) {
+        // Console/blueprint mode default: an old auto-generated developer set
+        // (never customized) is migrated to the default single-assistant
+        // blueprint. User-configured/custom nodes are always preserved.
+        bool legacy_defaults = true;
+        for (const auto & n : nodes_) {
+            if (!is_pristine_dev_node(n)) {
+                legacy_defaults = false;
+                break;
+            }
+        }
+        if (legacy_defaults) nodes_.clear();
+    }
     if (developer_count_ > 0 && !nodes_.empty()) {
-        const bool all_standard =
-            std::all_of(nodes_.begin(), nodes_.end(), is_standard_dev_node);
-        if (all_standard &&
+        const bool all_pristine =
+            std::all_of(nodes_.begin(), nodes_.end(), is_pristine_dev_node);
+        if (all_pristine &&
             static_cast<int>(nodes_.size()) != developer_count_) {
             nodes_.clear();
         }
     }
-    if (nodes_.empty()) {
-        append_default_nodes(developer_count_ > 0 ? developer_count_ : 3);
+    if (nodes_.empty() && developer_count_ > 0) {
+        append_default_nodes(developer_count_);
         if (nodes_.empty()) {
             err = "cannot create blueprint defaults (developer.nl missing or invalid)";
             return false;
@@ -473,9 +550,14 @@ bool BlueprintStore::save_locked(std::string & err) {
     std::error_code ec;
     std::filesystem::create_directories(path_.parent_path(), ec);
     nlohmann::json root = {
-        {"version", 2},
+        {"version", 3},
         {"template_hash",
          template_.empty() ? std::string() : template_signature(template_)},
+        {"assistant",
+         {{"title", assistant_title_},
+          {"prompt", assistant_prompt_},
+          {"script", assistant_script_},
+          {"console_script", console_script_}}},
         {"variables", nlohmann::json::array()},
         {"nodes", nlohmann::json::array()}};
     for (const auto & v : variables_) {
@@ -516,6 +598,82 @@ bool BlueprintStore::save_locked(std::string & err) {
 void BlueprintStore::set_developer_count(int developer_count) {
     std::lock_guard<std::mutex> lock(mu_);
     developer_count_ = developer_count > 0 ? developer_count : 0;
+}
+
+bool BlueprintStore::has_enabled_nodes() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    for (const auto & node : nodes_) {
+        if (node.enabled) return true;
+    }
+    return false;
+}
+
+nlohmann::json BlueprintStore::assistant_json() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const bool script_custom = !assistant_script_.empty();
+    const bool console_custom = !console_script_.empty();
+    return nlohmann::json{
+        {"id", "assistant"},
+        {"title", assistant_title_},
+        {"role", "assistant"},
+        {"description", "主对话 / 任务调度助理"},
+        {"prompt", assistant_prompt_},
+        {"prompt_preview",
+         expand_locked(assistant_prompt_, nullptr, nullptr, nullptr, 0)},
+        {"script", script_custom ? assistant_script_
+                                 : assistant_default_script_},
+        {"script_custom", script_custom},
+        {"console_script", console_custom ? console_script_
+                                          : console_default_script_},
+        {"console_script_custom", console_custom},
+    };
+}
+
+bool BlueprintStore::set_assistant(const nlohmann::json & req,
+                                   std::string & err) {
+    std::lock_guard<std::mutex> lock(mu_);
+    if (!req.is_object()) {
+        err = "assistant payload must be a JSON object";
+        return false;
+    }
+    const std::string old_title = assistant_title_;
+    const std::string old_prompt = assistant_prompt_;
+    const std::string old_script = assistant_script_;
+    const std::string old_console = console_script_;
+    if (req.contains("title") && req["title"].is_string()) {
+        std::string title = trim_copy(req["title"].get<std::string>());
+        assistant_title_ = title.empty() ? "Assistant" : title;
+    }
+    if (req.contains("prompt") && req["prompt"].is_string()) {
+        assistant_prompt_ = req["prompt"].get<std::string>();
+    }
+    if (req.contains("script") && req["script"].is_string()) {
+        assistant_script_ = req["script"].get<std::string>();
+        if (trim_copy(assistant_script_).empty()) assistant_script_.clear();
+    }
+    if (req.contains("console_script") &&
+        req["console_script"].is_string()) {
+        console_script_ = req["console_script"].get<std::string>();
+        if (trim_copy(console_script_).empty()) console_script_.clear();
+    }
+    if (!save_locked(err)) {
+        assistant_title_ = old_title;
+        assistant_prompt_ = old_prompt;
+        assistant_script_ = old_script;
+        console_script_ = old_console;
+        return false;
+    }
+    return true;
+}
+
+std::string BlueprintStore::assistant_custom_script() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return assistant_script_;
+}
+
+std::string BlueprintStore::console_assistant_script() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return console_script_.empty() ? console_default_script_ : console_script_;
 }
 
 nlohmann::json BlueprintStore::nodes_json() const {
@@ -1038,6 +1196,24 @@ nlohmann::json BlueprintStore::preview_prompt(
     std::lock_guard<std::mutex> lock(mu_);
     const std::string id = req.is_object() ? json_string(req, "id", "")
                                            : std::string();
+    if (id == "assistant" && !find_locked(id)) {
+        BlueprintNode temp;
+        temp.id = "assistant";
+        temp.title = assistant_title_;
+        temp.role = "assistant";
+        std::string template_text = assistant_prompt_;
+        if (req.is_object() && req.contains("prompt") &&
+            req["prompt"].is_string()) {
+            template_text = req["prompt"].get<std::string>();
+        }
+        std::vector<std::string> undefined;
+        std::vector<std::string> used;
+        const std::string expanded =
+            expand_locked(template_text, &temp, &undefined, &used, 0);
+        return nlohmann::json{{"expanded", expanded},
+                              {"undefined", undefined},
+                              {"used", used}};
+    }
     const BlueprintNode * existing = id.empty() ? nullptr : find_locked(id);
     BlueprintNode temp;
     const BlueprintNode * node = existing;
@@ -1324,13 +1500,16 @@ struct BlueprintServer::Impl {
     JsonActionFn endpoint_delete;
     JsonActionFn endpoint_probe;
     JsonActionFn local_control;
+    JsonActionFn console_input;
+    JsonActionFn node_message;
     BlueprintStore * store = nullptr;
     std::string html_path;
     std::unique_ptr<httplib::Server> server;
     std::thread thread;
     std::string host = "127.0.0.1";
     int port = 0;
-    bool running = false;
+    std::atomic<bool> running{false};
+    std::atomic<bool> stopping{false};
 
     mutable std::mutex mu;
     nlohmann::json agents = nlohmann::json::object();
@@ -1351,152 +1530,631 @@ struct BlueprintServer::Impl {
         agent_locked(id)["stage"] = stage;
     }
 
+    static long long now_ms() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    }
+
+    static std::string clip_text(const std::string & text, size_t limit) {
+        if (text.size() <= limit) return text;
+        return text.substr(0, limit) + "…";
+    }
+
+    void append_activity_locked(const std::string & id,
+                                nlohmann::json entry) {
+        if (id.empty()) return;
+        auto & a = agent_locked(id);
+        if (!a.contains("activity") || !a["activity"].is_array()) {
+            a["activity"] = nlohmann::json::array();
+        }
+        auto & arr = a["activity"];
+        arr.push_back(std::move(entry));
+        while (arr.size() > 160) arr.erase(arr.begin());
+    }
+
+    static std::string str_field(const nlohmann::json & j, const char * key,
+                                 const std::string & dflt) {
+        if (j.is_object() && j.contains(key) && j[key].is_string()) {
+            return j[key].get<std::string>();
+        }
+        return dflt;
+    }
+
+    static bool bool_field(const nlohmann::json & j, const char * key,
+                           bool dflt) {
+        if (j.is_object() && j.contains(key) && j[key].is_boolean()) {
+            return j[key].get<bool>();
+        }
+        return dflt;
+    }
+
+    static int int_field(const nlohmann::json & j, const char * key,
+                         int dflt) {
+        if (j.is_object() && j.contains(key)) {
+            if (j[key].is_number_integer()) return j[key].get<int>();
+            if (j[key].is_number_unsigned()) {
+                return (int) j[key].get<unsigned>();
+            }
+            if (j[key].is_number_float()) {
+                return (int) j[key].get<double>();
+            }
+        }
+        return dflt;
+    }
+
+    static std::string clip_utf8(const std::string & text, size_t limit) {
+        if (text.size() <= limit) return text;
+        std::string out = text.substr(0, limit);
+        // Do not cut in the middle of a UTF-8 code point.
+        while (!out.empty() &&
+               (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) {
+            out.pop_back();
+        }
+        if (!out.empty() &&
+            (static_cast<unsigned char>(out.back()) & 0x80) != 0) {
+            out.pop_back();
+        }
+        out += "…";
+        return out;
+    }
+
+    static std::string op_stage(const std::string & name) {
+        if (name == "workspace_alloc") return "workspace";
+        if (name == "dev_commit") return "git_commit";
+        if (name == "project_bootstrap") return "bootstrap";
+        if (name == "project_run_tests" || name == "project_run_smoke" ||
+            name == "project_features_check") {
+            return "verifying";
+        }
+        if (name == "duel_acquire_or_pair") return "coordinating";
+        if (name == "duel_pair_wait") return "waiting_pair";
+        if (name == "duel_pair_publish") return "pair_review";
+        if (name == "mainline_try_lock") return "mainline_lock";
+        if (name == "project_synthesis_prepare" ||
+            name == "project_synthesis_commit" || name == "project_adopt" ||
+            name == "project_finalize" || name == "project_rollback") {
+            return "updating_mainline";
+        }
+        return {};
+    }
+
+    static std::string args_text(const nlohmann::json & args) {
+        if (!args.is_array()) return {};
+        std::string out;
+        for (size_t i = 0; i < args.size() && i < 3; ++i) {
+            if (i) out += ", ";
+            if (args[i].is_string()) {
+                out += clip_utf8(args[i].get<std::string>(), 100);
+            } else {
+                out += clip_utf8(args[i].dump(), 100);
+            }
+        }
+        return out;
+    }
+
+    static std::string summary_text(const nlohmann::json & summary, bool ok) {
+        if (summary.is_object() && !summary.empty()) {
+            nlohmann::json slim = nlohmann::json::object();
+            for (auto it = summary.begin(); it != summary.end(); ++it) {
+                if (it.value().is_string()) {
+                    slim[it.key()] =
+                        clip_utf8(it.value().get<std::string>(), 220);
+                } else if (it.value().is_boolean() ||
+                           it.value().is_number()) {
+                    slim[it.key()] = it.value();
+                }
+            }
+            if (!slim.empty()) {
+                return clip_utf8(slim.dump(
+                                     -1, ' ',
+                                     false,
+                                     nlohmann::json::error_handler_t::
+                                         replace),
+                                 600);
+            }
+        }
+        return ok ? "ok" : "failed";
+    }
+
     void on_event(const nlohmann::json & event) {
+        if (!event.is_object()) return;
         std::lock_guard<std::mutex> lock(mu);
-        const std::string type = event.value("type", "");
-        if (type == "slot_start") {
-            const std::string id = event.value("agent_id", "");
-            auto & a = agent_locked(id);
-            a["status"] = "thinking";
-            a["context"] = event.value("context", "default");
-            a["slot"] = event.value("slot_id", "");
-            a["last_prompt"] = event.value("prompt", "");
-        } else if (type == "slot_result") {
-            const std::string id = event.value("agent_id", "");
-            auto & a = agent_locked(id);
-            a["status"] = "replied";
-            a["context"] = event.value("context", "default");
-            a["slot"] = event.value("slot_id", "");
-            a["last_prompt"] = event.value("prompt", "");
-            a["last_output"] = event.value("result", "");
-        } else if (type == "agent_error") {
-            const std::string id = event.value("agent", "");
-            auto & a = agent_locked(id);
-            a["status"] = "error";
-            a["last_error"] = event.value("error", "");
-        } else if (type == "promote_error") {
-            const std::string reason = event.value("reason", "");
-            const std::string err_text = event.value("error", "");
-            const std::string detail =
-                err_text.empty() ? reason : reason + ": " + err_text;
-            for (const char * key : {"agent_a", "agent_b"}) {
-                const std::string id = event.value(key, "");
-                if (id.empty()) continue;
+        try {
+            const std::string type = str_field(event, "type", "");
+            std::string id = str_field(event, "agent_id", "");
+            if (id.empty()) id = str_field(event, "agent", "");
+            if (id == "default") id = "assistant";
+
+            if (type == "slot_start") {
+                auto & a = agent_locked(id);
+                a["status"] = "thinking";
+                a["context"] = str_field(event, "context", "default");
+                a["slot"] = str_field(event, "slot_id", "");
+                a["last_prompt"] = str_field(event, "prompt", "");
+                if (!a.contains("stage") || a["stage"].is_null()) {
+                    a["stage"] = "thinking";
+                }
+                append_activity_locked(
+                    id, {{"t", now_ms()},
+                         {"type", "start"},
+                         {"context", str_field(event, "context", "default")},
+                         {"slot", str_field(event, "slot_id", "")},
+                         {"text", clip_text(str_field(event, "prompt", ""),
+                                            2500)}});
+            } else if (type == "slot_result") {
+                auto & a = agent_locked(id);
+                a["status"] = "replied";
+                a["context"] = str_field(event, "context", "default");
+                a["slot"] = str_field(event, "slot_id", "");
+                a["last_prompt"] = str_field(event, "prompt", "");
+                a["last_output"] = str_field(event, "result", "");
+                append_activity_locked(
+                    id, {{"t", now_ms()},
+                         {"type", "result"},
+                         {"context", str_field(event, "context", "default")},
+                         {"slot", str_field(event, "slot_id", "")},
+                         {"text", clip_text(str_field(event, "result", ""),
+                                            4000)}});
+            } else if (type == "step") {
+                if (!id.empty()) {
+                    auto & a = agent_locked(id);
+                    a["active_line"] = int_field(event, "line", 0);
+                    a["context"] = str_field(event, "context", "default");
+                }
+            } else if (type == "agent_created" ||
+                       type == "agent_updated") {
+                if (!id.empty() && id != "assistant") {
+                    auto & a = agent_locked(id);
+                    a["materialized"] = true;
+                    if (event.contains("script") && event["script"].is_string()) {
+                        a["script"] = event["script"];
+                        a["custom_script"] = true;
+                    }
+                    if (event.contains("slot") && event["slot"].is_string()) {
+                        a["slot"] = event["slot"];
+                    }
+                    if (event.contains("caps") && event["caps"].is_object()) {
+                        a["caps"] = event["caps"];
+                    }
+                    if (!a.contains("status")) a["status"] = "idle";
+                    if (!a.contains("stage")) a["stage"] = "idle";
+                    append_activity_locked(
+                        id, {{"t", now_ms()},
+                             {"type", "agent"},
+                             {"text",
+                              type == "agent_created"
+                                  ? "agent materialized by flow script"
+                                  : "agent script reloaded"}});
+                }
+            } else if (type == "agent_removed") {
+                if (!id.empty()) agents.erase(id);
+            } else if (type == "host_op") {
+                if (!id.empty()) {
+                    const std::string name = str_field(event, "name", "");
+                    const std::string phase = str_field(event, "phase", "");
+                    auto & a = agent_locked(id);
+                    const nlohmann::json args =
+                        event.contains("args") && event["args"].is_array()
+                            ? event["args"]
+                            : nlohmann::json::array();
+                    if (phase == "start") {
+                        a["current_op"] = name;
+                        a["current_op_args"] = args;
+                        const std::string st = op_stage(name);
+                        if (!st.empty()) a["stage"] = st;
+                        if (name == "duel_pair_wait" ||
+                            name == "duel_wait_deps") {
+                            a["status"] = "waiting";
+                        }
+                        const std::string call = name + "(" + args_text(args) + ")";
+                        append_activity_locked(
+                            id, {{"t", now_ms()},
+                                 {"type", "op"},
+                                 {"op", name},
+                                 {"phase", "start"},
+                                 {"text", clip_text(call, 800)}});
+                    } else if (phase == "done") {
+                        if (str_field(a, "current_op", "") == name) {
+                            a["current_op"] = "";
+                        }
+                        const bool ok = bool_field(event, "ok", true);
+                        const nlohmann::json summary =
+                            event.contains("summary") &&
+                                    event["summary"].is_object()
+                                ? event["summary"]
+                                : nlohmann::json::object();
+                        a["last_op"] = {{"name", name},
+                                        {"ok", ok},
+                                        {"summary", summary},
+                                        {"t", now_ms()}};
+                        std::string detail = summary_text(summary, ok);
+                        if (!ok && event.contains("error") &&
+                            event["error"].is_string()) {
+                            detail = clip_utf8(
+                                event["error"].get<std::string>(), 400);
+                            a["last_error"] = detail;
+                        }
+                        append_activity_locked(
+                            id, {{"t", now_ms()},
+                                 {"type", ok ? "op_done" : "op_error"},
+                                 {"op", name},
+                                 {"phase", "done"},
+                                 {"text", name + " -> " + detail}});
+                        if (str_field(a, "status", "") == "waiting") {
+                            a["status"] = ok ? "thinking" : "waiting";
+                        }
+                        if (!ok) a["last_op_failed"] = true;
+                        if (name == "workspace_alloc") {
+                            const std::string path =
+                                str_field(summary, "path", "");
+                            std::string target =
+                                str_field(summary, "agent_id", "");
+                            if (target.empty() && event.contains("args") &&
+                                event["args"].is_array() &&
+                                !event["args"].empty() &&
+                                event["args"][0].is_string()) {
+                                target = event["args"][0].get<std::string>();
+                            }
+                            if (!path.empty()) {
+                                if (target.empty() || target == id) {
+                                    a["workspace_path"] = path;
+                                    a["workspace_branch"] = "ta/duel/" + id;
+                                } else {
+                                    auto & target_agent = agent_locked(target);
+                                    target_agent["workspace_path"] = path;
+                                    target_agent["workspace_branch"] =
+                                        "ta/duel/" + target;
+                                    if (!target_agent.contains("status")) {
+                                        target_agent["status"] = "idle";
+                                    }
+                                    if (!target_agent.contains("stage")) {
+                                        target_agent["stage"] = "idle";
+                                    }
+                                }
+                            }
+                        } else if (name == "dev_commit") {
+                            const std::string commit =
+                                str_field(summary, "commit", "");
+                            if (!commit.empty()) {
+                                a["workspace_commit"] = commit;
+                                a["workspace_branch"] = "ta/duel/" + id;
+                            }
+                            if (ok) a["stage"] = "committed";
+                        } else if (name == "project_synthesis_prepare") {
+                            const std::string path =
+                                str_field(summary, "path", "");
+                            if (!path.empty()) a["synthesis_path"] = path;
+                        } else if (name == "project_synthesis_commit") {
+                            const std::string commit =
+                                str_field(summary, "commit", "");
+                            if (!commit.empty()) a["synthesis_commit"] = commit;
+                        } else if (name == "project_adopt" ||
+                                   name == "project_finalize") {
+                            const std::string after =
+                                str_field(summary, "after", "");
+                            if (!after.empty()) {
+                                mainline = after;
+                                a["stage"] = "mainline_updated";
+                            }
+                        } else if (name == "project_rollback") {
+                            const std::string after =
+                                str_field(summary, "after", "");
+                            if (!after.empty()) mainline = after;
+                        } else if (name == "duel_acquire_or_pair") {
+                            const std::string action =
+                                str_field(summary, "action", "");
+                            if (action == "pair") {
+                                const std::string peer =
+                                    str_field(summary, "peer", "");
+                                if (!peer.empty()) {
+                                    pair = {{"a", id},
+                                            {"b", peer},
+                                            {"active", true},
+                                            {"phase", "coordinating"},
+                                            {"pair_id",
+                                             str_field(summary, "pair_id",
+                                                       "")}};
+                                }
+                                a["stage"] = "paired";
+                            } else if (action == "initial_mainline" ||
+                                       action == "mainline") {
+                                a["stage"] = "mainline_flow";
+                            } else if (action == "stop") {
+                                a["stage"] = "stopping";
+                            }
+                        } else if (name == "mainline_try_lock" && ok) {
+                            a["stage"] = "mainline_flow";
+                        } else if (name == "duel_pair_publish" && ok) {
+                            if (pair.is_object()) {
+                                pair["active"] = false;
+                                pair["phase"] = "reviewed";
+                            }
+                            a["stage"] = "pair_reviewed";
+                        }
+                    }
+                }
+            } else if (type == "log") {
+                const std::string text = str_field(event, "text", "");
+                append_activity_locked(
+                    id, {{"t", now_ms()},
+                         {"type", "log"},
+                         {"text", clip_text(text, 1200)}});
+                auto & a = agent_locked(id);
+                auto parse_peer = [&](const std::string & marker,
+                                      const std::string & phase,
+                                      bool active) -> std::string {
+                    const size_t p = text.find(marker);
+                    if (p == std::string::npos) return {};
+                    size_t start = p + marker.size();
+                    size_t end = text.find_first_of(";, \t\r\n", start);
+                    if (end == std::string::npos) end = text.size();
+                    const std::string peer = text.substr(start, end - start);
+                    if (!peer.empty() && peer != id && !id.empty()) {
+                        pair = {{"a", id},
+                                {"b", peer},
+                                {"active", active},
+                                {"phase", phase}};
+                    }
+                    return peer;
+                };
+                if (id == "assistant") {
+                    if (text.find("planning") != std::string::npos) {
+                        a["stage"] = "planning";
+                    } else if (text.find("plan ready") !=
+                               std::string::npos) {
+                        a["stage"] = "planned";
+                    } else if (text.find("launching developers") !=
+                                   std::string::npos ||
+                               text.find("batch ") != std::string::npos) {
+                        a["stage"] = "dispatching";
+                        if (text.find("batch ") != std::string::npos) {
+                            const size_t p = text.find("batch ");
+                            round = std::atoi(text.c_str() + p + 6);
+                        }
+                    } else if (text.find("no enabled blueprint nodes") !=
+                               std::string::npos) {
+                        a["stage"] = "idle";
+                    } else if (text.find("pair review: ") !=
+                               std::string::npos) {
+                        const size_t p = text.find("pair review: ") + 13;
+                        const size_t vs = text.find(" vs ", p);
+                        if (vs != std::string::npos) {
+                            pair = {{"a", text.substr(p, vs - p)},
+                                    {"b", text.substr(vs + 4)},
+                                    {"active", true}};
+                            a["stage"] = "pair_review";
+                        }
+                    } else if (text.find("mutual review:") !=
+                               std::string::npos) {
+                        a["stage"] = "mutual_review";
+                    } else if (text.find("judge pair:") !=
+                               std::string::npos) {
+                        a["stage"] = "judging";
+                    } else if (text.find("synthesizing:") !=
+                               std::string::npos) {
+                        a["stage"] = "synthesizing";
+                    } else if (text.find("pair ") == 0 &&
+                               text.find(" -> ") != std::string::npos) {
+                        const size_t arrow = text.find(" -> ") + 4;
+                        const size_t space = text.find(' ', arrow);
+                        const std::string best = text.substr(
+                            arrow, space == std::string::npos
+                                       ? std::string::npos
+                                       : space - arrow);
+                        pair["best"] = best;
+                        pair["active"] = false;
+                        const size_t ml = text.find("mainline=");
+                        if (ml != std::string::npos) {
+                            mainline = text.substr(ml + 9);
+                        }
+                        a["stage"] = "promoted";
+                    } else if (text.find("waiting for a partner:") !=
+                               std::string::npos) {
+                        const size_t p = text.find(':');
+                        pending = p == std::string::npos
+                                      ? ""
+                                      : text.substr(p + 1);
+                        while (!pending.empty() &&
+                               pending.front() == ' ') {
+                            pending.erase(pending.begin());
+                        }
+                        a["stage"] = "waiting_pair";
+                    } else if (text.find("completion:") !=
+                               std::string::npos) {
+                        a["stage"] = "dispatching";
+                    }
+                    if (text.find("developer loop finished") !=
+                        std::string::npos) {
+                        pending.clear();
+                    }
+                } else {
+                    if (text.find("dependency wait") != std::string::npos) {
+                        a["status"] = "waiting";
+                        a["stage"] = "waiting_deps";
+                    } else if (text.find("iteration ") != std::string::npos &&
+                               text.find(" start") != std::string::npos) {
+                        a["stage"] = "implementing";
+                        a["status"] = "active";
+                    } else if (text.find("preparing") != std::string::npos) {
+                        a["stage"] = "preparing";
+                    } else if (text.find("implementing") !=
+                               std::string::npos) {
+                        a["stage"] = "implementing";
+                    } else if (text.find("self-review") !=
+                               std::string::npos) {
+                        a["stage"] = "self_review";
+                    } else if (text.find("cross-review") !=
+                               std::string::npos) {
+                        a["stage"] = "cross_review";
+                    } else if (text.find("committed ") !=
+                               std::string::npos) {
+                        a["stage"] = "committed";
+                        const size_t p = text.find("committed ");
+                        const size_t end =
+                            text.find_first_of(" \t\r\n", p + 10);
+                        const std::string c = text.substr(
+                            p + 10, end == std::string::npos
+                                        ? std::string::npos
+                                        : end - (p + 10));
+                        if (!c.empty()) a["workspace_commit"] = c;
+                    } else if (text.find("waiting for another developer") !=
+                               std::string::npos) {
+                        a["status"] = "waiting";
+                        a["stage"] = "waiting_pair";
+                        pending = id;
+                    } else if (text.find("paired with ") !=
+                               std::string::npos) {
+                        parse_peer("paired with ", "reviewing", true);
+                        a["stage"] = "pair_review";
+                    } else if (text.find("shared evaluator for pair with ") !=
+                               std::string::npos) {
+                        parse_peer("shared evaluator for pair with ",
+                                   "evaluating", true);
+                        a["stage"] = "pair_review";
+                    } else if (text.find("shared pair verdict=") !=
+                               std::string::npos) {
+                        a["stage"] = "pair_review";
+                    } else if (text.find("received shared pair report") !=
+                               std::string::npos) {
+                        a["stage"] = "pair_review";
+                        if (pair.is_object()) pair["active"] = false;
+                        if (pending == id) pending.clear();
+                    } else if (text.find("published shared pair report to ") !=
+                               std::string::npos) {
+                        parse_peer("published shared pair report to ",
+                                   "reviewed", false);
+                        a["stage"] = "pair_reviewed";
+                        if (pending == id) pending.clear();
+                    } else if (text.find("pair FULL_WIN over ") !=
+                                   std::string::npos ||
+                               text.find("pair FULL_LOSS to ") !=
+                                   std::string::npos ||
+                               text.find("MIXED with peer ") !=
+                                   std::string::npos) {
+                        a["stage"] = "pair_review";
+                    } else if (text.find("mainline assessment") !=
+                               std::string::npos) {
+                        a["stage"] = "mainline_assess";
+                    } else if (text.find("mainline merge succeeded") !=
+                                   std::string::npos ||
+                               text.find("mainline adopted preferred") !=
+                                   std::string::npos ||
+                               text.find("FULL_WIN mainline") !=
+                                   std::string::npos) {
+                        a["stage"] = "mainline_updated";
+                        const size_t ml = text.find("mainline=");
+                        if (ml != std::string::npos) {
+                            mainline = text.substr(ml + 9);
+                        }
+                    } else if (text.find("FULL_LOSS to mainline") !=
+                                   std::string::npos ||
+                               text.find("MIXED with mainline") !=
+                                   std::string::npos ||
+                               text.find("mainline rollback") !=
+                                   std::string::npos) {
+                        a["stage"] = "mainline_flow";
+                    } else if (text.find("loop stopped") !=
+                               std::string::npos) {
+                        a["status"] = "idle";
+                        a["stage"] = "idle";
+                        a["active_line"] = 0;
+                    } else if (text.find("verdict=") != std::string::npos) {
+                        a["stage"] = "reviewing";
+                    } else if (text.find("merge") != std::string::npos) {
+                        a["stage"] = "merging";
+                    }
+                }
+            } else if (type == "agent_error" ||
+                       type == "agent_create_error" ||
+                       type == "agent_reload_error" ||
+                       type == "agent_remove_error") {
                 auto & a = agent_locked(id);
                 a["status"] = "error";
-                a["last_error"] = detail;
-            }
-            auto & assistant = agent_locked("assistant");
-            assistant["status"] = "error";
-            assistant["last_error"] = detail;
-            set_stage_locked("assistant", "promote_error");
-        } else if (type == "promote_gate_failed") {
-            auto & assistant = agent_locked("assistant");
-            assistant["status"] = "active";
-            assistant["last_error"] =
-                event.value("reason", "") + ": " + event.value("error", "");
-            set_stage_locked("assistant", "gate_failed");
-        } else if (type == "promote_conflict") {
-            auto & assistant = agent_locked("assistant");
-            assistant["status"] = "active";
-            assistant["last_error"] =
-                event.value("reason", "") + ": " + event.value("error", "");
-            set_stage_locked("assistant", "merge_conflict");
-        } else if (type == "compliance_error" ||
-                   type == "requirements_error") {
-            auto & assistant = agent_locked("assistant");
-            assistant["status"] = "active";
-            assistant["last_error"] =
-                event.value("reason", "") + ": " + event.value("error", "");
-            set_stage_locked("assistant", type == "compliance_error"
-                                            ? "compliance"
-                                            : "requirements");
-        } else if (type == "agent_reload_error" ||
-                   type == "agent_create_error") {
-            const std::string id = event.value("agent_id", "");
-            auto & a = agent_locked(id);
-            a["status"] = "error";
-            a["last_error"] = event.value("error", "");
-        } else if (type == "log") {
-            const std::string id = event.value("agent_id", "assistant");
-            const std::string text = event.value("text", "");
-            if (id == "assistant") {
-                agent_locked(id)["status"] = "active";
-                if (text.find("planning") != std::string::npos) {
-                    set_stage_locked(id, "planning");
-                } else if (text.find("plan ready") != std::string::npos) {
-                    set_stage_locked(id, "planned");
-                } else if (text.find("batch ") != std::string::npos &&
-                           text.find(" start:") != std::string::npos) {
-                    const size_t p = text.find("batch ");
-                    round = std::atoi(text.c_str() + p + 6);
-                    set_stage_locked(id, "dispatching");
-                } else if (text.find("pair review: ") != std::string::npos) {
-                    const size_t p = text.find("pair review: ") + 13;
-                    const size_t vs = text.find(" vs ", p);
-                    if (vs != std::string::npos) {
-                        pair = {{"a", text.substr(p, vs - p)},
-                                {"b", text.substr(vs + 4)},
-                                {"active", true}};
-                        set_stage_locked(id, "pair_review");
-                    }
-                } else if (text.find("mutual review:") != std::string::npos) {
-                    set_stage_locked(id, "mutual_review");
-                } else if (text.find("judge pair:") != std::string::npos) {
-                    set_stage_locked(id, "judging");
-                } else if (text.find("synthesizing:") != std::string::npos) {
-                    set_stage_locked(id, "synthesizing");
-                } else if (text.find("pair ") == 0 &&
-                           text.find(" -> ") != std::string::npos) {
-                    const size_t arrow = text.find(" -> ") + 4;
-                    const size_t space = text.find(' ', arrow);
-                    const std::string best = text.substr(
-                        arrow, space == std::string::npos ? std::string::npos
-                                                          : space - arrow);
-                    pair["best"] = best;
-                    pair["active"] = false;
-                    const size_t ml = text.find("mainline=");
-                    if (ml != std::string::npos) {
-                        mainline = text.substr(ml + 9);
-                    }
-                    set_stage_locked(id, "promoted");
-                } else if (text.find("waiting for a partner:") != std::string::npos) {
-                    const size_t p = text.find(':');
-                    pending = p == std::string::npos ? "" : text.substr(p + 1);
-                    while (!pending.empty() && pending.front() == ' ') {
-                        pending.erase(pending.begin());
-                    }
-                    set_stage_locked(id, "waiting_pair");
-                } else if (text.find("completion:") != std::string::npos) {
-                    set_stage_locked(id, "dispatching");
+                a["last_error"] = str_field(event, "error", "");
+                append_activity_locked(
+                    id, {{"t", now_ms()},
+                         {"type", "error"},
+                         {"text", clip_text(str_field(event, "error", ""),
+                                            2000)}});
+            } else if (type == "promote_error") {
+                const std::string reason = str_field(event, "reason", "");
+                const std::string err_text = str_field(event, "error", "");
+                const std::string detail =
+                    err_text.empty() ? reason : reason + ": " + err_text;
+                for (const char * key : {"agent_a", "agent_b"}) {
+                    const std::string aid = str_field(event, key, "");
+                    if (aid.empty()) continue;
+                    auto & a = agent_locked(aid);
+                    a["status"] = "error";
+                    a["last_error"] = detail;
                 }
-            } else {
-                auto & a = agent_locked(id);
-                if (text.find("iteration") != std::string::npos &&
-                    text.find("start") != std::string::npos) {
-                    a["stage"] = "implementing";
-                } else if (text.find("preparing") != std::string::npos) {
-                    a["stage"] = "preparing";
-                } else if (text.find("implementing") != std::string::npos) {
-                    a["stage"] = "implementing";
-                } else if (text.find("self-review") != std::string::npos) {
-                    a["stage"] = "self_review";
-                } else if (text.find("cross-review") != std::string::npos) {
-                    a["stage"] = "cross_review";
-                } else if (text.find("verdict=") != std::string::npos) {
-                    a["stage"] = "reviewing";
-                } else if (text.find("merge") != std::string::npos) {
-                    a["stage"] = "merging";
+                auto & assistant = agent_locked("assistant");
+                assistant["status"] = "error";
+                assistant["last_error"] = detail;
+                assistant["stage"] = "promote_error";
+            } else if (type == "promote_gate_failed") {
+                auto & assistant = agent_locked("assistant");
+                assistant["status"] = "active";
+                assistant["last_error"] =
+                    str_field(event, "reason", "") + ": " +
+                    str_field(event, "error", "");
+                assistant["stage"] = "gate_failed";
+            } else if (type == "promote_conflict") {
+                auto & assistant = agent_locked("assistant");
+                assistant["status"] = "active";
+                assistant["last_error"] =
+                    str_field(event, "reason", "") + ": " +
+                    str_field(event, "error", "");
+                assistant["stage"] = "merge_conflict";
+            } else if (type == "compliance_error" ||
+                       type == "requirements_error") {
+                auto & assistant = agent_locked("assistant");
+                assistant["status"] = "active";
+                assistant["last_error"] =
+                    str_field(event, "reason", "") + ": " +
+                    str_field(event, "error", "");
+                assistant["stage"] = type == "compliance_error"
+                                         ? "compliance"
+                                         : "requirements";
+            } else if (type == "script_error" ||
+                       type == "script_reloaded") {
+                if (!id.empty()) {
+                    auto & a = agent_locked(id);
+                    if (type == "script_error") {
+                        a["status"] = "error";
+                        a["last_error"] = str_field(event, "error", "");
+                    }
+                    append_activity_locked(
+                        id, {{"t", now_ms()},
+                             {"type", type == "script_error" ? "error"
+                                                             : "op_done"},
+                             {"text", type == "script_error"
+                                          ? str_field(event, "error", "")
+                                          : "script reloaded"}});
+                }
+            } else if (type == "tick") {
+                if (event.contains("payload") &&
+                    event["payload"].is_object()) {
+                    const auto & p = event["payload"];
+                    if (p.contains("mainline_commit") &&
+                        p["mainline_commit"].is_string()) {
+                        mainline = p["mainline_commit"].get<std::string>();
+                    }
+                }
+                if (agents.contains("assistant") &&
+                    agents["assistant"].is_object() &&
+                    !(agents["assistant"].contains("status") &&
+                      agents["assistant"]["status"].is_string() &&
+                      agents["assistant"]["status"] == "thinking" &&
+                      agents["assistant"].contains("current_op") &&
+                      agents["assistant"]["current_op"].is_string() &&
+                      !agents["assistant"]["current_op"].get<std::string>().empty())) {
+                    agents["assistant"]["active_line"] = 0;
                 }
             }
-        } else if (type == "tick") {
-            if (event.contains("payload") && event["payload"].is_object()) {
-                const auto & p = event["payload"];
-                if (p.contains("mainline_commit") &&
-                    p["mainline_commit"].is_string()) {
-                    mainline = p["mainline_commit"].get<std::string>();
-                }
-            }
+        } catch (...) {
+            // display telemetry must never take down the runtime
         }
     }
 
@@ -1510,7 +2168,23 @@ struct BlueprintServer::Impl {
     }
 
     nlohmann::json snapshot() {
-        std::lock_guard<std::mutex> lock(mu);
+        // Copy live telemetry under mu, then release it BEFORE calling the
+        // state callback. The callback reads runtime/project/blueprint state;
+        // holding mu across it can deadlock with event emission threads that
+        // acquire mu while the runtime holds its own locks.
+        nlohmann::json agents_copy = nlohmann::json::object();
+        nlohmann::json pair_copy = nlohmann::json::object();
+        std::string pending_copy;
+        std::string mainline_copy;
+        int round_copy = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            agents_copy = agents;
+            pair_copy = pair;
+            pending_copy = pending;
+            round_copy = round;
+            mainline_copy = mainline;
+        }
         nlohmann::json base = nlohmann::json::object();
         try {
             base = state ? state() : nlohmann::json::object();
@@ -1521,32 +2195,76 @@ struct BlueprintServer::Impl {
         if (!base.contains("nodes") || !base["nodes"].is_array()) {
             base["nodes"] = nlohmann::json::array();
         }
-        for (auto & node : base["nodes"]) {
-            if (!node.is_object()) continue;
-            const std::string id = node.value("id", "");
-            if (agents.contains(id) && agents[id].is_object()) {
-                for (auto it = agents[id].begin(); it != agents[id].end(); ++it) {
-                    node[it.key()] = it.value();
-                }
-            }
-            if (!node.contains("status")) node["status"] = "idle";
-            if (!node.contains("stage")) node["stage"] = "idle";
+        if (!base.contains("design_nodes") || !base["design_nodes"].is_array()) {
+            base["design_nodes"] = nlohmann::json::array();
         }
-        base["assistant"] = agents.contains("assistant")
-                                ? agents["assistant"]
-                                : nlohmann::json::object();
-        base["pair"] = pair;
-        base["pending"] = pending;
-        base["round"] = round;
-        if (!mainline.empty()) base["mainline"] = mainline;
-
         if (store) {
             try {
                 base["variables"] = store->variables_json();
                 base["builtins"] = store->builtins_json();
+                base["assistant_config"] = store->assistant_json();
+                base["design_nodes"] = store->nodes_json();
             } catch (...) {
             }
         }
+        std::set<std::string> seen;
+        for (auto & node : base["nodes"]) {
+            if (!node.is_object()) continue;
+            const std::string id = str_field(node, "id", "");
+            seen.insert(id);
+            if (agents_copy.contains(id) && agents_copy[id].is_object()) {
+                for (auto it = agents_copy[id].begin();
+                     it != agents_copy[id].end(); ++it) {
+                    node[it.key()] = it.value();
+                }
+            }
+            node["materialized"] = true;
+            if (!node.contains("status") || node["status"].is_null()) {
+                node["status"] = "idle";
+            }
+            if (!node.contains("stage") || node["stage"].is_null()) {
+                node["stage"] = "idle";
+            }
+        }
+        for (auto it = agents_copy.begin(); it != agents_copy.end(); ++it) {
+            const std::string id = it.key();
+            if (id == "assistant" || seen.count(id)) continue;
+            if (!it.value().is_object()) continue;
+            nlohmann::json node = it.value();
+            node["id"] = id;
+            if (!node.contains("title")) node["title"] = id;
+            if (!node.contains("role")) node["role"] = "developer";
+            node["materialized"] = true;
+            if (!node.contains("status") || node["status"].is_null()) {
+                node["status"] = "idle";
+            }
+            if (!node.contains("stage") || node["stage"].is_null()) {
+                node["stage"] = "idle";
+            }
+            base["nodes"].push_back(std::move(node));
+        }
+        nlohmann::json assistant =
+            base.contains("assistant") && base["assistant"].is_object()
+                ? base["assistant"]
+                : nlohmann::json::object();
+        if (agents_copy.contains("assistant") &&
+            agents_copy["assistant"].is_object()) {
+            for (auto it = agents_copy["assistant"].begin();
+                 it != agents_copy["assistant"].end(); ++it) {
+                assistant[it.key()] = it.value();
+            }
+        }
+        if (!assistant.contains("status") || assistant["status"].is_null()) {
+            assistant["status"] = "idle";
+        }
+        if (!assistant.contains("stage") || assistant["stage"].is_null()) {
+            assistant["stage"] = "idle";
+        }
+        base["assistant"] = assistant;
+        base["pair"] = pair_copy;
+        base["pending"] = pending_copy;
+        base["round"] = round_copy;
+        if (!mainline_copy.empty()) base["mainline"] = mainline_copy;
         if (!base.contains("endpoints") && endpoints) {
             try {
                 base["endpoints"] = endpoints();
@@ -1561,8 +2279,8 @@ struct BlueprintServer::Impl {
         nlohmann::json edges = nlohmann::json::array();
         for (const auto & node : base["nodes"]) {
             if (!node.is_object()) continue;
-            const std::string id = node.value("id", "");
-            const bool active = node.value("status", "") == "thinking";
+            const std::string id = str_field(node, "id", "");
+            const bool active = str_field(node, "status", "") == "thinking";
             edges.push_back({{"from", "assistant"}, {"to", id},
                              {"kind", "dispatch"}, {"active", active}});
             edges.push_back({{"from", "mainline"}, {"to", id},
@@ -1577,33 +2295,75 @@ struct BlueprintServer::Impl {
                     }
                 }
             }
+            const std::string op = str_field(node, "current_op", "");
+            const std::string ws_path = str_field(node, "workspace_path", "");
+            if (!ws_path.empty()) {
+                edges.push_back({{"from", id},
+                                 {"to", "wt:" + id},
+                                 {"kind", "operates"},
+                                 {"active", !op.empty()}});
+                edges.push_back({{"from", "wt:" + id},
+                                 {"to", "repo"},
+                                 {"kind", "worktree"},
+                                 {"active", false}});
+            }
+            const std::string stage = str_field(node, "stage", "");
+            const bool promote =
+                op == "project_adopt" || op == "project_finalize" ||
+                op == "project_synthesis_prepare" ||
+                op == "project_synthesis_commit" ||
+                op == "project_rollback" || stage == "updating_mainline" ||
+                stage == "mainline_updated" || stage == "mainline_flow";
+            edges.push_back({{"from", id},
+                             {"to", "mainline"},
+                             {"kind", "promote"},
+                             {"active", promote}});
         }
-        if (pair.is_object() && pair.contains("a") && pair.contains("b")) {
-            const bool active = pair.value("active", false);
-            const std::string a = pair.value("a", "");
-            const std::string b = pair.value("b", "");
+        if (base.contains("pair") && base["pair"].is_object()) {
+            const auto & pair = base["pair"];
+            const std::string a = str_field(pair, "a", "");
+            const std::string b = str_field(pair, "b", "");
+            const bool active = bool_field(pair, "active", false);
             if (!a.empty() && !b.empty()) {
-                edges.push_back({{"from", a}, {"to", b},
-                                 {"kind", "review"}, {"active", active}});
-                edges.push_back({{"from", b}, {"to", a},
-                                 {"kind", "review"}, {"active", active}});
+                edges.push_back({{"from", a},
+                                 {"to", b},
+                                 {"kind", "review"},
+                                 {"active", active}});
+                edges.push_back({{"from", b},
+                                 {"to", a},
+                                 {"kind", "review"},
+                                 {"active", active}});
             }
         }
         const std::string assistant_stage =
-            agents.contains("assistant") && agents["assistant"].is_object()
-                ? agents["assistant"].value("stage", "")
+            base.contains("assistant") && base["assistant"].is_object()
+                ? str_field(base["assistant"], "stage", "")
                 : "";
-        edges.push_back({{"from", "assistant"}, {"to", "mainline"},
+        edges.push_back({{"from", "assistant"},
+                         {"to", "mainline"},
                          {"kind", "merge"},
                          {"active", assistant_stage == "judging" ||
-                                        assistant_stage == "promoted"}});
+                                        assistant_stage == "promoted" ||
+                                        assistant_stage ==
+                                            "updating_mainline"}});
+        edges.push_back({{"from", "assistant"},
+                         {"to", "repo"},
+                         {"kind", "operates"},
+                         {"active", assistant_stage == "planning" ||
+                                        assistant_stage == "dispatching" ||
+                                        assistant_stage == "bootstrap"}});
         return edges;
+    }
+
+    static std::string safe_dump(const nlohmann::json & body) {
+        return body.dump(-1, ' ', false,
+                         nlohmann::json::error_handler_t::replace);
     }
 
     static void reply_json(httplib::Response & res, int status,
                            const nlohmann::json & body) {
         res.status = status;
-        res.set_content(body.dump(), "application/json");
+        res.set_content(safe_dump(body), "application/json");
     }
 
     static bool parse_body(const httplib::Request & req, httplib::Response & res,
@@ -1635,11 +2395,18 @@ struct BlueprintServer::Impl {
     }
 
     bool start(std::string & err) {
-        if (running) {
+        if (running.load()) {
             err.clear();
             return true;
         }
+        stopping.store(false);
+        if (thread.joinable()) thread.join();
+        server.reset();
         server = std::make_unique<httplib::Server>();
+        server->set_read_timeout(20, 0);
+        server->set_write_timeout(20, 0);
+        server->set_keep_alive_timeout(2);
+        server->set_keep_alive_max_count(64);
         server->Get("/", [this](const httplib::Request &,
                                 httplib::Response & res) {
             std::string html = read_text(std::filesystem::u8path(html_path));
@@ -1661,7 +2428,15 @@ struct BlueprintServer::Impl {
         });
         server->Get("/api/state", [this](const httplib::Request &,
                                          httplib::Response & res) {
-            res.set_content(snapshot().dump(), "application/json");
+            try {
+                res.set_content(safe_dump(snapshot()), "application/json");
+            } catch (const std::exception & e) {
+                reply_json(res, 500,
+                           {{"ok", false}, {"error", e.what()}});
+            } catch (...) {
+                reply_json(res, 500,
+                           {{"ok", false}, {"error", "snapshot failed"}});
+            }
         });
         server->Get("/api/endpoints", [this](const httplib::Request &,
                                              httplib::Response & res) {
@@ -1890,6 +2665,64 @@ struct BlueprintServer::Impl {
                          reply_json(res, result.value("ok", false) ? 200 : 400,
                                     result);
                      });
+        server->Post("/api/assistant",
+                     [this](const httplib::Request & req,
+                            httplib::Response & res) {
+                         if (!store) {
+                             reply_json(res, 400,
+                                        {{"ok", false},
+                                         {"error",
+                                          "blueprint store is not attached"}});
+                             return;
+                         }
+                         nlohmann::json body;
+                         if (!parse_body(req, res, body)) return;
+                         std::string err;
+                         const bool ok = store->set_assistant(body, err);
+                         reply_json(res, ok ? 200 : 400,
+                                    {{"ok", ok},
+                                     {"error", err},
+                                     {"assistant", store->assistant_json()}});
+                     });
+        server->Post("/api/console/input",
+                     [this](const httplib::Request & req,
+                            httplib::Response & res) {
+                         nlohmann::json body;
+                         if (!parse_body(req, res, body)) return;
+                         if (!body.is_object() || !body.contains("text") ||
+                             !body["text"].is_string() ||
+                             body["text"].get<std::string>().empty()) {
+                             reply_json(res, 400,
+                                        {{"ok", false},
+                                         {"error", "text is required"}});
+                             return;
+                         }
+                         const nlohmann::json result = run_action(
+                             console_input, body,
+                             "console input is not available in this session");
+                         reply_json(res, result.value("ok", false) ? 200 : 400,
+                                    result);
+                     });
+        server->Post("/api/nodes/message",
+                     [this](const httplib::Request & req,
+                            httplib::Response & res) {
+                         nlohmann::json body;
+                         if (!parse_body(req, res, body)) return;
+                         if (!body.is_object() || !body.contains("id") ||
+                             !body["id"].is_string() ||
+                             !body.contains("text") ||
+                             !body["text"].is_string()) {
+                             reply_json(res, 400,
+                                        {{"ok", false},
+                                         {"error", "id and text are required"}});
+                             return;
+                         }
+                         const nlohmann::json result = run_action(
+                             node_message, body,
+                             "node messaging is not available in this session");
+                         reply_json(res, result.value("ok", false) ? 200 : 400,
+                                    result);
+                     });
 
         port = server->bind_to_any_port(host);
         if (port <= 0) {
@@ -1897,15 +2730,21 @@ struct BlueprintServer::Impl {
             server.reset();
             return false;
         }
-        running = true;
-        thread = std::thread([this] { server->listen_after_bind(); });
+        running.store(true);
+        thread = std::thread([this] {
+            try {
+                if (server) server->listen_after_bind();
+            } catch (...) {
+            }
+            if (!stopping.load()) running.store(false);
+        });
         err.clear();
         return true;
     }
 
     void stop() {
-        if (!running) return;
-        running = false;
+        stopping.store(true);
+        running.store(false);
         if (server) server->stop();
         if (thread.joinable()) thread.join();
         server.reset();
@@ -1942,6 +2781,14 @@ void BlueprintServer::set_endpoint_probe(JsonActionFn fn) {
 
 void BlueprintServer::set_local_control(JsonActionFn fn) {
     impl_->local_control = std::move(fn);
+}
+
+void BlueprintServer::set_console_input(JsonActionFn fn) {
+    impl_->console_input = std::move(fn);
+}
+
+void BlueprintServer::set_node_message(JsonActionFn fn) {
+    impl_->node_message = std::move(fn);
 }
 
 void BlueprintServer::set_store(BlueprintStore * store) {

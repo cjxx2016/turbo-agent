@@ -117,6 +117,10 @@ struct Agent {
     // Runs in the background at interactive startup so the first user task
     // only pays for its own tokens.
     bool warmup();
+    // Rebuild sys_prompt with a new operator/system prompt append (used by
+    // the blueprint assistant node editor; apply between tasks).
+    void set_system_prompt_append(const std::string & append);
+    void build_system_prompt();
 
     // Fast, tool-free structured preview for every visible user task. A direct
     // answer marked final may skip a redundant formal request and is persisted

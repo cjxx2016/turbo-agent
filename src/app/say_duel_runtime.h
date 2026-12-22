@@ -70,6 +70,10 @@ public:
     nlohmann::json sync_endpoint_slots();
     // Drain and remove a deleted blueprint node's agent, if materialized.
     void remove_agent(const std::string & id);
+    // Queue an operator adjustment message for a node's next iteration.
+    bool push_node_message(const std::string & id, const std::string & text);
+    // Relay a message consumed from the console assistant inbox (optional).
+    void on_console_input_applied(const std::string & text);
 
 private:
     struct Impl;

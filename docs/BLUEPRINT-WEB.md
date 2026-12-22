@@ -163,6 +163,9 @@
 | GET | `/api/state` 的 `console` 字段 | 交互式控制台的实时转录/状态/日志/元信息 |
 | GET | `/api/export` | 导出蓝图 |
 | POST | `/api/import` | 导入蓝图 |
+| POST | `/api/assistant` | 保存主助理配置 `{title?, prompt?, script?, console_script?}`；提示词与流程脚本均真实生效（空脚本恢复默认） |
+| POST | `/api/console/input` | `{text}` 把真实任务/指令提交到交互式控制台执行（等同终端输入） |
+| POST | `/api/nodes/message` | `{id, text}` 向指定节点发送真实调整消息（下一次迭代注入） |
 
 ## 7. 脚本侧接口
 
@@ -180,3 +183,99 @@
 - 旧版 `slot: "s0"` 继续作为本地槽位亲和提示；
 - 模板 `developer.nl` 变化时非自定义脚本会自动重新生成；
 - 保留原有 `dev3 verifier` 节点的迁移逻辑。
+
+
+## 9. 真实架构蓝图、动态节点、图形化控制流程（2026-12-22 重构）
+
+### 9.1 模式与动态节点：默认仅主助理，3槽迭代严格手动激活
+
+- 控制台启动（`Ctrl+G` / `/web`）默认是**控制台 / 单助理模式**：页面只显示主助理
+  agent 与真实工作目录 Git 仓库文件夹，不会因为 `blueprint.json` 里存有开发者
+  模板就自动进入 3 槽迭代，也不会在看到任务前显示开发者节点。
+- 3 槽迭代必须由用户显式激活：CLI `--power N` / `--duel-developers N`，或在控制台/
+  网页主对话中输入 `/power 3槽迭代`（`/power N`）。激活前 `GET /api/state` 的
+  `design_nodes` 只是**迭代模板**（侧栏折叠显示）；激活后先出现主助理 + Git 资源，
+  直到任务开始、`assistant.nl` 的 `ensure_nodes` 调用 `agent_create` 时才**动态创建**
+  真实开发者 agent（`nodes` 才出现，且带 `materialized:true`）。
+- 激活 3 槽迭代前会校验已配置可用槽位总数 > 3（不依赖/不重启本地服务，见
+  `docs/ENDPOINTS.md`）。
+- 真实 git 资源由运行中的 `DuelProject` 提供：`project` 字段包含 `repo`、
+  `mainline_ref`、`mainline_commit`、`workspaces`（每个 agent 的真实 worktree
+  路径与分支）；`workspace_alloc` 与 `dev_commit` 等操作会把结果写回节点
+  `workspace_path / workspace_branch / workspace_commit`。
+
+### 9.2 架构图：agent 节点与 Git 资源节点分离
+
+- **Agent 节点**（主助理、动态创建的开发者）与**资源节点**严格区分：
+  - Git 仓库 = 文件夹图标（`kind:"git_repo"`）；
+  - 每个开发者 worktree = 文件夹图标（`kind:"worktree"`）；
+  - 主线分支 = 分支图标（`kind:"branch"` / `mainline`）。
+- 节点/连线全部来自真实运行数据：
+  - `assistant → 开发者`：分配/启动边；`assistant → 仓库`：项目/初始化/分配工作区；
+  - `开发者 → 其 worktree 文件夹`：git 操作/commit/验证/合并操作（按当前
+    `current_op` 显示并高亮）；`worktree → 仓库`：工作树关系；
+  - `开发者 ↔ 开发者`：结对互评（`pair` 状态：等待配对/互评中/互评完成）；
+  - `开发者 → 主线`：评估/更新主线（`project_adopt/finalize/synthesis_*` 时高亮）；
+  - `仓库 → 主线`：主线 ref；模板 `after` 依赖也显示为依赖边。
+  - 每条边有中文标签与实时流动动画，卡片显示真实阶段、当前操作、控制流程行号。
+- NLSay 运行时对所有 `host_call` 发出 `host_op`（start/done + 精简 args/summary）
+  事件；`agent_create/agent_reload/agent_remove` 发出 agent 生命周期事件。
+  BlueprintServer 根据这些事件更新节点 `stage/current_op/last_op/workspace_*`、
+  activity（`op/op_done/op_error/agent/input/...`）、`pair` 与 `mainline` 提交。
+- 任意节点/资源可点击打开抽屉独立观察：agent 显示状态/阶段/当前操作/控制流程
+  行号/活动记录，并可从「向该节点发送调整」真实注入下一次迭代；资源节点显示
+  路径/分支/commit 及与它相关的真实 git 操作记录。
+
+### 9.3 主对话入口
+
+- 左侧「主对话」页签与主助理抽屉提供输入框；`POST /api/console/input {text}`
+  把任务/指令提交到真实交互式控制台队列（TUI 通过 `AgentUi::enqueue_input` 回显
+  并排队，`--plain` 通过独立输入队列），与终端输入完全等价（含 `/power 3槽迭代`
+  等 slash 命令），并实时显示控制器转录、状态与服务器日志。
+- 主助理配置（标题、系统提示补充、控制流程脚本）通过 `POST /api/assistant` 保存
+  到 `blueprint.json` 的 `assistant` 字段：
+  - `prompt` 在下一次任务前经 `Agent::set_system_prompt_append()` 应用到真实控制台
+    Agent，同时通过 `blueprint_assistant_prompt` 注入 duel 的规划/策略/briefing；
+  - `console_script` 覆盖控制台模式主助理的 NLSay 流程（默认
+    `scripts/default_agent.nl`，`SayTaskExecutor::set_script_source` 在每次任务前
+    重新加载）；`script` 覆盖 3 槽迭代模式的 `scripts/duel/assistant.nl`
+    （`SayDuelService::submit` 前检测并 reload）；空字符串恢复默认文件。
+- 主助理的控制流程图同样可观察/编辑：控制台模式显示 default_agent.nl 的 step
+  行号高亮，duel 模式显示 assistant.nl 的 step 行号高亮。
+
+### 9.4 图形化控制流程图（Unreal Blueprint 风格）
+
+- 不再以“逐行代码列表”为主视图：架构图中双击任意 agent（或抽屉「查看控制流程」/
+  底部「控制流程」/深链 `/?flow=dev1`、`/?flow=assistant`）打开**图形化控制流程画布**。
+- 转换规则（与 NL 脚本源码 1:1，保留源行号）：
+  - 每条可执行语句 → 独立节点卡片（模型调用/宿主调用/槽位任务/IO/数据/返回）；
+  - `if` → 条件节点 + 右侧绿色 `then` pin 与红色 `else` pin 分支子图；
+  - `while/for/forin` → 循环节点 + `body` pin、`done` 退出 pin 与从循环体末端回到
+    `back` pin 的回路连线；
+  - `func` 定义拆分为独立分区（顶部函数跳转下拉可快速定位），`start` 为入口节点；
+  - 注释默认隐藏，可在工具栏勾选显示；长字符串在节点上截断显示，完整文本保留在
+    tooltip 与编辑弹窗中。
+- 实时执行观察：`say::Runtime` 的语句级 `statementObserver` 发出 `step` 事件
+  （含 `agent_id/context/line`），前端按 `active_line` 高亮当前节点与进入该节点的
+  连线（块头节点显示 `in-scope` 范围高亮），切换到新步骤时自动滚动到画面中心；
+  工具栏实时显示“第 N 行：语句”。
+- 直接编辑与扩展：
+  - 节点双击或 `✎` 编辑语句/条件；`＋` 在当前节点后插入；`✕` 删除步骤或整块；
+  - `if` 节点提供 `＋ then 分支` / `＋ else 分支` / `＋ 块内`，循环节点提供
+    `＋ 循环/分支体内添加`；工具栏 `＋ 顶层步骤`；
+  - 模板包括普通语句、`host_call(...)`、`ask(...)`、`let ...`、`if/else/end`、
+    `while`、`forin`、`func`、空白；编辑后仅更新草稿，点击「保存流程」写回：
+    - 普通节点 → `POST /api/nodes/update {id, script}`（真实脚本，下一次任务/迭代生效）；
+    - 主助理 → `POST /api/assistant {script}`（duel）或 `{console_script}`（控制台），
+      「恢复默认流程」把对应字段置空；
+  - 画布支持拖动平移、`Ctrl+滚轮` 或按钮缩放（25%–220%）、「适应」窗口、函数跳转，
+    并保留滚动位置；轮询刷新不会打断编辑草稿。
+
+### 9.5 控制台网页稳定性
+
+- `BlueprintServer::snapshot()` 先在锁内复制实时遥测（agents/pair/pending/mainline），
+  **释放锁后**再调用状态回调，避免与运行线程的 `host_call/step` 事件产生锁反转；
+  JSON 输出使用 UTF-8 容错序列化并在 `/api/state` 外层捕获异常。
+- `AgentUi::transcript_text()` 改为读取渲染线程维护的转录缓存，不再在每次
+  `/api/state` 轮询时向 UI 渲染队列投递 Copy 事件并阻塞 HTTP 工作线程；HTTP 服务器
+  设置了读写/keep-alive 超时，监听线程异常退出后 `Ctrl+G` / `/web` 可重新启动服务。

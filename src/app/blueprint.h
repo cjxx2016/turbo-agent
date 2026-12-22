@@ -55,8 +55,20 @@ public:
     // Configure how many standard developer nodes to create when the stored
     // blueprint is empty or consists only of the auto-generated dev1..devN
     // nodes. Call before load() when reusing a store across duel sessions.
+    // 0 = console/blueprint mode: an empty blueprint stays empty (the page
+    // shows only the real assistant node until the user adds nodes).
     void set_developer_count(int developer_count);
     nlohmann::json nodes_json() const;
+    // True when at least one enabled developer node exists.
+    bool has_enabled_nodes() const;
+    // Main assistant node configuration (title + prompt template + editable
+    // NLSay control-flow scripts for duel and console modes).
+    nlohmann::json assistant_json() const;
+    bool set_assistant(const nlohmann::json & req, std::string & err);
+    // Custom duel assistant script saved in blueprint.json ("" = default file).
+    std::string assistant_custom_script() const;
+    // Effective console assistant script (custom or scripts/default_agent.nl).
+    std::string console_assistant_script() const;
     bool has(const std::string & id) const;
     // Expanded prompt ({{var}} substituted). Scripts call this one.
     std::string node_prompt(const std::string & id) const;
@@ -111,6 +123,12 @@ private:
     std::string template_;
     int developer_count_ = 0;
     std::vector<BlueprintNode> nodes_;
+    std::string assistant_title_ = "Assistant";
+    std::string assistant_prompt_;
+    std::string assistant_script_;         // custom duel assistant NL script
+    std::string console_script_;           // custom console assistant NL script
+    std::string assistant_default_script_; // scripts/duel/assistant.nl
+    std::string console_default_script_;   // scripts/default_agent.nl
     std::vector<BlueprintVariable> variables_;
     std::map<std::string, std::string> builtins_;
     bool loaded_ = false;
@@ -145,6 +163,10 @@ public:
     void set_endpoint_delete(JsonActionFn fn);
     void set_endpoint_probe(JsonActionFn fn);
     void set_local_control(JsonActionFn fn);
+    // Real execution hooks: submit text into the console loop / send an
+    // adjustment message to a specific node.
+    void set_console_input(JsonActionFn fn);
+    void set_node_message(JsonActionFn fn);
     // Optional; call before start(). Enables variables / reorder / preview /
     // import / export APIs. The store must outlive the server.
     void set_store(BlueprintStore * store);

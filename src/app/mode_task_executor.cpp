@@ -1,6 +1,9 @@
 #include "mode_task_executor.h"
 
+#include "blueprint.h"
+
 #include <filesystem>
+#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -28,9 +31,11 @@ struct ModeTaskExecutor::Impl {
     int duel_developers_ = 0; // 0 = default 3; CLI/startup override otherwise
     int current_developers_ = 0;
     int current_slots_ = 0;
+    int current_requested_slots_ = -1;
     std::shared_ptr<runtime::SlotManager> slot_manager_;
     std::string endpoints_config_path_;
     BlueprintStore * console_blueprint_ = nullptr;
+    std::map<std::string, std::vector<std::string>> pending_node_messages_;
     std::function<void(const nlohmann::json &)> sink_;
 };
 
@@ -40,6 +45,9 @@ ModeTaskExecutor::ModeTaskExecutor(TaskExecutor & normal, AgentConfig slot_base)
 ModeTaskExecutor::~ModeTaskExecutor() = default;
 
 std::string ModeTaskExecutor::run(const std::string & prompt) {
+    // Duel/3-slot iteration is strictly opt-in (CLI --power N / --duel or the
+    // /power command). Blueprint developer nodes are design templates that the
+    // assistant materializes dynamically at task start, not an auto-switch.
     if (!impl_->duel_) {
         return impl_->normal_.run(prompt);
     }
@@ -72,11 +80,13 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
     const int requested_developers =
         developer_count > 0
             ? developer_count
-            : (impl_->duel_developers_ > 0 ? impl_->duel_developers_ : 3);
+            : (impl_->console_blueprint_
+                   ? (impl_->duel_developers_ > 0 ? impl_->duel_developers_ : 0)
+                   : (impl_->duel_developers_ > 0 ? impl_->duel_developers_ : 3));
     const int requested_slots = impl_->duel_slots_ > 0 ? impl_->duel_slots_ : 0;
     if (impl_->duel_ && impl_->duel_repo_ == target &&
         impl_->current_developers_ == requested_developers &&
-        impl_->current_slots_ == requested_slots) {
+        impl_->current_requested_slots_ == requested_slots) {
         err.clear();
         return true;
     }
@@ -112,10 +122,20 @@ bool ModeTaskExecutor::enter_duel(const std::string & repo,
     }
     if (impl_->sink_) runtime->set_event_sink(impl_->sink_);
     const int actual_slots = runtime->slot_count();
+    // Deliver any operator messages sent to nodes before the flow existed.
+    if (!impl_->pending_node_messages_.empty()) {
+        for (const auto & kv : impl_->pending_node_messages_) {
+            for (const auto & msg : kv.second) {
+                runtime->push_node_message(kv.first, msg);
+            }
+        }
+        impl_->pending_node_messages_.clear();
+    }
     impl_->duel_ = std::move(runtime);
     impl_->duel_repo_ = target;
     impl_->current_developers_ = requested_developers;
     impl_->current_slots_ = actual_slots;
+    impl_->current_requested_slots_ = requested_slots;
     impl_->slot_base_ = std::move(config.slot_base);
     err.clear();
     return true;
@@ -163,6 +183,26 @@ void ModeTaskExecutor::sync_endpoint_slots() {
 
 void ModeTaskExecutor::remove_agent(const std::string & id) {
     if (impl_->duel_) impl_->duel_->remove_agent(id);
+}
+
+bool ModeTaskExecutor::inject_node_message(const std::string & id,
+                                           const std::string & text,
+                                           std::string & err) {
+    if (id.empty() || text.empty()) {
+        err = "node id and message text are required";
+        return false;
+    }
+    if (id == "assistant") {
+        err = "assistant node input must go through the main conversation";
+        return false;
+    }
+    if (impl_->duel_) {
+        if (impl_->duel_->push_node_message(id, text)) return true;
+        err = "node is not attached to the active flow: " + id;
+        return false;
+    }
+    impl_->pending_node_messages_[id].push_back(text);
+    return true;
 }
 
 int ModeTaskExecutor::duel_slots() const {

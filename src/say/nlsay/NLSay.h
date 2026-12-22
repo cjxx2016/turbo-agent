@@ -264,6 +264,9 @@ public:
     bool quietSandboxErrors = false; // true = 异常直接抛出给宿主, 不刷控制台
     size_t maxStringBytes = 0;       // 0 = 不限制; >0 时限制单个字符串最大字节数
     size_t maxContainerElements = 0; // 0 = 不限制; >0 时限制数组/映射最大元素数
+    // Optional host hook called with the source line of each statement as it
+    // starts executing (used by the console/blueprint live flow highlight).
+    std::function<void(int)> statementObserver;
 
     void resetStepBudget() {
         this->astStepsUsed = 0;
@@ -482,6 +485,7 @@ private:
 // ==================== AST节点 ====================
 class Node {
 public:
+    int sourceLine = 0; // 1-based line in the source script (0 = unknown)
     virtual ~Node() = default;
     virtual Value eval(Context& ctx) = 0;
 };
@@ -783,6 +787,10 @@ public:
         for (is->insideIndex = is->lastExecutedIndex; is->insideIndex < statements.size(); ++is->insideIndex) {
             if (ctx.hasReturned || ctx.breakFlag || ctx.continueFlag) break;
             ctx.consumeStep();
+            if (ctx.statementObserver) {
+                const int line = statements[is->insideIndex]->sourceLine;
+                if (line > 0) ctx.statementObserver(line);
+            }
             
             lastValue = statements[is->insideIndex]->eval(ctx);
             
@@ -2700,6 +2708,15 @@ private:
     // ==================== 语句解析 ====================
 
     std::shared_ptr<Statement> parseStatement() {
+        const int startLine = peek().line;
+        auto stmt = parseStatementInner();
+        if (stmt && stmt->sourceLine == 0 && startLine > 0) {
+            stmt->sourceLine = startLine;
+        }
+        return stmt;
+    }
+
+    std::shared_ptr<Statement> parseStatementInner() {
         // import语句
         if (peek().type == TokenType::s_IMPORT) {
             return parseImportStatement();

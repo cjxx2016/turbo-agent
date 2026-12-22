@@ -27,6 +27,12 @@ struct ConsoleWebDeps {
     std::function<nlohmann::json()> console_state;
     // Active duel state (SayDuelRuntime::blueprint_state) or an empty object.
     std::function<nlohmann::json()> duel_state;
+    // Real execution entry points: submit text into the console loop and send
+    // an adjustment message to a specific node (assistant = main chat).
+    std::function<bool(const std::string & text, std::string & err)> console_input;
+    std::function<bool(const std::string & node_id, const std::string & text,
+                       std::string & err)>
+        node_input;
     // Optional hooks when endpoints or blueprint nodes change in a live duel.
     std::function<void()> sync_endpoint_slots;
     std::function<void(const std::string &)> on_node_removed;
