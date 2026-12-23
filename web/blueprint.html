@@ -39,6 +39,7 @@ body {
   font: 13.5px/1.5 "Segoe UI", system-ui, -apple-system, "Microsoft YaHei", sans-serif;
   overflow: hidden;
 }
+#app.flow-mode #sidebar, #app.flow-mode #drawer { display: none !important; }
 body::before {
   content: "";
   position: fixed; inset: 0; pointer-events: none;
@@ -505,6 +506,80 @@ details.script-box textarea { margin-top: 8px; min-height: 190px; }
 .node-card.assistant { width: 222px; }
 .node-card.mainline { width: 202px; }
 .arch-summary { pointer-events: none; }
+
+/* ---------- flow trace + zoom + grouping + architecture interactions ---------- */
+.flow-body { flex: 1; min-height: 0; display: flex; }
+.flow-body .flow-scroll { flex: 1; min-width: 0; }
+#flow-trace { width: 292px; flex: none; border-left: 1px solid var(--line); background: rgba(8, 13, 23, .92); overflow: auto; padding: 10px 11px 70px; display: flex; flex-direction: column; gap: 7px; }
+#flow-trace.hidden { display: none; }
+.ftrace-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ftrace-head .subhead { margin: 4px 0 2px; }
+.trace-frame { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 8px; border: 1px solid var(--line); background: rgba(12, 19, 32, .78); font-size: 11px; cursor: pointer; }
+.trace-frame:hover { border-color: rgba(94,234,212,.45); }
+.trace-frame.top { border-color: rgba(94,234,212,.55); background: rgba(14,42,44,.55); box-shadow: 0 0 0 1px rgba(94,234,212,.12); }
+.trace-frame .tf-name { font-weight: 650; color: var(--teal); font-family: Consolas, monospace; }
+.trace-frame .tf-line { margin-left: auto; color: var(--dim); font-size: 10px; }
+.trace-vars-filter { margin-bottom: 4px; }
+.trace-var { display: grid; grid-template-columns: minmax(92px, 38%) 1fr; gap: 4px 7px; padding: 4px 6px; border-bottom: 1px dashed rgba(148,163,184,.12); font-size: 10.5px; }
+.trace-var .tv-name { color: #c9d8ec; font-family: Consolas, monospace; word-break: break-all; }
+.trace-var .tv-scope { color: var(--faint); font-size: 9px; margin-left: 3px; }
+.trace-var .tv-val { color: #9fb0c8; font-family: Consolas, monospace; word-break: break-word; white-space: pre-wrap; max-height: 64px; overflow: auto; }
+.trace-var .tv-type { color: var(--violet); font-size: 9px; margin-left: 4px; }
+.trace-box { max-height: 270px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; padding: 5px 7px; background: rgba(5,9,16,.72); }
+.flow-zoom-fab { position: absolute; right: 314px; bottom: 16px; z-index: 8; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 11px; border: 1px solid var(--line); background: rgba(8,13,23,.88); backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.flow-zoom-fab button { padding: 3px 7px; font-size: 11px; }
+#flow-trace.hidden ~ .flow-zoom-fab { right: 16px; }
+.flow-node.seqgroup { border-color: rgba(96,165,250,.34); background: linear-gradient(180deg, rgba(20,32,52,.97), rgba(9,15,26,.98)); }
+.flow-node.seqgroup.active { border-color: var(--teal); box-shadow: 0 0 0 1px rgba(94,234,212,.4), 0 0 24px rgba(94,234,212,.24); }
+.flow-node.seqgroup .fn-head { background: linear-gradient(90deg, rgba(96,165,250,.17), transparent); cursor: pointer; }
+.fn-seq-row { display: flex; align-items: flex-start; gap: 5px; padding: 3px 8px; border-top: 1px dashed rgba(148,163,184,.1); font-family: "Cascadia Code", Consolas, monospace; font-size: 10px; color: #cbd8ea; cursor: pointer; }
+.fn-seq-row:hover { background: rgba(94,234,212,.06); }
+.fn-seq-row.active { background: rgba(94,234,212,.12); color: #e9fffb; }
+.fn-seq-row .sr-line { color: var(--faint); min-width: 30px; text-align: right; user-select: none; }
+.fn-seq-row .sr-kind { color: var(--blue); min-width: 48px; font-size: 9px; }
+.fn-seq-row .sr-text { flex: 1; min-width: 0; word-break: break-word; }
+.fn-seq-row .sr-acts { display: inline-flex; gap: 2px; opacity: .3; }
+.fn-seq-row:hover .sr-acts { opacity: 1; }
+.fn-seq-row .sr-acts button { padding: 0 4px; font-size: 9px; border-radius: 4px; }
+.fn-seq-more { padding: 2px 9px 5px; font-size: 9.5px; color: var(--dim); cursor: pointer; }
+.flow-node.fn-collapsed { border-color: rgba(94,234,212,.38); background: linear-gradient(180deg, rgba(14,34,36,.96), rgba(8,15,22,.98)); }
+.flow-node .fn-calls { display: flex; flex-wrap: wrap; gap: 3px; padding: 0 8px 5px; }
+.fn-call-chip { display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px; border-radius: 5px; border: 1px solid rgba(96,165,250,.28); background: rgba(96,165,250,.08); color: #bfdbfe; font-size: 9px; font-family: Consolas, monospace; cursor: pointer; }
+.fn-call-chip:hover { border-color: rgba(94,234,212,.55); color: #e9fffb; }
+.fn-call-chip.user { border-color: rgba(167,139,250,.35); background: rgba(167,139,250,.08); color: #e9e2ff; }
+.fn-call-chip.help { border-color: rgba(251,191,36,.32); background: rgba(251,191,36,.07); color: #fde9bf; }
+.arch-phases { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; pointer-events: auto; }
+.arch-phase { padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); background: rgba(8,13,23,.82); color: var(--dim); font-size: 10px; white-space: nowrap; }
+.arch-phase.active { color: #06251f; background: var(--teal); border-color: var(--teal); font-weight: 700; box-shadow: 0 0 14px rgba(94,234,212,.35); }
+.arch-phase.done { color: #c9ffe9; border-color: rgba(52,211,153,.35); }
+.edge-hit { stroke: transparent; stroke-width: 15; fill: none; pointer-events: stroke; cursor: pointer; }
+.edge.hover { stroke-width: 3 !important; filter: drop-shadow(0 0 6px rgba(94,234,212,.65)); }
+.edge.related { stroke-width: 2.6 !important; filter: drop-shadow(0 0 5px rgba(94,234,212,.5)); }
+.node-card.related { border-color: rgba(94,234,212,.4); box-shadow: 0 0 0 1px rgba(94,234,212,.12), var(--shadow); }
+.node-card .cap-line { margin-top: 4px; font-size: 9.5px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.modal-card.wide { width: min(960px, 96vw); }
+.rel-item { display: flex; align-items: center; gap: 7px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 9px; background: rgba(10,16,28,.72); margin-bottom: 5px; font-size: 11px; flex-wrap: wrap; }
+.rel-item .rel-kind { color: var(--teal); font-weight: 650; }
+.rel-item .rel-cond { color: var(--dim); flex: 1; min-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rel-item.active { border-color: rgba(94,234,212,.45); }
+.cap-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.cap-table th, .cap-table td { padding: 4px 5px; border-bottom: 1px solid rgba(148,163,184,.12); text-align: left; vertical-align: middle; }
+.cap-table input, .cap-table select { padding: 4px 6px; font-size: 11px; border-radius: 7px; }
+.cap-table input[type="checkbox"] { width: auto; }
+.doc-list { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 10px; }
+.doc-entry { border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; margin-bottom: 7px; background: rgba(11,17,29,.7); }
+.doc-entry h4 { margin: 0 0 4px; font-size: 13px; color: var(--teal); font-family: Consolas, monospace; }
+.doc-entry .doc-cat { color: var(--dim); font-size: 10px; margin-left: 6px; }
+.doc-entry p { margin: 3px 0; font-size: 11.5px; color: #c3d0e2; }
+.doc-call { display: inline-flex; align-items: center; gap: 5px; margin: 2px; padding: 2px 6px; border-radius: 6px; border: 1px solid var(--line); background: rgba(15,23,38,.7); cursor: pointer; font-size: 10.5px; }
+.doc-call:hover { border-color: rgba(94,234,212,.45); }
+
+#app.flow-mode #graph-hud { display: none !important; }
+#flow-panel:has(#flow-trace.hidden) .flow-zoom-fab { right: 16px; }
+.flow-minimap { position: absolute; left: 16px; bottom: 16px; z-index: 8; padding: 5px; border: 1px solid var(--line); border-radius: 10px; background: rgba(8,13,23,.88); backdrop-filter: blur(8px); box-shadow: 0 8px 24px rgba(0,0,0,.35); cursor: pointer; line-height: 0; }
+.flow-minimap svg { display: block; }
+.flow-minimap .fm-viewport { fill: rgba(94,234,212,.12); stroke: var(--teal); stroke-width: 1.2; pointer-events: none; }
+.flow-minimap .fm-node { pointer-events: none; }
 </style>
 </head>
 <body>
@@ -631,6 +706,7 @@ details.script-box textarea { margin-top: 8px; min-height: 190px; }
         </div>
         <button class="icon ghost" onclick="setCanvasView('graph')" title="真实节点/资源架构视图">实时架构</button>
         <button class="icon ghost" onclick="openFlowView(selectedId)" title="以图形化控制流程查看/编辑 NL 逻辑">控制流程</button>
+        <button class="icon ghost" onclick="openRelationManager()" title="查看/编辑节点关系、触发条件与能力配置">关系 / 编排</button>
         <button class="icon ghost" onclick="resetLayout()" title="清空拖动位置，恢复自动布局">自动布局</button>
       </div>
     </div>
@@ -673,6 +749,8 @@ details.script-box textarea { margin-top: 8px; min-height: 190px; }
             <pre id="da-status">—</pre>
             <div class="subhead" style="margin-top:8px">最近转录</div>
             <pre id="da-transcript">—</pre>
+            <div class="subhead" style="margin-top:8px">执行调用栈与变量（实时）</div>
+            <div id="da-trace" class="trace-box"><span class="hint">暂无运行数据</span></div>
           </div>
         </div>
         <div id="d-fields">
@@ -743,6 +821,8 @@ details.script-box textarea { margin-top: 8px; min-height: 190px; }
         <div class="subhead">运行状态</div>
         <div class="hint" id="d-stage">—</div>
         <div class="hint" id="d-op" style="margin-top:4px">—</div>
+        <div class="subhead">执行调用栈与变量（实时）</div>
+        <div id="d-trace" class="trace-box"><span class="hint">暂无运行数据</span></div>
         <div class="subhead">最近请求（截断预览）</div>
         <pre class="output" id="d-prompt-log">—</pre>
         <div class="subhead">最近输出</div>
@@ -803,7 +883,13 @@ let assistantDirty = false;
 let assistantPreviewTimer = null;
 let flowZoom = 1;
 let flowShowComments = false;
-let flowGraphMeta = { sections: [], nodesByNid: {}, width: 0, height: 0 };
+let flowMergeSeq = true;
+let flowExpandedFuncs = new Set();
+let flowSeqExpanded = new Set();
+let flowAutoFitPending = false;
+let flowTraceVisible = true;
+let flowRevealLine = null;
+let flowGraphMeta = { sections: [], byNid: {}, width: 0, height: 0 };
 let flowLastGraphKey = '';
 let flowLastActiveNid = null;
 const initialParams = new URLSearchParams(location.search);
@@ -962,6 +1048,9 @@ function assistantNode() {
     synthesis_path: live.synthesis_path || '',
     last_op: live.last_op || null,
     activity: live.activity || [],
+    stack: Array.isArray(live.stack) ? live.stack : [],
+    variables: Array.isArray(live.variables) ? live.variables : [],
+    current_line: live.current_line || 0,
     last_prompt: live.last_prompt || '',
     last_output: live.last_output || '',
     last_error: live.last_error || '',
@@ -1110,6 +1199,44 @@ function iconSvg(kind, sub) {
   }
   return `<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8" stroke="${c}" stroke-width="1.5"/></svg>`;
 }
+const RELATION_META = {
+  dispatch: {
+    label: '分配 / 启动',
+    condition: '触发来源：assistant.nl 的 ensure_nodes 读取蓝图模板并调用 agent_create 动态创建开发者 agent，随后 task_start 启动各开发者的独立循环。活跃条件：assistant 处于 planning / dispatching 或正在执行 workspace_alloc。',
+    flowHint: '在 assistant.nl 的 ensure_nodes / start 中编辑 agent_create、task_start 与 task_next 逻辑。',
+  },
+  git: {
+    label: 'git 操作',
+    condition: '由开发者当前执行的 host_call 决定：workspace_alloc 创建工作区、dev_commit 提交候选、project_run_tests / project_run_smoke / project_features_check 做门禁验证、project_synthesis_* / project_adopt / project_finalize 做合并与主线操作。活跃条件：开发者正在执行这些操作，或 stage 为 workspace / git_commit / verifying。',
+    flowHint: '在 developer.nl 中编辑对应 host_call 所在语句或调用它的 func。',
+  },
+  worktree: {
+    label: 'git worktree',
+    condition: '结构关系：assistant 调用 workspace_alloc(agent) 为每个开发者创建独立 git worktree（分支 ta/duel/<agent>），之后该开发者的提交/测试/合并都在此文件夹内执行。',
+    flowHint: '由 workspace_alloc 创建；修改工作区分配逻辑请编辑 assistant.nl 的 ensure_nodes / ensure_workspace。',
+  },
+  review: {
+    label: '结对 / 互评',
+    condition: '触发来源：developer.nl 的 duel_acquire_or_pair 将空闲开发者与等待者配对（等待者等待 duel_pair_wait，评估方进行共享评估并用 duel_pair_publish 发布报告）。活跃条件：pair.active，或双方 stage 为 waiting_pair / pair_review / paired / evaluating / coordinating，或正在执行 duel_pair_*。',
+    flowHint: '在 developer.nl 中编辑 shared_pair_eval、duel_acquire_or_pair、duel_pair_wait、duel_pair_publish 相关流程。',
+  },
+  promote: {
+    label: '更新主线',
+    condition: '触发来源：developer.nl 的主线流程 mainline_try_lock → mainline_assess（空白上下文评估）→ project_run_tests / project_run_smoke / project_features_check 门禁 → project_adopt（FULL_WIN / 首次）或 project_synthesis_prepare + project_synthesis_commit + project_finalize（MIXED 合并）→ 主线 CAS 更新 ta/main。活跃条件：stage 为 mainline_assess / mainline_flow / mainline_lock / updating_mainline / mainline_updated 或正在执行上述 host_call。',
+    flowHint: '在 developer.nl 中编辑 mainline_flow / initial_mainline_flow / try_mainline_after_pair / merge_candidate_into_mainline 中的 host_call。',
+  },
+  after: {
+    label: '前置依赖',
+    condition: '来自蓝图节点配置的 after 依赖（或 run_mode=sequential 顺序约束）；developer.nl 启动时调用 duel_wait_deps(agent) 等待所有前置节点完成首轮迭代（duel_node_iteration_done）后才进入实现。活跃条件：目标节点正在执行 duel_wait_deps 或 stage 为 waiting_deps。',
+    editable: true,
+    flowHint: '在 developer.nl 的 start 中调整 duel_wait_deps；依赖名单可直接在“关系 / 编排”中增删。',
+  },
+  ref: {
+    label: '主线 ref',
+    condition: '结构关系：DuelProject 的主线分支 refs/heads/ta/main 指向当前最新主线 commit；所有 worktree 候选都以它为比较基准，通过 project_adopt / project_finalize 更新。',
+    flowHint: '主线更新由 project_adopt / project_finalize / project_rollback 等宿主调用驱动。',
+  },
+};
 function buildArchitecture() {
   const a = assistantNode();
   const devs = liveNodes();
@@ -1161,24 +1288,52 @@ function buildArchitecture() {
   }
   const edges = [];
   const hasNode = (id) => nodes.some((x) => x.id === id);
+  function addEdge(from, to, kind, label, active, reason, extra) {
+    const meta = RELATION_META[kind] || {};
+    const sourceAgent = (extra && extra.sourceAgent) ||
+      (from === 'assistant' ? 'assistant' :
+        (String(from).startsWith('wt:') ? String(from).slice(3) :
+          (['repo', 'mainline'].includes(String(from)) ? (to === 'assistant' ? 'assistant' : to) : String(from))));
+    edges.push(Object.assign({
+      id: 'rel:' + kind + ':' + from + '->' + to,
+      from, to, kind,
+      label: label || meta.label || kind,
+      active: !!active,
+      condition: (extra && extra.condition) || meta.condition || '',
+      flowHint: meta.flowHint || '',
+      editable: !!(meta.editable || (extra && extra.editable)),
+      sourceAgent,
+      reason: reason || (active ? '当前满足活跃条件' : '当前未触发活跃条件'),
+    }, extra || {}));
+  }
   const aOps = a.current_op || '';
   if (hasNode('repo')) {
-    edges.push({
-      from: 'assistant', to: 'repo', kind: 'git',
-      label: aOps === 'workspace_alloc' ? '分配工作区' : (aOps === 'project_bootstrap' ? '初始化仓库' : '项目 / 仓库'),
-      active: ['workspace_alloc', 'project_bootstrap'].includes(aOps) || ['bootstrap', 'planning', 'dispatching'].includes(a.stage || ''),
-    });
+    const active = ['workspace_alloc', 'project_bootstrap'].includes(aOps) || ['bootstrap', 'planning', 'dispatching'].includes(a.stage || '');
+    addEdge('assistant', 'repo', 'git',
+      aOps === 'workspace_alloc' ? '分配工作区' : (aOps === 'project_bootstrap' ? '初始化仓库' : '项目 / 仓库'),
+      active,
+      `${aOps || '无操作'} · 阶段 ${a.stage || 'idle'}`,
+      { sourceAgent: 'assistant', condition: 'assistant.nl 启动时调用 project_bootstrap 初始化真实 Git 仓库，并通过 workspace_alloc 为 assistant 及每个开发者创建 worktree；活跃条件：assistant 正在 project_bootstrap / workspace_alloc 或处于 bootstrap / planning / dispatching 阶段。' });
   }
   for (const n of devs) {
     const tpl = designNodeById(n.id) || n;
-    const dispatchActive = (a.stage === 'dispatching' || a.stage === 'planning' || aOps === 'workspace_alloc') && !['waiting_pair','waiting_deps','mainline_flow','mainline_updated'].includes(n.stage || '');
-    edges.push({ from: 'assistant', to: n.id, kind: 'dispatch', label: '分配', active: !!dispatchActive });
+    const op = n.current_op || '';
+    const stage = n.stage || '';
+    const dispatchActive = (a.stage === 'dispatching' || a.stage === 'planning' || aOps === 'workspace_alloc') && !['waiting_pair','waiting_deps','mainline_flow','mainline_updated'].includes(stage);
+    addEdge('assistant', n.id, 'dispatch', '分配',
+      dispatchActive,
+      dispatchActive ? `assistant 阶段 ${a.stage || 'idle'}${aOps ? ' / ' + aOps : ''}，已实例化 ${n.id}` : `assistant 当前 ${a.stage || 'idle'}；节点已创建，等待下一轮分配/启动`,
+      { sourceAgent: 'assistant' });
     for (const dep of (tpl.after || [])) {
-      if (devs.some((d) => d.id === dep)) edges.push({ from: dep, to: n.id, kind: 'after', label: '依赖', active: false });
+      if (devs.some((d) => d.id === dep)) {
+        const depActive = op === 'duel_wait_deps' || stage === 'waiting_deps';
+        addEdge(dep, n.id, 'after', '依赖',
+          depActive,
+          depActive ? `${n.id} 正在等待前置 ${dep}（duel_wait_deps）` : `${dep} 完成后放行；${n.id} 当前 ${stage || 'idle'}`,
+          { editable: true });
+      }
     }
     if (hasNode('wt:' + n.id)) {
-      const op = n.current_op || '';
-      const stage = n.stage || '';
       let label = 'git 操作';
       if (op === 'dev_commit') label = 'git commit';
       else if (op === 'workspace_alloc') label = '创建工作区';
@@ -1187,14 +1342,20 @@ function buildArchitecture() {
       else if (op === 'project_synthesis_prepare' || op === 'project_synthesis_commit' || op === 'project_adopt' || op === 'project_finalize' || op === 'project_rollback') label = '合并 / 主线操作';
       const waiting = stage === 'waiting_pair' || stage === 'waiting_deps' || op === 'duel_pair_wait' || op === 'duel_wait_deps';
       const active = (n.status === 'thinking' || n.status === 'active' || !!op) && !waiting;
-      edges.push({ from: n.id, to: 'wt:' + n.id, kind: 'git', label, active: !!active });
-      edges.push({ from: 'wt:' + n.id, to: 'repo', kind: 'worktree', label: 'worktree', active: ['workspace','git_commit','verifying'].includes(stage) && n.status === 'thinking' });
+      addEdge(n.id, 'wt:' + n.id, 'git', label, !!active,
+        active ? `${n.id}: ${op || '等待模型/工具'} · 阶段 ${stage || 'idle'}` : `${n.id} 当前 ${stage || 'idle'}${op ? ' / ' + op : ''}${waiting ? '（等待中，不操作 git）' : ''}`,
+        { sourceAgent: n.id });
+      const wtActive = ['workspace','git_commit','verifying'].includes(stage) && n.status === 'thinking';
+      addEdge('wt:' + n.id, 'repo', 'worktree', 'worktree', wtActive,
+        `分支 ${n.workspace_branch || ('ta/duel/' + n.id)}${n.workspace_commit ? ' · commit ' + shortHash(n.workspace_commit) : ''}`,
+        { sourceAgent: n.id, condition: RELATION_META.worktree.condition });
     }
     if (hasNode('mainline')) {
-      const op = n.current_op || '';
-      const active = ['updating_mainline','mainline_flow','mainline_updated','mainline_assess','mainline_lock'].includes(n.stage || '') ||
+      const active = ['updating_mainline','mainline_flow','mainline_updated','mainline_assess','mainline_lock'].includes(stage) ||
         ['project_adopt','project_finalize','project_synthesis_prepare','project_synthesis_commit','project_rollback','mainline_try_lock'].includes(op);
-      edges.push({ from: n.id, to: 'mainline', kind: 'promote', label: '更新主线', active: !!active });
+      addEdge(n.id, 'mainline', 'promote', '更新主线', !!active,
+        active ? `${n.id}: ${op || '主线评估'} · 阶段 ${stage || 'idle'}` : `${n.id} 当前 ${stage || 'idle'}；未进入主线评估/合并`,
+        { sourceAgent: n.id });
     }
   }
   const pair = (state && state.pair) || {};
@@ -1203,11 +1364,20 @@ function buildArchitecture() {
     const pairStages = ['waiting_pair','pair_review','paired','evaluating','coordinating'];
     const pairOps = ['duel_pair_wait','duel_pair_publish','duel_acquire_or_pair'];
     const active = !!pair.active || pairStages.includes(pa.stage || '') || pairStages.includes(pb.stage || '') || pairOps.includes(pa.current_op || '') || pairOps.includes(pb.current_op || '');
-    const label = pair.phase === 'reviewed' ? '互评完成' : (pair.phase === 'evaluating' ? '互评中' : '结对 / 互评');
-    edges.push({ from: pair.a, to: pair.b, kind: 'review', label, active: !!active });
+    const label = pair.phase === 'reviewed' ? '互评完成' : (pair.phase === 'evaluating' ? '互评中' : (pair.phase === 'coordinating' ? '已配对' : '结对 / 互评'));
+    addEdge(pair.a, pair.b, 'review', label, !!active,
+      active ? `pair=${pair.a}↔${pair.b}${pair.phase ? ' · ' + pair.phase : ''} · ${pa.stage || pa.current_op || 'idle'} ↔ ${pb.stage || pb.current_op || 'idle'}` : `历史配对 ${pair.a}↔${pair.b}；当前没有进行中的共享互评`,
+      { sourceAgent: pair.a });
   }
-  if (hasNode('repo') && hasNode('mainline')) edges.push({ from: 'repo', to: 'mainline', kind: 'ref', label: '主线 ref', active: false });
-  if (hasNode('mainline') && aOps.startsWith('project_') && !devs.length) edges.push({ from: 'assistant', to: 'mainline', kind: 'promote', label: '主线管理', active: true });
+  if (hasNode('repo') && hasNode('mainline')) {
+    const refAgent = devs.length ? devs[0].id : 'assistant';
+    addEdge('repo', 'mainline', 'ref', '主线 ref', false,
+      `主线 commit ${shortHash(mainlineCommit) || '尚未提交'}`, { sourceAgent: refAgent });
+  }
+  if (hasNode('mainline') && aOps.startsWith('project_') && !devs.length) {
+    addEdge('assistant', 'mainline', 'promote', '主线管理', true,
+      `assistant: ${aOps}`, { sourceAgent: 'assistant' });
+  }
   return { nodes, edges };
 }
 function computeArchLayout(arch) {
@@ -1255,6 +1425,32 @@ function computeArchLayout(arch) {
   }
   return { pos, width, height };
 }
+const ARCH_PHASES = [
+  { id: 'plan', label: '规划/策略', title: 'assistant.nl: 提取目标/需求并生成规划与质量策略' },
+  { id: 'dispatch', label: '分配/启动', title: 'ensure_nodes → agent_create 动态创建 agent；task_start 启动开发者循环' },
+  { id: 'develop', label: '开发/提交', title: 'developer.nl: 在独立 worktree 中实现、测试/烟雾门禁、dev_commit 提交候选' },
+  { id: 'verify', label: '验证门禁', title: 'project_run_tests / project_run_smoke / project_features_check 验证候选' },
+  { id: 'pair', label: '结对/互评', title: 'duel_acquire_or_pair → duel_pair_wait / duel_pair_publish 共享互评' },
+  { id: 'mainline', label: '主线更新', title: 'mainline_try_lock → mainline_assess → project_adopt / project_synthesis_* / project_finalize' },
+];
+function archCurrentPhase() {
+  const a = assistantNode();
+  const devs = liveNodes();
+  const pair = (state && state.pair) || {};
+  const stages = devs.map((d) => d.stage || '');
+  const ops = devs.map((d) => d.current_op || '');
+  if (stages.some((s) => ['updating_mainline','mainline_flow','mainline_updated','mainline_assess','mainline_lock'].includes(s)) ||
+      ops.some((o) => /project_adopt|project_finalize|project_synthesis|project_rollback|mainline_try_lock/.test(o))) return 'mainline';
+  if ((pair.a && pair.b) || stages.some((s) => ['waiting_pair','pair_review','paired','evaluating','coordinating'].includes(s)) ||
+      ops.some((o) => /duel_pair|duel_acquire_or_pair/.test(o))) return 'pair';
+  if (ops.some((o) => /project_run_tests|project_run_smoke|project_features_check/.test(o)) || stages.some((s) => s === 'verifying')) return 'verify';
+  if (stages.some((s) => ['implementing','workspace','git_commit','committed','preparing'].includes(s)) ||
+      ops.some((o) => o === 'dev_commit' || o === 'workspace_alloc')) return 'develop';
+  if (a.status === 'thinking' || ['planning','planned','dispatching','bootstrap','strategy'].includes(a.stage || '')) {
+    return (a.stage === 'dispatching' || devs.length) ? 'dispatch' : 'plan';
+  }
+  return devs.length ? 'develop' : 'plan';
+}
 function renderGraph() {
   const graph = $('graph');
   const arch = buildArchitecture();
@@ -1271,11 +1467,24 @@ function renderGraph() {
   const summary = document.createElement('div');
   summary.className = 'arch-summary';
   const duel = state && state.mode === 'duel';
+  const phase = archCurrentPhase();
+  const phaseIdx = ARCH_PHASES.findIndex((p) => p.id === phase);
+  const related = new Set();
+  if (selectedId) {
+    related.add(selectedId);
+    for (const e of arch.edges) {
+      if (e.from === selectedId) related.add(e.to);
+      if (e.to === selectedId) related.add(e.from);
+    }
+  }
+  window._archRelated = related;
   summary.innerHTML = `<span class="badge ${duel ? 'violet' : 'teal'}">${duel ? '3槽迭代模式' : '控制台 / 单助理模式'}</span>
     <span class="badge">真实 agent ${1 + liveNodes().length}</span>
     <span class="badge">git 资源 ${arch.nodes.filter((n) => ['git_repo','worktree','branch'].includes(n.kind)).length}</span>
     ${(designNodes().length && !liveNodes().length) ? `<span class="badge amber">迭代模板 ${designNodes().length}（任务时动态创建）</span>` : ''}
-    <span class="badge">阶段 ${esc(a.stage || 'idle')}</span>${a.current_op ? `<span class="badge amber">${esc(a.current_op)}</span>` : ''}`;
+    <span class="badge">阶段 ${esc(a.stage || 'idle')}</span>${a.current_op ? `<span class="badge amber">${esc(a.current_op)}</span>` : ''}
+    <div class="arch-phases">${ARCH_PHASES.map((p, i) => `<span class="arch-phase ${i === phaseIdx ? 'active' : (phaseIdx > i ? 'done' : '')}" title="${esc(p.title)}" onclick="openPhaseHelp('${p.id}')">${esc(p.label)}</span>`).join('')}</div>
+    <span class="badge" style="opacity:.8">单击节点看配置 · 点击连线看转换条件 · 双击 agent 看控制流程</span>`;
   graph.appendChild(summary);
 
   arch.nodes.forEach((n) => {
@@ -1302,7 +1511,7 @@ function renderGraph() {
 function addCard(id, title, role, pos, info) {
   const el = document.createElement('div');
   const kindClass = info.kind === 'agent' ? (info.subtype === 'assistant' ? 'assistant' : 'dev') : 'resource ' + info.kind;
-  el.className = 'node-card ' + kindClass + (info.subtype === 'mainline' ? ' mainline' : '') + (id === selectedId ? ' selected' : '') + (info.enabled === false ? ' disabled' : '');
+  el.className = 'node-card ' + kindClass + (info.subtype === 'mainline' ? ' mainline' : '') + (id === selectedId ? ' selected' : '') + (info.enabled === false ? ' disabled' : '') + ((selectedId && id !== selectedId && window._archRelated && window._archRelated.has(id)) ? ' related' : '');
   el.dataset.status = info.status || 'idle';
   el.dataset.id = id;
   el.dataset.kind = info.kind || 'agent';
@@ -1320,7 +1529,13 @@ function addCard(id, title, role, pos, info) {
   const stepLine = (isAgent && info.activeLine) ? `<div class="step-line">▶ 控制流程第 ${info.activeLine} 行</div>` : '';
   const previewClass = isAgent ? 'preview' : 'preview';
   const icon = iconSvg(isAgent ? 'agent' : (info.kind === 'git_repo' ? 'git_repo' : (info.kind === 'worktree' ? 'worktree' : 'branch')), info.subtype);
-  const sub = isAgent ? (info.subtype === 'assistant' ? '主对话 / 调度' : (n.id || id)) : (info.subtype === 'repo' ? (n.path || '仓库') : (info.subtype === 'worktree' ? (n.branch || '') : (n.ref || 'mainline')));
+  let devCap = '';
+  if (isAgent && info.subtype === 'developer') {
+    const ep = n.endpoint ? endpointById(n.endpoint) : null;
+    const epLabel = n.endpoint ? (ep ? (ep.label || ep.id) : n.endpoint) : '自动端点';
+    devCap = [epLabel, n.min_tier ? tierLabel(n.min_tier) : '任意等级', n.run_mode === 'sequential' ? '顺序' : '并行', (n.after || []).length ? '依赖 ' + (n.after || []).join(',') : ''].filter(Boolean).join(' · ');
+  }
+  const sub = isAgent ? (info.subtype === 'assistant' ? '主对话 / 调度' : (devCap || n.id || id)) : (info.subtype === 'repo' ? (n.path || '仓库') : (info.subtype === 'worktree' ? (n.branch || '') : (n.ref || 'mainline')));
   const previewText = info.kind === 'git_repo' ? (n.path || info.preview) :
     (info.kind === 'worktree' ? (n.path || info.preview) :
       (info.kind === 'branch' ? (n.preview || '主线') : (info.preview || '—')));
@@ -1329,7 +1544,7 @@ function addCard(id, title, role, pos, info) {
       <span class="kind-icon">${icon}</span>
       <div class="title-wrap">
         <div style="display:flex;align-items:center;gap:6px"><span class="status-dot"></span><span class="title">${esc(title)}</span></div>
-        <div class="subtitle">${esc(sub || role || '')}</div>
+        <div class="subtitle" title="${esc(sub || role || '')}">${esc(sub || role || '')}</div>
       </div>
       ${isAgent ? `<span class="role">${esc(info.subtype === 'assistant' ? 'assistant' : (role || 'agent'))}</span>` : ''}
     </div>
@@ -1418,9 +1633,9 @@ function drawEdges(positions, width, height) {
     <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="rgba(148,163,184,.65)"></path></marker>
     <marker id="arr-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="rgba(94,234,212,.95)"></path></marker>
   </defs>`;
-  for (const e of edges) {
+  edges.forEach((e, idx) => {
     const a = positions[e.from], b = positions[e.to];
-    if (!a || !b) continue;
+    if (!a || !b) return;
     const na = nodesById[e.from] || {}, nb = nodesById[e.to] || {};
     const kindA = na.kind === 'agent' ? 'agent' : 'resource';
     const kindB = nb.kind === 'agent' ? 'agent' : 'resource';
@@ -1454,19 +1669,276 @@ function drawEdges(positions, width, height) {
       pa = anchorOut(a, kindA); pb = anchorIn(b, kindB); path = bez(pa, pb);
     }
     const active = !!e.active;
-    const cls = ['edge', e.kind || '', active ? 'active' : ''].join(' ');
-    html += `<path d="${path}" class="${cls}" marker-end="url(#${active ? 'arr-active' : 'arr'})"></path>`;
+    const related = selectedId && (e.from === selectedId || e.to === selectedId);
+    const cls = ['edge', e.kind || '', active ? 'active' : '', related ? 'related' : ''].join(' ');
+    html += `<path d="${path}" class="${cls}" data-edge="${idx}" marker-end="url(#${active ? 'arr-active' : 'arr'})"></path>`;
+    html += `<path d="${path}" class="edge-hit" data-edge="${idx}"></path>`;
     if (e.label) {
       const mx = (pa.x + pb.x) / 2, my = (pa.y + pb.y) / 2 - 6;
       const anchor = e.kind === 'review' ? 'middle' : (e.kind === 'after' || e.kind === 'ref' ? 'middle' : 'start');
       const lx = e.kind === 'review' ? (pa.x + pb.x) / 2 + 18 : (e.kind === 'after' || e.kind === 'ref' ? mx : pa.x + 26);
       html += `<text x="${lx}" y="${e.kind === 'review' ? (pa.y + pb.y) / 2 : my}" text-anchor="${anchor}" class="edge-label ${active ? 'active' : ''}">${esc(e.label)}</text>`;
     }
-  }
+  });
   svg.innerHTML = defs + html;
   svg.setAttribute('width', width);
   svg.setAttribute('height', height);
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.querySelectorAll('.edge-hit').forEach((el) => {
+    const idx = Number(el.dataset.edge);
+    const edge = edges[idx];
+    const vis = svg.querySelector('.edge[data-edge="' + idx + '"]');
+    el.addEventListener('mouseenter', () => { if (vis) vis.classList.add('hover'); });
+    el.addEventListener('mouseleave', () => { if (vis) vis.classList.remove('hover'); });
+    el.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (edge) openEdgeInspectorById(edge.id);
+    });
+  });
+}
+
+/* ======================================================================
+   Relation inspector / orchestration editor (architecture graph)
+   ====================================================================== */
+function edgeSourceNodeId(edge) {
+  let sid = edge.sourceAgent || edge.from || '';
+  if (sid.startsWith('wt:')) sid = sid.slice(3);
+  if (sid === 'repo' || sid === 'mainline' || !sid) {
+    const alt = edge.to === 'assistant' ? 'assistant' : String(edge.to || '').replace(/^wt:/, '');
+    sid = alt || 'assistant';
+  }
+  return sid;
+}
+function edgePatternFor(edge) {
+  switch (edge.kind) {
+    case 'dispatch': return /ensure_nodes|agent_create|task_start|task_next|launching developers|node_specs/;
+    case 'git': return /workspace_alloc|ensure_workspace|dev_commit|project_run_tests|project_run_smoke|project_features_check|project_synthesis|project_adopt|project_finalize|project_rollback|project_bootstrap|duel_acquire_or_pair|duel_pair/;
+    case 'worktree': return /workspace_alloc|ensure_workspace|workspace_for/;
+    case 'review': return /duel_acquire_or_pair|duel_pair_wait|duel_pair_publish|duel_pair_preferred|shared_pair_eval|evaluator/;
+    case 'promote': return /mainline_try_lock|mainline_assess|project_adopt|project_synthesis_prepare|project_synthesis_commit|project_finalize|project_rollback|FULL_WIN|mainline_flow/;
+    case 'after': return /duel_wait_deps|duel_node_iteration_done|after|run_mode/;
+    case 'ref': return /project_finalize|project_adopt|project_synthesis|mainline/;
+    default: return /host_call|task_|slot_|agent_/;
+  }
+}
+function edgeCallSites(edge) {
+  const sid = edgeSourceNodeId(edge);
+  const n = nodeById(sid);
+  if (!n || !n.script) return { sid, sites: [] };
+  const pat = edgePatternFor(edge);
+  const lines = nlSplitLines(n.script);
+  const sites = [];
+  lines.forEach((ln, i) => {
+    if (sites.length >= 30) return;
+    if (pat.test(ln)) sites.push({ line: i + 1, text: ln.trim() });
+  });
+  return { sid, sites };
+}
+function openEdgeInspectorById(id) {
+  const arch = buildArchitecture();
+  const edge = arch.edges.find((e) => e.id === id) || (window._archEdges || []).find((e) => e.id === id);
+  if (!edge) { toast('该关系当前不存在（可能节点或配对已变化）', true); return; }
+  const nodes = arch.nodes;
+  const fromNode = nodes.find((n) => n.id === edge.from) || { title: edge.from };
+  const toNode = nodes.find((n) => n.id === edge.to) || { title: edge.to };
+  const { sid, sites } = edgeCallSites(edge);
+  const fromAgent = !isResourceId(edge.from) ? edge.from : null;
+  const toAgent = !isResourceId(edge.to) ? edge.to : null;
+  const sitesHtml = sites.length ? sites.slice(0, 14).map((s) =>
+    `<span class="doc-call" onclick="openEdgeFlowAt('${esc(edge.id)}', ${s.line})" title="${esc(s.text)}">L${s.line} · ${esc(s.text.slice(0, 74))}</span>`).join(' ')
+    : `<span class="hint">当前节点脚本 ${esc(sid)} 中未找到对应调用行；可在控制流程图中查看该节点逻辑。</span>`;
+  openModal(`
+    <h3>关系：${esc(edge.label || edge.kind)} <span class="doc-cat">${esc(edge.kind)}</span></h3>
+    <div class="modal-sub">${esc(fromNode.title || edge.from)} <span class="muted">(${esc(edge.from)})</span> → ${esc(toNode.title || edge.to)} <span class="muted">(${esc(edge.to)})</span></div>
+    <div class="doc-entry">
+      <div><span class="badge ${edge.active ? 'teal' : ''}">${edge.active ? '● 当前活跃' : '○ 当前未触发'}</span><span class="badge">${esc(edge.kind)}</span>${edge.editable ? '<span class="badge amber">可在编排面板编辑</span>' : ''}</div>
+      <p><b>当前状态：</b>${esc(edge.reason || '—')}</p>
+      <p><b>何时转换 / 触发条件：</b>${esc(edge.condition || '—')}</p>
+      ${edge.flowHint ? `<p class="muted">${esc(edge.flowHint)}</p>` : ''}
+    </div>
+    <div class="subhead">对应控制流程中的调用位置（点击定位 / 编辑）</div>
+    <div>${sitesHtml}</div>
+    <div class="btns">
+      <button class="primary" onclick="openEdgeFlowById('${esc(edge.id)}')">在控制流程中查看 / 编辑</button>
+      ${fromAgent ? `<button onclick="closeModal(); selectNode('${esc(fromAgent)}')">配置来源节点</button>` : ''}
+      ${toAgent && toAgent !== fromAgent ? `<button onclick="closeModal(); selectNode('${esc(toAgent)}')">配置目标节点</button>` : ''}
+      ${edge.kind === 'after' ? `<button class="danger" onclick="removeDependencyRelation('${esc(edge.from)}','${esc(edge.to)}')">删除此依赖</button>` : ''}
+      <button class="ghost" onclick="closeModal()">关闭</button>
+    </div>`);
+}
+function openEdgeFlowById(id) {
+  const arch = buildArchitecture();
+  const edge = arch.edges.find((e) => e.id === id) || (window._archEdges || []).find((e) => e.id === id);
+  if (edge) openEdgeFlow(edge);
+}
+function openEdgeFlowAt(id, line) {
+  const arch = buildArchitecture();
+  const edge = arch.edges.find((e) => e.id === id) || (window._archEdges || []).find((e) => e.id === id);
+  if (!edge) return;
+  openEdgeFlow(edge, line);
+}
+function openEdgeFlow(edge, forcedLine) {
+  const sid = edgeSourceNodeId(edge);
+  let target = nodeById(sid) ? sid : 'assistant';
+  if (!nodeById(target)) target = 'assistant';
+  const info = edgeCallSites(edge);
+  closeModal();
+  openFlowView(target);
+  const line = forcedLine || (info.sites.length ? info.sites[0].line : 0);
+  if (line) {
+    flowRevealLine = line;
+    flowLastActiveNid = null;
+    flowLastGraphKey = '';
+    renderFlowView();
+  }
+}
+function openPhaseHelp(phaseId) {
+  const p = ARCH_PHASES.find((x) => x.id === phaseId);
+  if (!p) return;
+  const kinds = {
+    plan: ['dispatch', 'git'],
+    dispatch: ['dispatch', 'after'],
+    develop: ['git', 'worktree'],
+    verify: ['git'],
+    pair: ['review'],
+    mainline: ['promote', 'ref'],
+  }[phaseId] || [];
+  const rels = kinds.map((k) => RELATION_META[k]).filter(Boolean);
+  openModal(`
+    <h3>${esc(p.label)} <span class="doc-cat">迭代阶段说明</span></h3>
+    <div class="modal-sub">${esc(p.title)}</div>
+    ${rels.map((r) => `<div class="doc-entry"><h4>${esc(r.label)}</h4><p>${esc(r.condition)}</p>${r.flowHint ? `<p class="muted">${esc(r.flowHint)}</p>` : ''}</div>`).join('')}
+    <div class="btns">
+      <button class="primary" onclick="openRelationManager()">打开关系 / 编排面板</button>
+      <button class="ghost" onclick="closeModal()">关闭</button>
+    </div>`);
+}
+function openRelationManager() {
+  const arch = buildArchitecture();
+  const design = designNodes();
+  const nodeTitle = (id) => {
+    const n = nodeById(id);
+    return n ? (n.title || id) : id;
+  };
+  const relList = arch.edges.map((e) => `
+    <div class="rel-item ${e.active ? 'active' : ''}">
+      <span class="badge ${e.active ? 'teal' : ''}">${e.active ? '活跃' : '待触发'}</span>
+      <span class="rel-kind">${esc(e.label || e.kind)}</span>
+      <span>${esc(nodeTitle(e.from))} → ${esc(nodeTitle(e.to))}</span>
+      <span class="rel-cond" title="${esc(e.condition)}">${esc(e.reason || e.condition)}</span>
+      <button class="sm ghost" onclick="openEdgeInspectorById('${esc(e.id)}')">条件 / 编辑</button>
+    </div>`).join('') || '<span class="hint">当前没有节点关系。</span>';
+  const depList = [];
+  for (const n of design) {
+    for (const dep of (n.after || [])) depList.push({ from: dep, to: n.id });
+  }
+  const depHtml = depList.length ? depList.map((d) => `
+    <div class="rel-item">
+      <span class="badge amber">after 依赖</span>
+      <span class="rel-kind">${esc(nodeTitle(d.from))} → ${esc(nodeTitle(d.to))}</span>
+      <span class="rel-cond">只有 ${esc(d.from)} 完成首轮迭代后 ${esc(d.to)} 才启动（developer.nl 调用 duel_wait_deps）</span>
+      <button class="sm danger" onclick="removeDependencyRelation('${esc(d.from)}','${esc(d.to)}')">删除</button>
+    </div>`).join('') : '<span class="hint">尚未配置 after 依赖；所有启用节点并行启动。</span>';
+  const epOpts = (node) => {
+    const list = endpointsInfo.endpoints || [];
+    const items = ['<option value="">自动端点</option>'].concat(list.map((e) =>
+      `<option value="${esc(e.id)}" ${node.endpoint === e.id ? 'selected' : ''}>${esc(e.label || e.id)} · Lv.${e.tier}</option>`));
+    if (node.endpoint && !list.some((e) => e.id === node.endpoint)) {
+      items.push(`<option value="${esc(node.endpoint)}" selected>${esc(node.endpoint)} (未配置)</option>`);
+    }
+    return items.join('');
+  };
+  const tierOpts = (node) => [0,1,2,3,4,5].map((t) =>
+    `<option value="${t}" ${Number(node.min_tier || 0) === t ? 'selected' : ''}>${t === 0 ? '任意' : t + ' · ' + (TIER_LABELS[t] || '')}</option>`).join('');
+  const capRows = design.length ? design.map((n) => `
+    <tr data-id="${esc(n.id)}">
+      <td><b>${esc(n.title || n.id)}</b><div class="muted">${esc(n.id)} · ${esc(n.role || '')}</div></td>
+      <td><input type="checkbox" data-f="enabled" ${n.enabled !== false ? 'checked' : ''}></td>
+      <td><select data-f="endpoint">${epOpts(n)}</select></td>
+      <td><select data-f="min_tier">${tierOpts(n)}</select></td>
+      <td><input data-f="slot" value="${esc(n.slot || '')}" style="width:66px" placeholder="s0"></td>
+      <td><select data-f="run_mode"><option value="parallel" ${n.run_mode !== 'sequential' ? 'selected' : ''}>parallel 并行</option><option value="sequential" ${n.run_mode === 'sequential' ? 'selected' : ''}>sequential 顺序</option></select></td>
+      <td style="white-space:nowrap"><button class="sm" onclick="closeModal(); openFlowView('${esc(n.id)}')">流程</button> <button class="sm ghost" onclick="closeModal(); selectNode('${esc(n.id)}')">完整配置</button></td>
+    </tr>`).join('') : '<tr><td colspan="7" class="hint">当前没有迭代模板节点；可点击“＋ 新建模板”创建。</td></tr>';
+  const fromOpts = design.map((n) => `<option value="${esc(n.id)}">${esc(n.title || n.id)} (${esc(n.id)})</option>`).join('');
+  const toOpts = design.map((n) => `<option value="${esc(n.id)}">${esc(n.title || n.id)} (${esc(n.id)})</option>`).join('');
+  openModal(`
+    <h3>关系 / 编排与能力配置</h3>
+    <div class="modal-sub">这里的所有修改都会真实写入 <code>blueprint.json</code> 并在下一次任务/迭代生效。流程类关系（git / 结对 / 主线）的触发条件由控制流程中的 NL 语句决定，可点击“条件 / 编辑”或“流程”直接查看并修改对应脚本。</div>
+    <div class="subhead">当前关系与触发条件</div>
+    <div style="max-height:190px;overflow:auto">${relList}</div>
+    <div class="subhead">新建前置依赖关系（after：source 完成首轮后 target 才启动）</div>
+    ${design.length >= 2 ? `<div class="row2" style="align-items:center;gap:8px">
+      <div class="field" style="margin:0"><label>来源节点（前置）</label><select id="rel-from">${fromOpts}</select></div>
+      <div class="field" style="margin:0"><label>目标节点（等待者）</label><select id="rel-to">${toOpts}</select></div>
+      <div style="flex:none;padding-top:16px"><button class="primary sm" onclick="addDependencyRelation()">＋ 添加依赖</button></div>
+    </div>` : '<div class="hint">需要至少两个迭代模板节点才能建立依赖关系。</div>'}
+    <div style="margin-top:6px;max-height:120px;overflow:auto">${depHtml}</div>
+    <div class="subhead">Agent 能力与环节配置（端点 / 能力等级 / 槽位 / 启用 / 执行模式）</div>
+    <div style="max-height:230px;overflow:auto">
+      <table class="cap-table" id="cap-table"><thead><tr><th>节点</th><th>启用</th><th>模型端点</th><th>最低能力</th><th>偏好槽位</th><th>执行方式</th><th>操作</th></tr></thead><tbody>${capRows}</tbody></table>
+    </div>
+    <div class="btns">
+      <button class="primary" onclick="saveCapabilityEdits()">保存能力配置</button>
+      <button class="sm" onclick="closeModal(); openAdd()">＋ 新建模板</button>
+      <button class="ghost" onclick="closeModal()">关闭</button>
+    </div>
+    <div class="error-text" id="rel-error"></div>`);
+  const card = $('modal-card');
+  if (card) card.classList.add('wide');
+}
+async function addDependencyRelation() {
+  const from = ($('rel-from') || {}).value || '';
+  const to = ($('rel-to') || {}).value || '';
+  const errEl = $('rel-error');
+  if (!from || !to) { if (errEl) errEl.textContent = '请选择来源与目标节点'; return; }
+  if (from === to) { if (errEl) errEl.textContent = '节点不能依赖自身'; return; }
+  const target = designNodeById(to);
+  if (!target) { if (errEl) errEl.textContent = '目标节点不存在'; return; }
+  const after = Array.from(new Set([].concat(target.after || [], [from])));
+  try {
+    await post('/api/nodes/update', { id: to, after });
+    toast(`已建立依赖：${from} → ${to}（真实生效）`);
+    await refreshNow();
+    openRelationManager();
+  } catch (e) { if (errEl) errEl.textContent = e.message; else toast(e.message, true); }
+}
+async function removeDependencyRelation(from, to) {
+  if (isResourceId(to)) return;
+  const target = designNodeById(to);
+  if (!target) return;
+  if (!confirm(`删除依赖 ${from} → ${to}？`)) return;
+  const after = (target.after || []).filter((x) => x !== from);
+  try {
+    await post('/api/nodes/update', { id: to, after });
+    toast(`已删除依赖 ${from} → ${to}`);
+    await refreshNow();
+    openRelationManager();
+  } catch (e) { toast(e.message, true); }
+}
+async function saveCapabilityEdits() {
+  const rows = Array.from(document.querySelectorAll('#cap-table tr[data-id]'));
+  const errEl = $('rel-error');
+  if (!rows.length) { if (errEl) errEl.textContent = '没有可保存的节点模板'; return; }
+  try {
+    for (const row of rows) {
+      const id = row.dataset.id;
+      if (!id) continue;
+      const get = (f) => row.querySelector('[data-f="' + f + '"]');
+      const body = {
+        id,
+        enabled: !!get('enabled').checked,
+        endpoint: get('endpoint').value,
+        min_tier: Number(get('min_tier').value || 0),
+        slot: get('slot').value.trim(),
+        run_mode: get('run_mode').value,
+      };
+      await post('/api/nodes/update', body);
+    }
+    toast('能力配置已保存；下一次任务/迭代生效');
+    closeModal();
+    await refreshNow();
+  } catch (e) { if (errEl) errEl.textContent = e.message; else toast(e.message, true); }
 }
 
 /* ======================================================================
@@ -1574,6 +2046,7 @@ function fillAssistantLive() {
       tr.dataset.init = '1';
     }
   }
+  renderTraceInto('da-trace', a, 'assistant');
 }
 
 async function runAssistantPreview() {
@@ -1711,6 +2184,8 @@ function fillResourceDrawer(r) {
   const nmsg = $('d-node-msg'), nstate = $('d-node-msg-state');
   if (nmsg) { nmsg.value = ''; nmsg.disabled = true; nmsg.placeholder = '资源节点无需发送调整；请选择操作它的 agent 节点'; }
   if (nstate) nstate.textContent = '';
+  const dt = $('d-trace');
+  if (dt) dt.innerHTML = '<span class="hint">资源节点无脚本调用栈；点击与其连线的 agent 查看调用栈与变量。</span>';
   const all = [assistantNode()].concat(liveNodes());
   const acts = [];
   for (const n of all) {
@@ -1764,6 +2239,7 @@ function fillDrawer(force) {
     ${n.min_tier ? `<span class="badge teal">${esc(tierLabel(n.min_tier))}</span>` : ''}`;
   $('d-stage').textContent = `环节：${n.stage || 'idle'} · context：${n.context || '—'} · slot：${n.slot || '—'} · 控制流程第 ${n.active_line || '—'} 行 · script：${n.custom_script ? '自定义' : '模板生成'}`;
   $('d-op').textContent = opText(n) ? `当前操作：${opText(n)}` : (n.workspace_path ? `工作区：${n.workspace_path}${n.workspace_commit ? ' · commit ' + shortHash(n.workspace_commit) : ''}` : (n.last_op && n.last_op.name ? `最近操作：${n.last_op.name} · ${n.last_op.ok === false ? '失败' : '完成'}` : '当前无 git / 协调操作'));
+  renderTraceInto('d-trace', n, n.id);
   $('d-prompt-log').textContent = n.last_prompt || '—';
   $('d-output').textContent = n.last_output || '—';
   $('d-error').textContent = n.last_error || '—';
@@ -2144,10 +2620,14 @@ async function localControl(action) {
    Modals: add node / endpoint editor / import-export
    ====================================================================== */
 function openModal(html) {
+  $('modal-card').classList.remove('wide');
   $('modal-card').innerHTML = html;
   $('modal').classList.add('open');
 }
-function closeModal() { $('modal').classList.remove('open'); }
+function closeModal() {
+  $('modal').classList.remove('open');
+  $('modal-card').classList.remove('wide');
+}
 
 function openAdd() {
   const epOpts = (endpointsInfo.endpoints || []).map((e) =>
@@ -2507,7 +2987,6 @@ function setCanvasView(view) {
   canvasView = view;
   renderFlowView();
   renderGraph();
-  renderFlowView();
 }
 
 function openFlowView(nodeId) {
@@ -2523,6 +3002,9 @@ function openFlowView(nodeId) {
   if (!n) {
     toast('节点不存在：' + nodeId, true);
     return;
+  }
+  if (flowNodeId !== nodeId) {
+    flowAutoFitPending = true;
   }
   flowNodeId = nodeId;
   if (selectedId !== nodeId && !dirty && !assistantDirty) {
@@ -2549,6 +3031,11 @@ function loadFlowForNode(n) {
     flowNodeMap = flowTree.map;
     flowLastActiveLine = null;
     flowLastActiveNid = null;
+    flowLastGraphKey = '';
+    flowExpandedFuncs = new Set();
+    flowSeqExpanded = new Set();
+    flowAutoFitPending = true;
+    flowRevealLine = null;
     flowZoom = 1;
     flowScrollLeft = 0;
     flowScrollTop = 0;
@@ -2559,23 +3046,125 @@ function loadFlowForNode(n) {
 const FLOW_KIND_LABEL = {
   model: '模型调用', host: '宿主调用', io: '日志/事件', slot: '槽位/任务',
   return: '返回', data: '数据', other: '语句', comment: '注释',
-  condition: '条件', loop: '循环', func: '流程入口', start: '入口',
+  condition: '条件', loop: '循环', func: '流程入口', start: '入口', sequence: '顺序步骤',
 };
 const FLOW_KIND_ICON = {
   model: '◈', host: '⚙', io: '▤', slot: '⬡', return: '↩', data: '▸', other: '•',
-  condition: '◇', loop: '↺', func: 'ƒ', start: '▶', comment: '//',
+  condition: '◇', loop: '↺', func: 'ƒ', start: '▶', comment: '//', sequence: '≡',
+};
+const BUILTIN_DOCS = {
+  task_start: { cat: '并行任务', sig: 'task_start(agent_ids, prompts) -> token', desc: '并行启动多个 agent 脚本循环（assistant.nl 用它同时启动所有开发者），返回批次 token。', detail: '不阻塞等待；每个 agent 在各自线程里运行其 start(prompt) 循环。随后通过 task_next 逐个取回完成结果。', ret: '字符串 token' },
+  task_next: { cat: '并行任务', sig: 'task_next(token) -> map', desc: '阻塞等待并取回并行批次中下一个完成的 agent 结果。', detail: '返回 map：{done, agent, ok, text, error}。当 done=1 时表示所有任务都已结束。', ret: 'map' },
+  task_release: { cat: '并行任务', sig: 'task_release(token) -> bool', desc: '释放并行批次 token，并等待/回收该批次剩余的线程资源。', detail: '在 task_start 启动的循环全部结束后调用，避免泄漏线程。', ret: 'bool' },
+  task_run: { cat: '并行任务', sig: 'task_run(agent_ids, prompts) -> string', desc: '同步运行一批 agent 任务并等待全部完成（兼容接口）。', detail: '适合需要一次性拿到所有结果的短任务。', ret: 'string' },
+  parallel_start: { cat: '并行任务（兼容别名）', sig: 'parallel_start(agent_ids, prompts)', desc: 'task_start 的兼容别名。', detail: '建议新脚本使用 task_start。', ret: 'token' },
+  parallel_next: { cat: '并行任务（兼容别名）', sig: 'parallel_next(token)', desc: 'task_next 的兼容别名。', detail: '推荐使用 task_next。', ret: 'map' },
+  parallel_release: { cat: '并行任务（兼容别名）', sig: 'parallel_release(token)', desc: 'task_release 的兼容别名。', detail: '推荐使用 task_release。', ret: 'bool' },
+  agent_task: { cat: '模型执行', sig: 'agent_task(prompt) -> string', desc: '在当前 agent 上下文中，通过首选槽位运行一次完整的原生 turbo-agent 任务循环（模型 + 工具）。', detail: '控制台默认流程 default_agent.nl 就是通过 agent_task(prompt) 驱动真实 Agent。', ret: '模型最终文本' },
+  slot_acquire: { cat: '槽位管理', sig: 'slot_acquire(priority?, caps?) -> slot_id', desc: '按能力要求/优先级从槽位池申请一个模型槽位，返回槽位 ID。', detail: '受 SlotManager 配置约束；节点 min_tier/endpoint 会映射为 caps.min_tier / caps.endpoint。', ret: 'slot_id 字符串' },
+  slot_run: { cat: '模型执行', sig: 'slot_run(slot_id?, prompt) -> string', desc: '在一个已占用槽位（或自动申请任意槽位）上运行一次模型调用，返回模型文本。', detail: 'ask(...) 等辅助函数内部会使用 slot_acquire + slot_run + slot_release。', ret: 'string' },
+  slot_release: { cat: '槽位管理', sig: 'slot_release(slot_id) -> bool', desc: '释放之前申请到的槽位，让其他 agent 可以使用。', detail: '务必与 slot_acquire 成对出现，避免槽位泄漏。', ret: 'bool' },
+  slot_valid: { cat: '槽位管理', sig: 'slot_valid(slot_id) -> bool', desc: '检查槽位是否仍然有效且被当前 agent 持有。', detail: '槽位被更高优先级回收时可据此重新申请。', ret: 'bool' },
+  slot_list: { cat: '槽位管理', sig: 'slot_list() -> array', desc: '列出当前运行时中所有激活的槽位 ID。', detail: '', ret: 'array<string>' },
+  slot_status: { cat: '槽位管理', sig: 'slot_status() -> array', desc: '返回所有槽位的详细状态（owner/context/busy/priority/caps）。', detail: '', ret: 'array<map>' },
+  agent_create: { cat: 'Agent 管理', sig: 'agent_create(id, script_source, preferred_slot?, caps?) -> bool', desc: '动态创建一个真实脚本 agent 节点并加载其 NL 脚本。', detail: 'assistant.nl 的 ensure_nodes 通过它把蓝图模板实例化为 dev1/dev2/dev3 等真实 agent。', ret: 'bool' },
+  agent_reload: { cat: 'Agent 管理', sig: 'agent_reload(id, script_source) -> bool', desc: '重新加载已存在 agent 的 NL 脚本源码。', detail: '蓝图节点脚本修改后在下一次 ensure_nodes 时热更新。', ret: 'bool' },
+  agent_set_slot: { cat: 'Agent 管理', sig: 'agent_set_slot(id, slot) -> bool', desc: '设置 agent 的首选槽位亲和（提示值，不是强绑定）。', detail: '', ret: 'bool' },
+  agent_set_caps: { cat: 'Agent 管理', sig: 'agent_set_caps(id, caps) -> bool', desc: '设置 agent 申请槽位时必须满足的能力 caps（tier/endpoint/tools/vision 等）。', detail: '节点配置中的 min_tier / endpoint 会合并进 caps。', ret: 'bool' },
+  agent_has: { cat: 'Agent 管理', sig: 'agent_has(id) -> bool', desc: '检查指定 ID 的脚本 agent 是否已经创建。', detail: '', ret: 'bool' },
+  agent_list: { cat: 'Agent 管理', sig: 'agent_list() -> array', desc: '列出运行时所有脚本 agent 的 ID。', detail: '', ret: 'array<string>' },
+  agent_remove: { cat: 'Agent 管理', sig: 'agent_remove(id, drain?) -> bool', desc: '移除一个脚本 agent（默认等待其运行结束后 drain）。', detail: '', ret: 'bool' },
+  call_agent: { cat: 'Agent 调用', sig: 'call_agent(agent_id, prompt) -> string', desc: '同步调用另一个脚本 agent 的 start(prompt) 并等待返回结果。', detail: '异常会直接抛出；需要容错时用 call_agent_safe。', ret: 'string' },
+  call_agent_safe: { cat: 'Agent 调用', sig: 'call_agent_safe(agent_id, prompt) -> map', desc: '调用另一个脚本 agent，捕获异常并返回 {ok, text, error}。', detail: '', ret: 'map' },
+  host_call: { cat: '宿主桥接', sig: 'host_call(name, ...args) -> any', desc: '调用 C++ 宿主提供的绑定函数，是 NL 脚本访问 git/蓝图/评审/文件等真实能力的主要入口。', detail: '第一个参数是宿主函数名；例如 host_call("project_adopt", ...) 更新主线，host_call("duel_pair_wait", ...) 等待结对结果。', ret: '取决于宿主函数' },
+  context_create: { cat: '上下文', sig: 'context_create(name)', desc: '为当前 agent 创建一个独立命名的上下文/会话。', detail: '搭配 context_switch 使用，实现实现/评审等隔离上下文。', ret: '' },
+  context_switch: { cat: '上下文', sig: 'context_switch(name)', desc: '切换到指定命名上下文（之后模型调用与工具操作使用该上下文）。', detail: '', ret: '' },
+  env_set: { cat: '环境变量', sig: 'env_set(name, value)', desc: '写入当前 agent 的持久环境变量（env_*），可在其他脚本函数中 env_get 读取。', detail: '蓝图内置变量如 task/round/repo/mainline 也通过这一机制注入。', ret: '' },
+  env_get: { cat: '环境变量', sig: 'env_get(name) -> string', desc: '读取当前 agent 的环境变量值。', detail: '', ret: 'string' },
+  log: { cat: '输出/诊断', sig: 'log(text)', desc: '向蓝图活动记录与控制台输出一条日志事件。', detail: '开发者脚本用它汇报规划/提交/结对/主线更新等阶段。', ret: '' },
+  emit: { cat: '输出/诊断', sig: 'emit(type, payload)', desc: '向宿主发送自定义事件（例如 tick 事件）。', detail: '', ret: '' },
+  sleep_ms: { cat: '工具', sig: 'sleep_ms(ms)', desc: '让当前脚本线程休眠指定毫秒。', detail: '', ret: '' },
+  cancelled: { cat: '取消', sig: 'cancelled() -> bool', desc: '当前运行时是否已收到取消/停止请求。', detail: '', ret: 'bool' },
+  array_new: { cat: '数组', sig: 'array_new() -> array', desc: '创建空数组。', detail: '', ret: 'array' },
+  array_len: { cat: '数组', sig: 'array_len(array) -> int', desc: '返回数组长度。', detail: '', ret: 'int' },
+  array_push: { cat: '数组', sig: 'array_push(array, value) -> array', desc: '返回追加元素后的新数组。', detail: '', ret: 'array' },
+  // Host functions (used via host_call)
+  submission_id: { cat: '宿主·任务', sig: 'host_call("submission_id") -> string', host: true, desc: '返回当前任务提交的唯一 ID（sid），用于隔离上下文/工作目录名。', detail: '', ret: 'string' },
+  blueprint_nodes: { cat: '宿主·蓝图', sig: 'host_call("blueprint_nodes") -> array', host: true, desc: '返回蓝图中的全部开发者模板配置（id/title/role/endpoint/min_tier/script/caps/after/enabled 等）。', detail: 'assistant.nl 的 ensure_nodes 用它读取要动态创建的节点。', ret: 'array<map>' },
+  blueprint_assistant_prompt: { cat: '宿主·蓝图', sig: 'host_call("blueprint_assistant_prompt") -> string', host: true, desc: '返回主助理系统提示补充（Web 助理抽屉保存的内容）。', detail: '', ret: 'string' },
+  node_prompt: { cat: '宿主·蓝图', sig: 'host_call("node_prompt", id) -> string', host: true, desc: '返回某个节点展开变量后的提示词模板。', detail: '', ret: 'string' },
+  project_bootstrap: { cat: '宿主·Git', sig: 'host_call("project_bootstrap") -> map', host: true, desc: '初始化/检查真实 Git 项目与 ta/main 主线（空目录也会创建初始 commit）。', detail: '', ret: 'project status map' },
+  workspace_alloc: { cat: '宿主·Git', sig: 'host_call("workspace_alloc", agent_id) -> map', host: true, desc: '为 agent 创建或复用独立的 Git worktree（分支 ta/duel/<agent>），返回工作区路径。', detail: '返回 {ok, agent_id, path, branch}；蓝图架构图据此显示 worktree 文件夹节点。', ret: 'map' },
+  dev_commit: { cat: '宿主·Git', sig: 'host_call("dev_commit", agent_id, round) -> map', host: true, desc: '把开发者 worktree 中的改动提交为候选 commit（宿主代为 git commit）。', detail: '返回 {ok, commit, changed}。', ret: 'map' },
+  project_status: { cat: '宿主·Git', sig: 'host_call("project_status") -> map', host: true, desc: '返回项目状态：mainline commit、各 agent worktree 路径等。', detail: '', ret: 'map' },
+  project_run_tests: { cat: '宿主·验证', sig: 'host_call("project_run_tests", scope) -> map', host: true, desc: '在指定 worktree（agent id 或 @synthesis）运行 tests/run.cmd 快速测试套件。', detail: '返回 {ok, output, error}；测试失败是常规门禁结果，不是致命错误。', ret: 'map' },
+  project_run_smoke: { cat: '宿主·验证', sig: 'host_call("project_run_smoke", scope) -> map', host: true, desc: '对浏览器/UI 类交付物运行 web_smoke.cjs 烟雾检查。', detail: '', ret: 'map' },
+  project_features_check: { cat: '宿主·验证', sig: 'host_call("project_features_check", scope, compare) -> map', host: true, desc: '检查候选是否保留 mainline/对比侧的 tests/features.json 功能探针。', detail: '', ret: 'map' },
+  project_adopt: { cat: '宿主·主线', sig: 'host_call("project_adopt", agent_id, round, message) -> map', host: true, desc: '把候选 worktree 的树直接采纳为新的 mainline commit（FULL_WIN/首次主线）。', detail: '会触发主线 CAS 与蓝图架构图主线更新。', ret: 'map' },
+  project_synthesis_prepare: { cat: '宿主·主线', sig: 'host_call("project_synthesis_prepare") -> map', host: true, desc: '准备一个干净的主线合成 worktree，用于把双方优势合并到主线。', detail: '返回 {ok, before, path}。', ret: 'map' },
+  project_synthesis_commit: { cat: '宿主·主线', sig: 'host_call("project_synthesis_commit", before, round, msg) -> map', host: true, desc: '提交合成 worktree 的改动为候选 commit（尚未移动主线）。', detail: '', ret: 'map' },
+  project_finalize: { cat: '宿主·主线', sig: 'host_call("project_finalize", before, commit, round, agent) -> map', host: true, desc: '把经过门禁验证的合成 commit 正式 CAS 到主线 ta/main。', detail: '成功后蓝图主线 commit 更新。', ret: 'map' },
+  project_rollback: { cat: '宿主·主线', sig: 'host_call("project_rollback", after, before) -> map', host: true, desc: '当主线验证失败时回滚主线 ref 到 before。', detail: '', ret: 'map' },
+  mainline_try_lock: { cat: '宿主·协调', sig: 'host_call("mainline_try_lock", agent) -> map', host: true, desc: '尝试获取主线锁，独占进行主线评估/合并。', detail: '返回 {ok, stop}；锁由 mainline_unlock 释放。', ret: 'map' },
+  mainline_unlock: { cat: '宿主·协调', sig: 'host_call("mainline_unlock", agent) -> map', host: true, desc: '释放当前 agent 持有的主线锁。', detail: '', ret: 'map' },
+  duel_acquire_or_pair: { cat: '宿主·结对', sig: 'host_call("duel_acquire_or_pair", agent) -> map', host: true, desc: '开发者的协调入口：决定下一步是首次建主线、独占主线、与另一个等待开发者结对，还是停止。', detail: '返回 action=initial_mainline/mainline/pair/stop，pair 时包含 peer、pair_id、evaluator。', ret: 'map' },
+  duel_pair_wait: { cat: '宿主·结对', sig: 'host_call("duel_pair_wait", pair_id, agent) -> map', host: true, desc: '非评估方等待结对共享评估报告发布。', detail: '阻塞直到评估方调用 duel_pair_publish 或任务停止。', ret: 'map' },
+  duel_pair_publish: { cat: '宿主·结对', sig: 'host_call("duel_pair_publish", pair_id, agent, partner_advice, report) -> map', host: true, desc: '评估方发布共享互评报告和给对方的建议，唤醒等待的结对开发者。', detail: '', ret: 'map' },
+  duel_pair_preferred: { cat: '宿主·结对', sig: 'host_call("duel_pair_preferred", a, b) -> string', host: true, desc: '根据更新次数/尝试次数选择结对中较优的候选方。', detail: '', ret: 'agent id' },
+  duel_store_report: { cat: '宿主·结对', sig: 'host_call("duel_store_report", agent, round, text) -> bool', host: true, desc: '保存开发者本轮实现报告，供后续结对评估读取。', detail: '', ret: 'bool' },
+  duel_get_report: { cat: '宿主·结对', sig: 'host_call("duel_get_report", agent) -> map', host: true, desc: '读取某个开发者最新保存的实现报告 {round, text}。', detail: '', ret: 'map' },
+  duel_wait_deps: { cat: '宿主·依赖', sig: 'host_call("duel_wait_deps", agent) -> bool', host: true, desc: '等待蓝图配置的前置节点（after / sequential）至少完成首轮迭代后再开始本节点。', detail: '对应架构图中的依赖边；在等待期间节点 stage 为 waiting_deps。', ret: 'bool' },
+  duel_node_iteration_done: { cat: '宿主·依赖', sig: 'host_call("duel_node_iteration_done", agent, round) -> bool', host: true, desc: '通知协调器当前节点已完成第 round 轮迭代，唤醒等待它的依赖节点。', detail: '', ret: 'bool' },
+  duel_node_inbox: { cat: '宿主·交互', sig: 'host_call("duel_node_inbox", agent) -> array', host: true, desc: '取出控制台/网页发送给此节点的操作员调整消息。', detail: 'developer.nl 在每轮实现前读取并拼接 OPERATOR_ADJUSTMENT。', ret: 'array<string>' },
+  duel_stats: { cat: '宿主·统计', sig: 'host_call("duel_stats") -> map', host: true, desc: '返回迭代统计：主更新次数、开发迭代数、合并失败数、锁持有者等。', detail: '', ret: 'map' },
+  duel_should_stop: { cat: '宿主·控制', sig: 'host_call("duel_should_stop") -> bool', host: true, desc: '检查运行时是否收到停止/达到轮次目标。', detail: '', ret: 'bool' },
+  requirements_import: { cat: '宿主·需求', sig: 'host_call("requirements_import", json_text) -> map', host: true, desc: '导入 assistant 提取的硬需求列表，供所有节点共享。', detail: '', ret: 'map' },
+  requirements_digest: { cat: '宿主·需求', sig: 'host_call("requirements_digest", node_id) -> string', host: true, desc: '生成适用于某个节点的需求摘要。', detail: '', ret: 'string' },
+  str_len: { cat: '宿主·字符串', sig: 'host_call("str_len", text) -> int', host: true, desc: '返回字符串长度（字节）。', detail: '', ret: 'int' },
+  str_substr: { cat: '宿主·字符串', sig: 'host_call("str_substr", text, start, len) -> string', host: true, desc: '截取字符串子串。', detail: '', ret: 'string' },
+  str_contains: { cat: '宿主·字符串', sig: 'host_call("str_contains", text, needle) -> int', host: true, desc: '检查字符串是否包含子串，返回 1/0。', detail: '', ret: 'int' },
 };
 function flowDisplayText(text) {
   const t = String(text || '');
   return t.length > 170 ? t.slice(0, 170) + '…' : t;
 }
-function measureFlowNode(item, display) {
+function flowFuncName(fn) {
+  const m = String(fn && fn.text || '').match(/^func\s+([A-Za-z_][\w]*)/);
+  return m ? m[1] : ('func#' + (fn ? fn.nid : '?'));
+}
+function flowCallRefs(text, userFuncs) {
+  const s = String(text || '');
+  const out = [];
+  const seen = new Set();
+  const add = (kind, name) => {
+    if (!name) return;
+    const key = kind + ':' + name;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ kind, name });
+  };
+  const hostRe = /host_call\s*\(\s*["']([A-Za-z_][\w]*)/g;
+  let m;
+  while ((m = hostRe.exec(s))) add('host', m[1]);
+  const noStr = s.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '""');
+  const callRe = /\b([A-Za-z_][\w]*)\s*\(/g;
+  const skip = new Set(['if','while','for','forin','switch','func','start','host_call','return','let','else','end']);
+  while ((m = callRe.exec(noStr))) {
+    const name = m[1];
+    if (skip.has(name)) continue;
+    if (userFuncs && userFuncs.has(name)) add('user', name);
+    else if (BUILTIN_DOCS[name]) add('builtin', name);
+  }
+  return out.slice(0, 4);
+}
+function measureFlowNode(item, display, hasCalls) {
   const isBlock = ['start','func','if','while','for','forin','switch'].includes(item.type);
   const isComment = item.type === 'comment';
   const lines = Math.max(1, Math.ceil(String(display || '').length / (isComment ? 42 : 31)));
   if (isComment) return { w: 286, h: 22 + lines * 13 };
   let h = 34 + lines * 14 + 10;
   if (isBlock) h += 22;
+  if (hasCalls) h += 21;
   return { w: 286, h: Math.max(58, h) };
 }
 function collectFlowFuncs(tree) {
@@ -2596,22 +3185,32 @@ function collectFlowFuncs(tree) {
   walk(tree.root.children || []);
   return { funcs, funcNids };
 }
-function buildFlowGraph(tree, showComments) {
-  const ctx = { nodes: [], edges: [], byNid: {}, maxX: 0, maxY: 0, sections: [] };
+function buildFlowGraph(tree, opts) {
+  opts = opts || {};
+  const showComments = !!opts.showComments;
+  const expandFuncs = opts.expandFuncs || new Set();
+  const expandSeq = opts.expandSeq || new Set();
+  const revealLine = opts.revealLine || null;
   const { funcs, funcNids } = collectFlowFuncs(tree);
+  const userFuncs = new Set(funcs.map(flowFuncName));
+  const ctx = { nodes: [], edges: [], byNid: {}, maxX: 0, maxY: 0, sections: [] };
   const NODE_W = 286, COL_GAP = 78, GAP_Y = 26, PAD_X = 56, TOP_Y = 54;
   const hasExecutable = (list) => (list || []).some((x) => x.type !== 'comment' && !funcNids.has(x.nid));
   function pushNode(item, x, y, extra) {
-    const display = flowDisplayText(item.text);
-    const m = measureFlowNode(item, display);
+    extra = extra || {};
+    const display = extra.display || flowDisplayText(item.text);
+    const refs = flowCallRefs(item.text, userFuncs);
+    const calls = extra.calls || refs;
+    const m = measureFlowNode(item, display, calls.length > 0 && !extra.isSeqGroup && !extra.funcCollapsed);
     const gn = Object.assign({
       nid: item.nid, item, line: item.line, endLine: item.endLine || item.line,
       text: item.text, display, type: item.type, kind: item.kind || 'other',
       isBlockHead: false, hasElse: !!item.hasElse,
       blockType: ['start','func','if','while','for','forin','switch'].includes(item.type) ? item.type : '',
-      x, y, w: NODE_W, h: m.h, section: 'main',
-    }, extra || {});
+      x, y, w: NODE_W, h: m.h, section: 'main', calls,
+    }, extra);
     if (gn.kind === 'comment') { gn.w = m.w; gn.h = m.h; }
+    if (extra.isSeqGroup || extra.funcCollapsed) gn.calls = [];
     ctx.nodes.push(gn);
     ctx.byNid[gn.nid] = gn;
     ctx.maxX = Math.max(ctx.maxX, x + gn.w);
@@ -2626,33 +3225,85 @@ function buildFlowGraph(tree, showComments) {
       });
     }
   }
-  function layoutSequence(items, x, y, section, opts) {
-    opts = opts || {};
-    let cursor = y;
-    let prevExits = opts.entryExits || [];
-    let firstNode = null;
+  function makeUnits(items) {
+    const units = [];
+    let seq = [];
+    const flush = () => {
+      if (!seq.length) return;
+      if (flowMergeSeq && seq.length >= 2) {
+        units.push({
+          type: 'seqgroup', kind: 'sequence', nid: seq[0].nid,
+          line: seq[0].line, endLine: seq[seq.length - 1].endLine || seq[seq.length - 1].line,
+          items: seq.slice(), text: '顺序步骤 · ' + seq.length + ' 步',
+        });
+      } else {
+        for (const s of seq) units.push(s);
+      }
+      seq = [];
+    };
     for (const item of (items || [])) {
-      if (funcNids.has(item.nid) && !opts.inlineFunc) continue;
+      if (funcNids.has(item.nid)) continue;
       if (item.type === 'comment' && !showComments) continue;
+      if (item.type === 'step' || item.type === 'branch') {
+        seq.push(item);
+        continue;
+      }
+      flush();
+      units.push(item);
+    }
+    flush();
+    return units;
+  }
+  function seqKeyFor(section, unit) {
+    return 'seq:' + section + ':' + unit.nid;
+  }
+  function seqVisibleCount(unit, expanded) {
+    return expanded ? unit.items.length : Math.min(3, unit.items.length);
+  }
+  function layoutSequence(items, x, y, section, lopts) {
+    lopts = lopts || {};
+    let cursor = y;
+    let prevExits = lopts.entryExits || [];
+    let firstNode = null;
+    const units = makeUnits(items);
+    for (const unit of units) {
+      if (unit.type === 'seqgroup') {
+        const key = seqKeyFor(section, unit);
+        const revealInside = revealLine !== null && revealLine >= unit.line && revealLine <= unit.endLine;
+        if (revealInside) expandSeq.add(key);
+        const expanded = expandSeq.has(key);
+        const visible = seqVisibleCount(unit, expanded);
+        const hasMore = unit.items.length > 3;
+        const h = 34 + visible * 22 + (hasMore ? 21 : 6);
+        const gn = pushNode(unit, x, cursor, {
+          kind: 'sequence', isSeqGroup: true, seqItems: unit.items,
+          seqExpanded: expanded, seqKey: key, visibleCount: visible,
+          section, h,
+        });
+        addIncoming(prevExits, gn);
+        if (!firstNode) firstNode = gn;
+        prevExits = [{ nid: gn.nid, pin: 'out' }];
+        cursor += gn.h + GAP_Y;
+        continue;
+      }
+      const item = unit;
       if (item.type === 'if') {
         const hdr = pushNode(item, x, cursor, { kind: 'condition', blockType: 'if', isBlockHead: true, section });
         addIncoming(prevExits, hdr);
         if (!firstNode) firstNode = hdr;
-        const bx = x + NODE_W + COL_GAP;
-        const branchTop = cursor + 14;
+        const bx = x + 44;
+        const branchTop = cursor + hdr.h + 14;
         const thenRes = layoutSequence(item.children || [], bx, branchTop, section, {
-          showComments, entryExits: [{ nid: hdr.nid, pin: 'then', edgeKind: 'branch-then', label: 'then 真' }],
-          skipEmptyEntry: true,
+          entryExits: [{ nid: hdr.nid, pin: 'then', edgeKind: 'branch-then', label: 'then 真' }],
         });
         const thenExits = thenRes.firstNode ? thenRes.exits : [{ nid: hdr.nid, pin: 'then' }];
         let elseRes = null;
         let elseExits;
         let maxY = Math.max(cursor + hdr.h, thenRes.endY);
         if (item.hasElse) {
-          const elseTop = Math.max(branchTop, thenRes.endY) + 18;
+          const elseTop = Math.max(branchTop, thenRes.endY) + 16;
           elseRes = layoutSequence(item.elseChildren || [], bx, elseTop, section, {
-            showComments, entryExits: [{ nid: hdr.nid, pin: 'else', edgeKind: 'branch-else', label: 'else 假' }],
-            skipEmptyEntry: true,
+            entryExits: [{ nid: hdr.nid, pin: 'else', edgeKind: 'branch-else', label: 'else 假' }],
           });
           elseExits = elseRes.firstNode ? elseRes.exits : [{ nid: hdr.nid, pin: 'else' }];
           maxY = Math.max(maxY, elseRes.endY);
@@ -2668,11 +3319,9 @@ function buildFlowGraph(tree, showComments) {
         const hdr = pushNode(item, x, cursor, { kind: 'loop', blockType: item.type, isBlockHead: true, section });
         addIncoming(prevExits, hdr);
         if (!firstNode) firstNode = hdr;
-        const bx = x + NODE_W + COL_GAP;
-        const bodyTop = cursor + 14;
-        const bodyRes = layoutSequence(item.children || [], bx, bodyTop, section, {
-          showComments, entryExits: [{ nid: hdr.nid, pin: 'body', edgeKind: 'loop-body', label: '每轮' }],
-          skipEmptyEntry: true,
+        const bx = x + 44;
+        const bodyRes = layoutSequence(item.children || [], bx, cursor + hdr.h + 14, section, {
+          entryExits: [{ nid: hdr.nid, pin: 'body', edgeKind: 'loop-body', label: '每轮' }],
         });
         if (bodyRes.exits.length) {
           for (const ex of bodyRes.exits) {
@@ -2690,10 +3339,9 @@ function buildFlowGraph(tree, showComments) {
         const hdr = pushNode(item, x, cursor, { kind: 'condition', blockType: 'switch', isBlockHead: true, section });
         addIncoming(prevExits, hdr);
         if (!firstNode) firstNode = hdr;
-        const bx = x + NODE_W + COL_GAP;
-        const bodyRes = layoutSequence(item.children || [], bx, cursor + 14, section, {
-          showComments, entryExits: [{ nid: hdr.nid, pin: 'body', edgeKind: 'loop-body', label: '分支' }],
-          skipEmptyEntry: true,
+        const bx = x + 44;
+        const bodyRes = layoutSequence(item.children || [], bx, cursor + hdr.h + 14, section, {
+          entryExits: [{ nid: hdr.nid, pin: 'body', edgeKind: 'loop-body', label: '分支' }],
         });
         ctx.maxX = Math.max(ctx.maxX, bx + NODE_W);
         cursor = Math.max(cursor + hdr.h, bodyRes.endY) + GAP_Y;
@@ -2705,47 +3353,78 @@ function buildFlowGraph(tree, showComments) {
         const hdr = pushNode(item, x, cursor, { kind, blockType: item.type, isBlockHead: true, section });
         addIncoming(prevExits, hdr);
         if (!firstNode) firstNode = hdr;
+        if (item.type === 'func') {
+          // function definitions are handled as separate sections
+          continue;
+        }
         const bodyTop = cursor + hdr.h + 14;
         const bodyRes = layoutSequence(item.children || [], x, bodyTop, section, {
-          showComments, entryExits: [{ nid: hdr.nid, pin: 'out' }], skipEmptyEntry: true,
+          entryExits: [{ nid: hdr.nid, pin: 'out' }],
         });
         prevExits = bodyRes.firstNode ? bodyRes.exits : [{ nid: hdr.nid, pin: 'done' }];
         cursor = Math.max(bodyTop + 6, bodyRes.endY) + GAP_Y;
         continue;
       }
-      // Executable step / comment / case branch
-      const kind = item.type === 'comment' ? 'comment' : (item.type === 'branch' ? 'other' : (item.kind || 'other'));
+      const kind = item.type === 'comment' ? 'comment' : (item.kind || 'other');
       const gn = pushNode(item, x, cursor, { kind, section });
       addIncoming(prevExits, gn);
       if (!firstNode) firstNode = gn;
       prevExits = [{ nid: gn.nid, pin: 'out' }];
       cursor += gn.h + (item.type === 'comment' ? 12 : GAP_Y);
     }
-    if (opts.skipEmptyEntry && !firstNode) {
-      // No nodes in this branch: emit branch->next from the caller's exit pins
-      // (handled by caller because exits still hold the caller pins).
-    }
     return { firstNode, exits: prevExits, endY: cursor };
   }
 
-  const rootChildren = tree.root.children || [];
-  const main = layoutSequence(rootChildren, PAD_X, TOP_Y, 'main', { showComments });
+  const rootChildren = (tree.root.children || []).filter((n) => n.type !== 'func');
+  const main = layoutSequence(rootChildren, PAD_X, TOP_Y, 'main', {});
   ctx.sections.push({ name: 'main', label: 'main / 主流程', nid: main.firstNode ? main.firstNode.nid : 0, y: TOP_Y });
-  let y = Math.max(ctx.maxY, TOP_Y + 120) + 78;
+  let y = Math.max(ctx.maxY, TOP_Y + 120) + 76;
+  const expandedFns = [];
+  const collapsedFns = [];
   for (const fn of funcs) {
-    const m = fn.text.match(/^func\s+([A-Za-z_][\w]*)/);
-    const name = m ? m[1] : ('func#' + fn.nid);
-    const labelY = y;
-    ctx.sections.push({ name, label: 'func ' + name, nid: fn.nid, y: labelY });
-    const hdr = pushNode(fn, PAD_X, y + 28, { kind: 'func', blockType: 'func', isBlockHead: true, section: name });
-    const bodyRes = layoutSequence(fn.children || [], PAD_X, hdr.y + hdr.h + 14, name, {
-      showComments, entryExits: [{ nid: hdr.nid, pin: 'out' }], skipEmptyEntry: true,
+    const revealInside = revealLine !== null && revealLine >= fn.line && revealLine <= (fn.endLine || fn.line);
+    if (revealInside) expandFuncs.add(fn.nid);
+    if (expandFuncs.has(fn.nid)) expandedFns.push(fn);
+    else collapsedFns.push(fn);
+  }
+  // Expanded functions: full 1:1 body subgraph.
+  for (const fn of expandedFns) {
+    const name = flowFuncName(fn);
+    const label = 'func ' + name;
+    const hdr = pushNode(fn, PAD_X, y + 26, {
+      kind: 'func', blockType: 'func', isBlockHead: true, funcExpanded: true,
+      funcName: name, section: name, display: flowDisplayText(fn.text),
     });
-    y = Math.max(hdr.y + hdr.h + 50, bodyRes.endY) + 78;
+    ctx.sections.push({ name, label, nid: fn.nid, y: y });
+    const bodyRes = layoutSequence(fn.children || [], PAD_X, hdr.y + hdr.h + 14, name, {
+      entryExits: [{ nid: hdr.nid, pin: 'out' }],
+    });
+    y = Math.max(hdr.y + hdr.h + 46, bodyRes.endY) + 72;
+  }
+  // Collapsed functions: compact two-column header cards.
+  if (collapsedFns.length) {
+    const gridY = y + 10;
+    let col = 0, row = 0, rowH = 0;
+    for (const fn of collapsedFns) {
+      const name = flowFuncName(fn);
+      const fx = PAD_X + col * (NODE_W + 44);
+      const fy = gridY + row * 96;
+      const hdr = pushNode(fn, fx, fy, {
+        kind: 'func', blockType: 'func', isBlockHead: true, funcExpanded: false,
+        funcCollapsed: true, funcName: name, section: name,
+        display: flowDisplayText(fn.text), h: 78,
+      });
+      ctx.sections.push({ name, label: 'func ' + name, nid: fn.nid, y: fy, collapsed: true });
+      rowH = Math.max(rowH, 96);
+      col += 1;
+      if (col >= 2) { col = 0; row += 1; rowH = 96; }
+    }
+    y = gridY + (row + (col > 0 ? 1 : 0)) * 96 + 40;
   }
   return {
     nodes: ctx.nodes, edges: ctx.edges, byNid: ctx.byNid, sections: ctx.sections,
-    width: Math.max(760, ctx.maxX + 80), height: Math.max(420, ctx.maxY + 110),
+    userFuncs,
+    width: Math.max(760, ctx.maxX + 80), height: Math.max(420, ctx.maxY + 100),
   };
 }
 function flowSideY(gn, pin) {
@@ -2767,7 +3446,7 @@ function flowPinPos(gn, pin) {
     default: return { x: gn.x + gn.w / 2, y: gn.y + gn.h };
   }
 }
-function flowEdgePath(a, b, fromPin, toPin, kind, fa, fb) {
+function flowEdgePath(a, b, fromPin, toPin, kind) {
   if (kind === 'loop-back') {
     return `M ${a.x} ${a.y} C ${a.x + 70} ${a.y - 34}, ${b.x + 76} ${b.y + 44}, ${b.x} ${b.y}`;
   }
@@ -2777,12 +3456,11 @@ function flowEdgePath(a, b, fromPin, toPin, kind, fa, fb) {
   if (fromPin === 'then' || fromPin === 'else') {
     return `M ${a.x} ${a.y} C ${a.x + 84} ${a.y}, ${b.x} ${b.y - 54}, ${b.x} ${b.y}`;
   }
-  // Sequential vertical execution wire (curvy, Blueprint-like)
   const dy = Math.max(26, Math.abs(b.y - a.y) * 0.42);
-  const bend = (fromPin === 'done' && toPin === 'in') ? 0 : 0;
-  return `M ${a.x} ${a.y} C ${a.x + bend} ${a.y + dy}, ${b.x} ${b.y - dy}, ${b.x} ${b.y}`;
+  return `M ${a.x} ${a.y} C ${a.x} ${a.y + dy}, ${b.x} ${b.y - dy}, ${b.x} ${b.y}`;
 }
 function flowKindClass(gn) {
+  if (gn.isSeqGroup) return 'kind-sequence seqgroup';
   if (gn.blockType === 'if' || gn.blockType === 'switch') return 'kind-if';
   if (gn.blockType === 'while' || gn.blockType === 'for' || gn.blockType === 'forin') return 'kind-while';
   if (gn.blockType === 'func') return 'kind-func';
@@ -2790,23 +3468,217 @@ function flowKindClass(gn) {
   return 'kind-' + (gn.kind || 'other');
 }
 function flowKindLabel(gn) {
+  if (gn.isSeqGroup) return '顺序步骤';
   if (gn.blockType) return FLOW_KIND_LABEL[gn.blockType] || gn.blockType;
   return FLOW_KIND_LABEL[gn.kind] || gn.kind || '语句';
 }
 function flowKindIcon(gn) {
+  if (gn.isSeqGroup) return '≡';
   if (gn.blockType) return FLOW_KIND_ICON[gn.blockType] || '•';
   return FLOW_KIND_ICON[gn.kind] || '•';
+}
+function toggleFlowFunc(nid) {
+  const expanding = !flowExpandedFuncs.has(nid);
+  if (expanding) flowExpandedFuncs.add(nid);
+  else flowExpandedFuncs.delete(nid);
+  const node = flowTree && flowTree.map ? flowTree.map[nid] : null;
+  if (node) flowRevealLine = node.line;
+  flowLastActiveNid = null;
+  flowLastGraphKey = '';
+  renderFlowView();
+}
+function expandAllFlowFuncs() {
+  collectFlowFuncs(flowTree || parseNlFlow(flowDraft)).funcs.forEach((f) => flowExpandedFuncs.add(f.nid));
+  flowLastActiveNid = null;
+  renderFlowView();
+}
+function collapseAllFlowFuncs() {
+  flowExpandedFuncs = new Set();
+  flowLastActiveNid = null;
+  renderFlowView();
+}
+function toggleSeqGroup(key) {
+  if (flowSeqExpanded.has(key)) flowSeqExpanded.delete(key);
+  else flowSeqExpanded.add(key);
+  flowLastActiveNid = null;
+  renderFlowView();
+}
+function flowRefLabel(kind, name) {
+  return (kind === 'user' ? 'ƒ ' : (kind === 'host' ? 'host ' : '')) + name;
+}
+function openFlowCallRef(kind, name) {
+  if (kind === 'user') { jumpToFlowFunction(name); return; }
+  openFunctionHelp(name, kind);
+}
+function jumpToFlowFunction(name) {
+  const tree = flowTree || parseNlFlow(flowDraft);
+  const { funcs } = collectFlowFuncs(tree);
+  const fn = funcs.find((f) => flowFuncName(f) === name);
+  if (!fn) { toast('当前流程中没有函数 ' + name, true); return; }
+  flowExpandedFuncs.add(fn.nid);
+  flowRevealLine = fn.line;
+  flowLastActiveNid = null;
+  renderFlowView();
+}
+function jumpFlowToLine(line) {
+  if (!line) return;
+  flowRevealLine = line;
+  flowLastActiveNid = null;
+  closeModal();
+  renderFlowView();
+}
+function openFlowFunction(nodeId, name) {
+  if (canvasView !== 'flow' || flowNodeId !== nodeId) {
+    openFlowView(nodeId);
+  }
+  jumpToFlowFunction(name);
+}
+function openFunctionHelp(name, kind) {
+  const docs = BUILTIN_DOCS;
+  if (!name) {
+    const cats = {};
+    Object.keys(docs).sort().forEach((k) => {
+      const d = docs[k];
+      (cats[d.cat || '其他'] = cats[d.cat || '其他'] || []).push(k);
+    });
+    const html = Object.keys(cats).map((cat) => `
+      <div class="subhead">${esc(cat)}</div>
+      <div class="doc-list">${cats[cat].map((k) => `<span class="fn-call-chip help" onclick="openFunctionHelp('${esc(k)}','builtin')">${esc(k)}</span>`).join('')}</div>`).join('');
+    openModal(`<h3>NLSay 内置函数 / 宿主函数说明</h3>
+      <div class="modal-sub">点击任意函数查看中文说明、参数/返回值与当前流程中的调用位置。脚本中的函数名（青色 chip）也可以直接点击查看。</div>
+      <div class="field"><input id="doc-search" placeholder="搜索函数名或说明…" oninput="filterDocList(this.value)"></div>
+      <div id="doc-list">${html}</div>
+      <div class="btns"><button class="ghost" onclick="closeModal()">关闭</button></div>`);
+    return;
+  }
+  const d = docs[name] || { cat: '未登记函数', sig: (kind === 'host' ? `host_call("${name}", ...)` : `${name}(...)`), desc: '该函数尚未收录说明；可在脚本中查看调用上下文，或查看自定义 func 定义。', detail: '', ret: '' };
+  const lines = nlSplitLines(flowDraft);
+  const sites = [];
+  const re = new RegExp('(?:host_call\\s*\\(\\s*["\']' + name.replace(/[^\w]/g, '') + '[\"\']|\\b' + name.replace(/[^\w]/g, '') + '\\s*\\()');
+  lines.forEach((ln, idx) => {
+    if (re.test(ln)) sites.push({ line: idx + 1, text: ln.trim() });
+  });
+  const siteHtml = sites.length ? sites.slice(0, 30).map((s) =>
+    `<span class="doc-call" onclick="jumpFlowToLine(${s.line})" title="${esc(s.text)}">第 ${s.line} 行 · ${esc(s.text.slice(0, 72))}</span>`).join(' ')
+    : '<span class="hint">当前打开的节点流程中未发现调用位置。</span>';
+  openModal(`
+    <h3 style="font-family:Consolas,monospace;color:var(--teal)">${esc(name)} <span class="doc-cat">${esc(d.cat || '')}</span></h3>
+    <div class="modal-sub">${kind === 'host' ? '宿主函数（通过 host_call 调用）' : (kind === 'user' ? '脚本自定义函数' : 'NLSay 内置函数')}</div>
+    <div class="doc-entry">
+      <div><span class="badge teal">${esc(d.sig || name + '(...)')}</span>${d.ret ? `<span class="badge">返回 ${esc(d.ret)}</span>` : ''}</div>
+      <p>${esc(d.desc || '')}</p>
+      ${d.detail ? `<p class="muted">${esc(d.detail)}</p>` : ''}
+    </div>
+    <div class="subhead">当前流程中的调用位置（点击跳转）</div>
+    <div>${siteHtml}</div>
+    <div class="btns">
+      <button onclick="openFunctionHelp('','builtin')">全部函数说明</button>
+      <button class="ghost" onclick="closeModal()">关闭</button>
+    </div>`);
+}
+function filterDocList(q) {
+  q = String(q || '').trim().toLowerCase();
+  document.querySelectorAll('#doc-list .doc-list').forEach((box) => {
+    let any = false;
+    box.querySelectorAll('.fn-call-chip').forEach((el) => {
+      const hit = !q || el.textContent.toLowerCase().includes(q);
+      el.style.display = hit ? '' : 'none';
+      if (hit) any = true;
+    });
+    box.style.display = any ? '' : 'none';
+    const prev = box.previousElementSibling;
+    if (prev) prev.style.display = any ? '' : 'none';
+  });
+}
+function filterFlowVars(input) {
+  const box = input.closest('#flow-trace, .trace-box, #d-trace, #da-trace');
+  if (!box) return;
+  const q = String(input.value || '').trim().toLowerCase();
+  box.querySelectorAll('.trace-var').forEach((el) => {
+    el.style.display = (!q || (el.dataset.var || '').includes(q)) ? '' : 'none';
+  });
+}
+function traceStackHtml(n, nodeId) {
+  const stack = Array.isArray(n.stack) ? n.stack : [];
+  if (!stack.length) return '<span class="hint">当前没有执行中的脚本函数</span>';
+  const top = stack.length - 1;
+  return stack.slice().reverse().map((f, i) => {
+    const idx = top - i;
+    const fn = String(f.name || '');
+    return `<div class="trace-frame ${i === 0 ? 'top' : ''}" data-fn="${esc(fn)}" data-node="${esc(nodeId || '')}"
+        onclick="onTraceFrameClick(this)" title="调用行第 ${esc(f.call_line || '?')} 行 · 定义行第 ${esc(f.def_line || '?')} 行">
+      <span class="tf-name">${esc(fn)}()</span>
+      <span class="muted">${i === 0 ? '当前' : '调用者'}</span>
+      <span class="tf-line">${f.call_line ? '调用 L' + esc(f.call_line) : (f.def_line ? '定义 L' + esc(f.def_line) : '')}</span>
+    </div>`;
+  }).join('');
+}
+function traceVarsHtml(n) {
+  const vars = Array.isArray(n.variables) ? n.variables : [];
+  if (!vars.length) return '<span class="hint">暂无变量数据</span>';
+  return vars.map((v) => `<div class="trace-var" data-var="${esc(String(v.name || '').toLowerCase())}">
+    <div><span class="tv-name">${esc(v.name || '')}</span><span class="tv-scope">${esc(v.scope || '')}</span><span class="tv-type">${esc(v.type || '')}</span></div>
+    <div class="tv-val" title="${esc(v.preview || '')}">${esc(v.preview || '')}</div>
+  </div>`).join('');
+}
+function onTraceFrameClick(el) {
+  const fn = el.dataset.fn;
+  const nodeId = el.dataset.node || flowNodeId;
+  if (!fn || !nodeId) return;
+  if (fn === 'start' || fn === '__start__') {
+    if (canvasView === 'flow') { flowRevealLine = 1; renderFlowView(); }
+    else openFlowView(nodeId);
+    return;
+  }
+  openFlowFunction(nodeId, fn);
+}
+function updateFlowTrace(n) {
+  const st = $('flow-stack');
+  const vr = $('flow-vars');
+  const cnt = $('flow-var-count');
+  if (!st || !vr) return;
+  const traceBox = $('flow-trace');
+  const prevTop = traceBox ? traceBox.scrollTop : 0;
+  st.innerHTML = traceStackHtml(n, flowNodeId);
+  vr.innerHTML = traceVarsHtml(n);
+  if (cnt) cnt.textContent = (Array.isArray(n.variables) ? n.variables.length : 0) + ' 个';
+  const filter = $('flow-var-filter');
+  if (filter && filter.value) filterFlowVars(filter);
+  if (traceBox) traceBox.scrollTop = prevTop;
+}
+function renderTraceInto(elId, n, nodeId) {
+  const el = $(elId);
+  if (!el) return;
+  const ae = document.activeElement;
+  if (ae && el.contains(ae) && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
+  const stack = Array.isArray(n.stack) ? n.stack : [];
+  const vars = Array.isArray(n.variables) ? n.variables : [];
+  el.innerHTML = `<div class="subhead">执行调用栈 <span class="badge">${stack.length}</span></div>
+    <div class="trace-stack">${traceStackHtml(n, nodeId)}</div>
+    <div class="subhead">变量 <span class="badge">${vars.length}</span></div>
+    ${vars.length ? '<input class="trace-vars-filter" placeholder="筛选变量…" oninput="filterFlowVars(this)">' : ''}
+    <div class="trace-vars">${traceVarsHtml(n)}</div>`;
+}
+function flowNodeCoversLine(gn, line) {
+  if (!line) return false;
+  if (gn.isSeqGroup) return gn.seqItems.some((it) => it.line === line);
+  if (gn.line === line) return true;
+  if (gn.isBlockHead && gn.endLine && line > gn.line && line <= gn.endLine) return true;
+  return false;
 }
 function renderFlowView() {
   const panel = $('flow-panel');
   if (!panel) return;
   const graph = $('graph');
+  const app = $('app');
   if (canvasView !== 'flow') {
     panel.classList.remove('open');
+    if (app) app.classList.remove('flow-mode');
     if (graph) graph.classList.remove('hidden');
     return;
   }
   panel.classList.add('open');
+  if (app) app.classList.add('flow-mode');
   if (graph) graph.classList.add('hidden');
   const oldScroll = $('flow-scroll');
   if (oldScroll) {
@@ -2821,17 +3693,44 @@ function renderFlowView() {
   loadFlowForNode(n);
   const tree = flowTree || parseNlFlow(flowDraft);
   flowActiveLine = n.active_line || 0;
-  const built = buildFlowGraph(tree, flowShowComments);
+  const ae = document.activeElement;
+  const selectOpen = !!(ae && ae.id === 'flow-func-jump');
+  if (selectOpen) {
+    updateFlowTrace(n);
+    return;
+  }
+  const built = buildFlowGraph(tree, {
+    showComments: flowShowComments,
+    expandFuncs: flowExpandedFuncs,
+    expandSeq: flowSeqExpanded,
+    revealLine: flowRevealLine,
+  });
   flowGraphMeta = built;
   const activeLine = flowActiveLine;
-  const activeNode = activeLine ? (built.nodes.find((x) => x.line === activeLine && x.kind !== 'comment') ||
+  const activeNode = activeLine ? (built.nodes.find((x) => x.line === activeLine && !x.isSeqGroup && x.kind !== 'comment') ||
+    built.nodes.find((x) => x.isSeqGroup && flowNodeCoversLine(x, activeLine)) ||
     built.nodes.find((x) => x.line === activeLine) ||
     built.nodes.find((x) => x.isBlockHead && activeLine >= x.line && activeLine <= (x.endLine || x.line))) : null;
+  const activeItem = activeNode && activeNode.isSeqGroup
+    ? activeNode.seqItems.find((it) => it.line === activeLine)
+    : null;
+  const activeText = activeItem ? flowDisplayText(activeItem.text) : (activeNode ? flowDisplayText(activeNode.text) : '');
+  const graphKey = [
+    flowNodeId || '', flowDraft, flowDirty ? '1' : '0', flowShowComments ? '1' : '0',
+    flowMergeSeq ? '1' : '0', flowZoom, String(flowTraceVisible),
+    Array.from(flowExpandedFuncs).sort().join(','), Array.from(flowSeqExpanded).sort().join(','),
+    activeLine, n.status || '', n.stage || '', n.current_op || '',
+  ].join('|');
+  if (graphKey === flowLastGraphKey && panel.querySelector('#flow-scroll')) {
+    updateFlowTrace(n);
+    return;
+  }
+  flowLastGraphKey = graphKey;
   const dirtyBadge = flowDirty ? '<span class="badge amber">未保存</span>' : '';
   const statusBadge = `<span class="badge ${n.status === 'error' ? 'red' : n.status === 'thinking' || n.status === 'active' ? 'teal' : n.status === 'waiting' ? 'amber' : ''}">${esc(n.status || 'idle')}</span>`;
   const modeLabel = n.id === 'assistant' ? (n.script_mode === 'duel' ? 'assistant.nl · 3槽迭代' : 'default_agent.nl · 控制台') : (n._template ? '迭代模板 · 动态实例化' : '已实例化脚本');
   const op = opText(n);
-  const activeText = activeNode ? `第 ${activeNode.line} 行：${flowDisplayText(activeNode.text).slice(0, 90)}` : (activeLine ? `第 ${activeLine} 行` : '当前无执行步骤');
+  const activeTextLine = activeNode ? `第 ${activeLine} 行：${activeText.slice(0, 90)}` : (activeLine ? `第 ${activeLine} 行` : '当前无执行步骤');
   const funcOpts = built.sections.filter((sec) => sec.nid).map((sec) => `<option value="${sec.nid}">${esc(sec.label)}</option>`).join('');
   const header = `
     <div class="flow-top">
@@ -2846,22 +3745,29 @@ function renderFlowView() {
           <button class="sm" onclick="discardFlowEdits()" ${flowDirty ? '' : 'disabled'}>放弃修改</button>
           <button class="sm" onclick="appendTopFlowStep()">＋ 顶层步骤</button>
           ${n.id === 'assistant' ? '<button class="sm" onclick="resetAssistantFlow()">恢复默认流程</button>' : '<button class="sm" onclick="regenerateFlowScript()">按角色重生成</button>'}
-          <label class="switch" style="font-size:11px;white-space:nowrap"><input type="checkbox" id="flow-comments" ${flowShowComments ? 'checked' : ''} onchange="flowShowComments=this.checked; flowLastActiveNid=null; renderFlowView()"> 注释</label>
-          <select id="flow-func-jump" style="width:auto;padding:4px 7px;font-size:11px" onchange="jumpFlowSection(this.value)">
-            <option value="">跳转到…</option>${funcOpts}
+          <label class="switch" style="font-size:11px;white-space:nowrap" title="把相邻的普通语句合并成一个顺序步骤节点，可展开查看每个步骤"><input type="checkbox" ${flowMergeSeq ? 'checked' : ''} onchange="flowMergeSeq=this.checked; flowLastGraphKey=''; flowLastActiveNid=null; renderFlowView()"> 合并顺序步骤</label>
+          <label class="switch" style="font-size:11px;white-space:nowrap"><input type="checkbox" ${flowShowComments ? 'checked' : ''} onchange="flowShowComments=this.checked; flowLastGraphKey=''; flowLastActiveNid=null; renderFlowView()"> 注释</label>
+          <select id="flow-func-jump" style="width:auto;padding:4px 7px;font-size:11px" onfocus="flowJumpFocused=true" onblur="flowJumpFocused=false" onchange="jumpFlowSection(this.value)">
+            <option value="">跳转到函数…</option>${funcOpts}
           </select>
         </span>
       </div>
-      <div class="flow-current">
+      <div class="flow-toolbar" style="margin-top:6px">
         <span class="badge ${activeNode ? 'teal' : ''}">实时执行</span>
-        <span>${esc(activeText)}</span>
-        <span class="muted">· 缩放</span>
-        <button class="icon ghost" onclick="setFlowZoom(flowZoom - 0.1)" title="缩小">－</button>
-        <span class="badge" id="flow-zoom-label">${Math.round(flowZoom * 100)}%</span>
-        <button class="icon ghost" onclick="setFlowZoom(flowZoom + 0.1)" title="放大">＋</button>
-        <button class="icon ghost" onclick="fitFlowView()" title="适应窗口">适应</button>
-        <button class="icon ghost" onclick="setFlowZoom(1)" title="100%">100%</button>
-        <span class="muted">· 拖动画布平移，Ctrl+滚轮缩放；节点双击编辑，节点右侧绿色/红色 pin 对应 then/else</span>
+        <span class="ft-sub">${esc(activeTextLine)}</span>
+        <button class="sm ghost" onclick="openFunctionHelp('','builtin')" title="查看内置函数/宿主函数的中文说明">函数说明</button>
+        <button class="sm ghost" onclick="expandAllFlowFuncs()">展开全部方法</button>
+        <button class="sm ghost" onclick="collapseAllFlowFuncs()">折叠全部方法</button>
+        <button class="sm ghost" onclick="flowTraceVisible=!flowTraceVisible; flowLastGraphKey=''; renderFlowView()">${flowTraceVisible ? '隐藏调用栈/变量' : '显示调用栈/变量'}</button>
+        <span style="margin-left:auto;display:flex;gap:5px;align-items:center">
+          <span class="muted" style="font-size:11px">缩放</span>
+          <button class="icon ghost" onclick="setFlowZoom(flowZoom - 0.1)" title="缩小 (-)">－</button>
+          <input type="range" id="flow-zoom-range" min="25" max="220" value="${Math.round(flowZoom * 100)}" style="width:120px;padding:0" onchange="setFlowZoom(this.value / 100)" title="缩放流程图">
+          <span class="badge" id="flow-zoom-label">${Math.round(flowZoom * 100)}%</span>
+          <button class="icon ghost" onclick="setFlowZoom(flowZoom + 0.1)" title="放大 (+)">＋</button>
+          <button class="icon ghost" onclick="fitFlowView()" title="适应窗口 (0)">适应</button>
+          <button class="icon ghost" onclick="setFlowZoom(1)" title="100% (1)">100%</button>
+        </span>
       </div>
     </div>`;
   let edgesHtml = '';
@@ -2874,11 +3780,10 @@ function renderFlowView() {
     if (!fa || !fb) continue;
     const a = flowPinPos(fa, e.fromPin);
     const b = flowPinPos(fb, e.toPin);
-    const d = flowEdgePath(a, b, e.fromPin, e.toPin, e.kind, fa, fb);
+    const d = flowEdgePath(a, b, e.fromPin, e.toPin, e.kind);
     let active = false;
     if (activeLine) {
-      if (fb.line === activeLine) active = true;
-      else if (fb.isBlockHead && activeLine > fb.line && activeLine <= (fb.endLine || fb.line)) active = true;
+      if (fb.line === activeLine || flowNodeCoversLine(fb, activeLine)) active = true;
       else if (e.kind === 'loop-back' && fa.isBlockHead && activeLine >= fa.line && activeLine <= (fa.endLine || fa.line)) active = true;
     }
     edgesHtml += `<path d="${d}" class="flow-edge ${esc(e.kind || '')} ${active ? 'active' : ''}" marker-end="url(#${active ? 'farr-t' : 'farr'})"></path>`;
@@ -2889,7 +3794,7 @@ function renderFlowView() {
   }
   let nodesHtml = '';
   for (const sec of built.sections) {
-    if (!sec.nid) continue;
+    if (!sec.nid || sec.collapsed) continue;
     nodesHtml += `<div class="flow-section-label" style="left:${PAD_SECTION_X}px;top:${Math.max(8, sec.y - 24)}px">${esc(sec.label)}</div>`;
   }
   for (const gn of built.nodes) {
@@ -2899,66 +3804,177 @@ function renderFlowView() {
         <div class="fn-body" title="${esc(gn.text)}">${esc(gn.display)}</div></div>`;
       continue;
     }
+    if (gn.isSeqGroup) {
+      const activeInside = activeLine && gn.seqItems.some((it) => it.line === activeLine);
+      const expanded = gn.seqExpanded;
+      const maxRows = expanded ? gn.seqItems.length : Math.min(3, gn.seqItems.length);
+      let visibleItems = gn.seqItems;
+      if (!expanded && gn.seqItems.length > maxRows) {
+        if (activeInside) {
+          const idx = Math.max(0, gn.seqItems.findIndex((it) => it.line === activeLine));
+          const start = Math.max(0, Math.min(gn.seqItems.length - maxRows, idx - 1));
+          visibleItems = gn.seqItems.slice(start, start + maxRows);
+        } else {
+          visibleItems = gn.seqItems.slice(0, maxRows);
+        }
+      }
+      const rows = visibleItems.map((it) => {
+        const refs = flowCallRefs(it.text, built.userFuncs);
+        const help = refs.length ? `<button onclick="event.stopPropagation();openFlowCallRef('${refs[0].kind}','${esc(refs[0].name)}')" title="函数说明：${esc(refs[0].name)}">?</button>` : '';
+        return `<div class="fn-seq-row ${it.line === activeLine ? 'active' : ''}" onclick="event.stopPropagation();openFlowEditModal(${it.nid})" title="${esc(it.text)}">
+          <span class="sr-line">#${it.line}</span><span class="sr-kind">${esc(FLOW_KIND_ICON[it.kind] || '•')} ${esc(FLOW_KIND_LABEL[it.kind] || '语句')}</span>
+          <span class="sr-text">${esc(flowDisplayText(it.text).slice(0, 84))}</span>
+          <span class="sr-acts">
+            <button onclick="event.stopPropagation();openFlowEditModal(${it.nid})" title="编辑">✎</button>
+            <button onclick="event.stopPropagation();openFlowAddModal(${it.nid},false)" title="后插步骤">＋</button>
+            <button onclick="event.stopPropagation();deleteFlowNode(${it.nid})" title="删除">✕</button>${help}
+          </span></div>`;
+      }).join('');
+      const more = gn.seqItems.length > 3
+        ? `<div class="fn-seq-more" onclick="event.stopPropagation();toggleSeqGroup('${esc(gn.seqKey)}')">${expanded ? '▾ 折叠（共 ' + gn.seqItems.length + ' 步）' : '▸ 展开全部 ' + gn.seqItems.length + ' 步（当前显示 ' + visibleItems.length + ' 步）'}</div>`
+        : '';
+      const pins = `<span class="flow-pin exec" style="left:${gn.w / 2 - 5.5}px;top:-6px" title="in"></span>
+        <span class="flow-pin exec" style="left:${gn.w / 2 - 5.5}px;top:${gn.h - 5.5}px" title="out"></span>`;
+      nodesHtml += `<div class="flow-node kind-sequence seqgroup ${activeNode && activeNode.nid === gn.nid ? 'active' : ''}" data-nid="${gn.nid}" style="left:${gn.x}px;top:${gn.y}px;width:${gn.w}px;min-height:${gn.h}px">
+        <div class="fn-head" onclick="event.stopPropagation();toggleSeqGroup('${esc(gn.seqKey)}')">
+          <span class="fn-icon">≡</span><span class="fn-kind">顺序步骤 · ${gn.seqItems.length} 步</span>
+          <span class="fn-line">#${gn.line}-${gn.endLine}</span>
+          <span class="fn-actions">
+            <button onclick="event.stopPropagation();toggleSeqGroup('${esc(gn.seqKey)}')" title="${expanded ? '折叠' : '展开'}">${expanded ? '▾' : '▸'}</button>
+          </span>
+        </div>
+        ${rows}${more}${pins}
+      </div>`;
+      continue;
+    }
     const active = activeNode && activeNode.nid === gn.nid;
     const inScope = gn.isBlockHead && activeLine > gn.line && activeLine <= (gn.endLine || gn.line);
     const kindClass = flowKindClass(gn);
     let pins = '';
-    // top input pin for all except root-less? keep all
-    const pinPositions = [];
-    if (!['func','start'].includes(gn.blockType)) pinPositions.push(['in', 'exec']);
-    if (['if','while','for','forin','switch'].includes(gn.blockType)) {
-      if (gn.blockType === 'if') {
-        pinPositions.push(['then', 'then'], ['else', 'else']);
-      } else if (gn.blockType === 'switch') {
-        pinPositions.push(['body', 'body']);
+    if (!gn.funcCollapsed) {
+      const pinPositions = [];
+      if (!['func','start'].includes(gn.blockType)) pinPositions.push(['in', 'exec']);
+      if (['if','while','for','forin','switch'].includes(gn.blockType)) {
+        if (gn.blockType === 'if') pinPositions.push(['then', 'then'], ['else', 'else']);
+        else if (gn.blockType === 'switch') pinPositions.push(['body', 'body']);
+        else pinPositions.push(['body', 'body'], ['back', 'back']);
+        pinPositions.push(['done', 'done']);
       } else {
-        pinPositions.push(['body', 'body'], ['back', 'back']);
+        pinPositions.push(['out', 'exec']);
       }
-      pinPositions.push(['done', 'done']);
-    } else if (gn.blockType === 'start' || gn.blockType === 'func') {
-      pinPositions.push(['out', 'exec']);
-    } else {
-      pinPositions.push(['out', 'exec']);
-    }
-    for (const [pin, cls] of pinPositions) {
-      const pp = flowPinPos(gn, pin);
-      pins += `<span class="flow-pin ${cls}" style="left:${pp.x - gn.x - 5.5}px;top:${pp.y - gn.y - 5.5}px" title="${pin}"></span>`;
+      for (const [pin, cls] of pinPositions) {
+        const pp = flowPinPos(gn, pin);
+        pins += `<span class="flow-pin ${cls}" style="left:${pp.x - gn.x - 5.5}px;top:${pp.y - gn.y - 5.5}px" title="${pin}"></span>`;
+      }
     }
     let branchBtns = '';
-    if (gn.blockType === 'if') {
+    if (gn.funcCollapsed) {
+      branchBtns = `<div class="fbranch-actions"><button class="sm ghost" onclick="event.stopPropagation();toggleFlowFunc(${gn.nid})">▶ 展开方法（${gn.funcName}）</button></div>`;
+    } else if (gn.blockType === 'if') {
       branchBtns = `<div class="fbranch-actions"><button class="sm ghost" onclick="openFlowAddToBranch(${gn.nid},'then')">＋ then 分支</button><button class="sm ghost" onclick="openFlowAddToBranch(${gn.nid},'else')">＋ else 分支</button><button class="sm ghost" onclick="openFlowAddModal(${gn.nid},true)">＋ 块内</button></div>`;
     } else if (['while','for','forin','switch'].includes(gn.blockType)) {
       branchBtns = `<div class="fbranch-actions"><button class="sm ghost" onclick="openFlowAddModal(${gn.nid},true)">＋ 循环/分支体内添加</button></div>`;
     } else if (gn.blockType === 'start' || gn.blockType === 'func') {
-      branchBtns = `<div class="fbranch-actions"><button class="sm ghost" onclick="openFlowAddModal(${gn.nid},true)">＋ 流程内添加</button></div>`;
+      branchBtns = `<div class="fbranch-actions"><button class="sm ghost" onclick="openFlowAddModal(${gn.nid},true)">＋ 流程内添加</button>${gn.blockType === 'func' ? `<button class="sm ghost" onclick="event.stopPropagation();toggleFlowFunc(${gn.nid})">▾ 折叠方法</button>` : ''}</div>`;
     }
-    nodesHtml += `<div class="flow-node ${kindClass} ${active ? 'active' : ''} ${inScope ? 'in-scope' : ''}" data-nid="${gn.nid}" style="left:${gn.x}px;top:${gn.y}px;width:${gn.w}px;min-height:${gn.h}px" ondblclick="event.stopPropagation();openFlowEditModal(${gn.nid})" title="${esc(gn.text)}">
+    const callsHtml = gn.calls && gn.calls.length
+      ? `<div class="fn-calls">${gn.calls.map((c) => `<span class="fn-call-chip ${c.kind}" onclick="event.stopPropagation();openFlowCallRef('${c.kind}','${esc(c.name)}')" title="${c.kind === 'user' ? '跳转到函数定义' : '查看函数说明与调用位置'}">${esc(flowRefLabel(c.kind, c.name))}${c.kind === 'user' ? ' →' : ' ?'}</span>`).join('')}</div>`
+      : '';
+    const bodyText = gn.funcCollapsed
+      ? `${gn.display}<div class="hint" style="margin-top:4px">已折叠 · 第 ${gn.line}-${gn.endLine} 行 · 点击“展开方法”查看 1:1 控制流程；双击可编辑函数头</div>`
+      : gn.display;
+    nodesHtml += `<div class="flow-node ${kindClass} ${gn.funcCollapsed ? 'fn-collapsed' : ''} ${active ? 'active' : ''} ${inScope ? 'in-scope' : ''}" data-nid="${gn.nid}" style="left:${gn.x}px;top:${gn.y}px;width:${gn.w}px;min-height:${gn.h}px" ondblclick="event.stopPropagation();openFlowEditModal(${gn.nid})" title="${esc(gn.text)}">
       <div class="fn-head">
         <span class="fn-icon">${flowKindIcon(gn)}</span>
         <span class="fn-kind">${esc(flowKindLabel(gn))}</span>
         <span class="fn-line">#${gn.line}${gn.endLine && gn.endLine !== gn.line ? '-' + gn.endLine : ''}</span>
         <span class="fn-actions">
           <button onclick="event.stopPropagation();openFlowEditModal(${gn.nid})" title="编辑语句/条件">✎</button>
-          <button onclick="event.stopPropagation();openFlowAddModal(${gn.nid},false)" title="下方插入步骤">＋</button>
+          ${!gn.funcCollapsed ? `<button onclick="event.stopPropagation();openFlowAddModal(${gn.nid},false)" title="下方插入步骤">＋</button>` : ''}
+          ${gn.blockType === 'func' ? `<button onclick="event.stopPropagation();toggleFlowFunc(${gn.nid})" title="${gn.funcCollapsed ? '展开方法' : '折叠方法'}">${gn.funcCollapsed ? '▸' : '▾'}</button>` : ''}
           <button onclick="event.stopPropagation();deleteFlowNode(${gn.nid})" title="删除">✕</button>
         </span>
       </div>
-      <div class="fn-body">${esc(gn.display)}</div>
-      ${branchBtns}
-      ${pins}
+      <div class="fn-body">${bodyText}</div>
+      ${callsHtml}${branchBtns}${pins}
     </div>`;
   }
   const emptyHint = !built.nodes.length ? '<div class="hint" style="padding:24px">脚本为空。点击“＋ 顶层步骤”添加流程节点。</div>' : '';
   const W = built.width, H = built.height;
   const zoom = flowZoom;
-  panel.innerHTML = header + `<div class="flow-scroll" id="flow-scroll"><div id="flow-sizer" style="width:${Math.round(W * zoom)}px;height:${Math.round(H * zoom)}px"><div id="flow-stage" style="width:${W}px;height:${H}px;transform:scale(${zoom})">
-    <svg id="flow-edges" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${defs}${edgesHtml}</svg>
-    <div id="flow-nodes">${nodesHtml}${emptyHint}</div>
-  </div></div></div>`;
+  const mmScale = Math.min(220 / Math.max(W, 1), 150 / Math.max(H, 1), 1);
+  const mmW = Math.max(80, Math.round(W * mmScale));
+  const mmH = Math.max(50, Math.round(H * mmScale));
+  const mmColor = (gn) => {
+    if (gn.isSeqGroup) return '#60a5fa';
+    if (gn.blockType === 'if' || gn.blockType === 'switch') return '#fbbf24';
+    if (gn.blockType === 'while' || gn.blockType === 'for' || gn.blockType === 'forin') return '#60a5fa';
+    if (gn.blockType === 'func' || gn.blockType === 'start') return '#5eead4';
+    if (gn.kind === 'model') return '#34d399';
+    if (gn.kind === 'host') return '#a78bfa';
+    if (gn.kind === 'return') return '#34d399';
+    if (gn.kind === 'comment') return '#475569';
+    return '#94a3b8';
+  };
+  const minimapHtml = `<svg id="flow-minimap-svg" width="${mmW}" height="${mmH}" viewBox="0 0 ${mmW} ${mmH}" data-scale="${mmScale}">
+    ${built.nodes.map((gn) => `<rect class="fm-node" x="${(gn.x * mmScale).toFixed(1)}" y="${(gn.y * mmScale).toFixed(1)}" width="${Math.max(2, (gn.w * mmScale)).toFixed(1)}" height="${Math.max(2, (gn.h * mmScale)).toFixed(1)}" rx="1.5" fill="${mmColor(gn)}" fill-opacity="${activeNode && activeNode.nid === gn.nid ? '0.95' : '0.5'}"></rect>`).join('')}
+    <rect class="fm-viewport" id="fm-viewport" x="0" y="0" width="10" height="10" rx="2"></rect>
+  </svg>`;
+  const stack = Array.isArray(n.stack) ? n.stack : [];
+  const vars = Array.isArray(n.variables) ? n.variables : [];
+  panel.innerHTML = header + `<div class="flow-body">
+    <div class="flow-scroll" id="flow-scroll"><div id="flow-sizer" style="width:${Math.round(W * zoom)}px;height:${Math.round(H * zoom)}px"><div id="flow-stage" style="width:${W}px;height:${H}px;transform:scale(${zoom})">
+      <svg id="flow-edges" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${defs}${edgesHtml}</svg>
+      <div id="flow-nodes">${nodesHtml}${emptyHint}</div>
+    </div></div></div>
+    <aside id="flow-trace" class="${flowTraceVisible ? '' : 'hidden'}">
+      <div class="ftrace-head"><div class="subhead">执行调用栈 <span class="badge">${stack.length}</span></div></div>
+      <div id="flow-stack">${traceStackHtml(n, flowNodeId)}</div>
+      <div class="ftrace-head"><div class="subhead">变量 <span class="badge" id="flow-var-count">${vars.length} 个</span></div></div>
+      ${vars.length ? '<input id="flow-var-filter" class="trace-vars-filter" placeholder="筛选变量…" oninput="filterFlowVars(this)">' : ''}
+      <div id="flow-vars">${traceVarsHtml(n)}</div>
+    </aside>
+    <div class="flow-zoom-fab">
+      <button class="ghost" onclick="setFlowZoom(flowZoom - 0.1)" title="缩小">－</button>
+      <span class="badge">${Math.round(zoom * 100)}%</span>
+      <button class="ghost" onclick="setFlowZoom(flowZoom + 0.1)" title="放大">＋</button>
+      <button class="ghost" onclick="fitFlowView()" title="适应窗口">适应</button>
+    </div>
+    <div class="flow-minimap" id="flow-minimap" title="流程总览（点击跳转）" onclick="onMinimapClick(event)">${minimapHtml}</div>
+  </div>`;
   const sc = $('flow-scroll');
   if (sc) {
-    sc.addEventListener('scroll', () => { flowScrollLeft = sc.scrollLeft; flowScrollTop = sc.scrollTop; });
-    if (activeNode && flowLastActiveNid !== activeNode.nid) {
+    sc.addEventListener('scroll', () => {
+      flowScrollLeft = sc.scrollLeft; flowScrollTop = sc.scrollTop;
+      updateFlowMinimap();
+    });
+    if (flowAutoFitPending) {
+      flowAutoFitPending = false;
+      const cw = sc.clientWidth, ch = sc.clientHeight;
+      if (cw > 160 && ch > 120) {
+        const z = Math.max(0.55, Math.min(1.0, (cw - 34) / W));
+        const rz = Math.round(z * 100) / 100;
+        if (Math.abs(rz - flowZoom) > 0.02) {
+          flowZoom = rz;
+          flowLastGraphKey = '';
+          renderFlowView();
+          return;
+        }
+      }
+    }
+    if (flowRevealLine !== null) {
+      const reveal = flowRevealLine;
+      flowRevealLine = null;
+      const target = built.nodes.find((gn) => gn.line === reveal) ||
+        built.nodes.find((gn) => (gn.isSeqGroup && flowNodeCoversLine(gn, reveal)) || (gn.isBlockHead && reveal >= gn.line && reveal <= (gn.endLine || gn.line))) ||
+        built.nodes.find((gn) => flowNodeCoversLine(gn, reveal));
+      if (target) {
+        sc.scrollLeft = Math.max(0, target.x * zoom + target.w * zoom / 2 - sc.clientWidth / 2);
+        sc.scrollTop = Math.max(0, target.y * zoom + target.h * zoom / 2 - sc.clientHeight / 2);
+        flowScrollLeft = sc.scrollLeft; flowScrollTop = sc.scrollTop;
+        flowLastActiveNid = activeNode ? activeNode.nid : null;
+      }
+    } else if (activeNode && flowLastActiveNid !== activeNode.nid) {
       const gn = built.byNid[activeNode.nid];
       flowLastActiveNid = activeNode.nid;
       try {
@@ -2969,11 +3985,40 @@ function renderFlowView() {
     } else {
       sc.scrollLeft = flowScrollLeft; sc.scrollTop = flowScrollTop;
     }
+    updateFlowMinimap();
   }
+}
+function updateFlowMinimap() {
+  const mm = $('flow-minimap-svg');
+  const vp = $('fm-viewport');
+  const sc = $('flow-scroll');
+  if (!mm || !vp || !sc) return;
+  const scale = Number(mm.dataset.scale || 1);
+  const z = Math.max(0.05, flowZoom);
+  const x = sc.scrollLeft / z * scale;
+  const y = sc.scrollTop / z * scale;
+  vp.setAttribute('x', x.toFixed(1));
+  vp.setAttribute('y', y.toFixed(1));
+  vp.setAttribute('width', Math.max(4, sc.clientWidth / z * scale).toFixed(1));
+  vp.setAttribute('height', Math.max(4, sc.clientHeight / z * scale).toFixed(1));
+}
+function onMinimapClick(ev) {
+  const mm = $('flow-minimap-svg');
+  const sc = $('flow-scroll');
+  if (!mm || !sc) return;
+  const r = mm.getBoundingClientRect();
+  const scale = Number(mm.dataset.scale || 1);
+  const lx = (ev.clientX - r.left) / scale;
+  const ly = (ev.clientY - r.top) / scale;
+  sc.scrollLeft = Math.max(0, lx * flowZoom - sc.clientWidth / 2);
+  sc.scrollTop = Math.max(0, ly * flowZoom - sc.clientHeight / 2);
+  flowScrollLeft = sc.scrollLeft; flowScrollTop = sc.scrollTop;
+  updateFlowMinimap();
 }
 const PAD_SECTION_X = 56;
 function setFlowZoom(z) {
   flowZoom = Math.min(2.2, Math.max(0.25, Math.round(z * 100) / 100));
+  flowLastGraphKey = '';
   renderFlowView();
 }
 function fitFlowView() {
@@ -2981,17 +4026,25 @@ function fitFlowView() {
   if (!sc || !flowGraphMeta.width) return;
   const z = Math.min((sc.clientWidth - 36) / flowGraphMeta.width, (sc.clientHeight - 30) / flowGraphMeta.height, 1.2);
   flowZoom = Math.max(0.25, Math.round(z * 100) / 100);
-  flowScrollLeft = 0; flowScrollTop = 0; flowLastActiveNid = null;
+  flowScrollLeft = 0; flowScrollTop = 0; flowLastActiveNid = null; flowLastGraphKey = '';
+  flowAutoFitPending = false;
   renderFlowView();
 }
 function jumpFlowSection(nid) {
   const gn = flowGraphMeta && flowGraphMeta.byNid ? flowGraphMeta.byNid[nid] : null;
+  const sel = $('flow-func-jump');
+  if (sel) { try { sel.blur(); } catch (_) {} }
   if (!gn) return;
+  if (gn.blockType === 'func' && gn.funcCollapsed) {
+    flowExpandedFuncs.add(nid);
+  }
+  flowRevealLine = gn.line;
   flowScrollLeft = Math.max(0, gn.x * flowZoom - 120);
   flowScrollTop = Math.max(0, gn.y * flowZoom - 60);
   flowLastActiveNid = null;
+  flowLastGraphKey = '';
   renderFlowView();
-  const sel = $('flow-func-jump'); if (sel) sel.value = '';
+  if (sel) sel.value = '';
 }
 
 function updateFlowDraft(newLines) {
@@ -3249,6 +4302,15 @@ document.addEventListener('change', (e) => {
   if (t && t.id === 'd-enabled') markDirty();
 });
 document.addEventListener('keydown', (e) => {
+  if (canvasView === 'flow' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const tag = (e.target && e.target.tagName) || '';
+    if (!['INPUT','TEXTAREA','SELECT'].includes(tag)) {
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); setFlowZoom(flowZoom + 0.1); return; }
+      if (e.key === '-' || e.key === '_') { e.preventDefault(); setFlowZoom(flowZoom - 0.1); return; }
+      if (e.key === '0') { e.preventDefault(); fitFlowView(); return; }
+      if (e.key === '1') { e.preventDefault(); setFlowZoom(1); return; }
+    }
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     if (e.target && e.target.id === 'main-chat-input') { e.preventDefault(); sendMainChat(); return; }
     if (e.target && e.target.id === 'da-input') { e.preventDefault(); sendAssistantInput(); return; }

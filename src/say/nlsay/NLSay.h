@@ -268,6 +268,27 @@ public:
     // starts executing (used by the console/blueprint live flow highlight).
     std::function<void(int)> statementObserver;
 
+    // Live execution trace: active script-function call stack and current
+    // statement line (consumed by the blueprint stack/variables inspector).
+    struct CallFrame {
+        std::string name;
+        int call_line = 0; // line in the caller that invoked this function
+        int def_line = 0;  // line where this function was defined
+    };
+    std::vector<CallFrame> callStack;
+    int currentStatementLine = 0;
+    struct CallFrameGuard {
+        Context & ctx;
+        CallFrameGuard(Context & c, std::string name, int callLine, int defLine)
+            : ctx(c) {
+            ctx.callStack.push_back(
+                CallFrame{std::move(name), callLine, defLine});
+        }
+        ~CallFrameGuard() {
+            if (!ctx.callStack.empty()) ctx.callStack.pop_back();
+        }
+    };
+
     void resetStepBudget() {
         this->astStepsUsed = 0;
         this->currentCallDepth = 0;
@@ -787,9 +808,10 @@ public:
         for (is->insideIndex = is->lastExecutedIndex; is->insideIndex < statements.size(); ++is->insideIndex) {
             if (ctx.hasReturned || ctx.breakFlag || ctx.continueFlag) break;
             ctx.consumeStep();
-            if (ctx.statementObserver) {
-                const int line = statements[is->insideIndex]->sourceLine;
-                if (line > 0) ctx.statementObserver(line);
+            const int stmtLine = statements[is->insideIndex]->sourceLine;
+            if (stmtLine > 0) {
+                ctx.currentStatementLine = stmtLine;
+                if (ctx.statementObserver) ctx.statementObserver(stmtLine);
             }
             
             lastValue = statements[is->insideIndex]->eval(ctx);
@@ -1274,7 +1296,9 @@ public:
 
     
     Value call(Context& ctx, const std::vector<Value>& args) {
-
+        Context::CallFrameGuard frameGuard(ctx, name,
+                                           ctx.currentStatementLine,
+                                           this->sourceLine);
         if (isGlobalMode) {
             // 全局模式：不创建新作用域，在当前作用域执行
             for (size_t i = 0; i < params.size() && i < args.size(); ++i) {

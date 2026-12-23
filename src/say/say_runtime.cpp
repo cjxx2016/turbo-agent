@@ -451,6 +451,145 @@ struct Runtime::Impl {
         }
     }
 
+    static std::string trace_clip(std::string s, size_t limit) {
+        if (s.size() <= limit) return s;
+        s.resize(limit);
+        while (!s.empty() &&
+               (static_cast<unsigned char>(s.back()) & 0xC0) == 0x80) {
+            s.pop_back();
+        }
+        if (!s.empty() &&
+            (static_cast<unsigned char>(s.back()) & 0x80) != 0) {
+            s.pop_back();
+        }
+        s += "…";
+        return s;
+    }
+
+    static std::string trace_scalar(const NL::Value & v, size_t limit) {
+        switch (v.type) {
+        case NL::Value::Type::STRING:
+            return trace_clip(v.string(), limit);
+        case NL::Value::Type::INT:
+            return std::to_string(v.asInt64());
+        case NL::Value::Type::DOUBLE: {
+            char buf[64];
+            snprintf(buf, sizeof(buf), "%.6g", v.asDouble());
+            return buf;
+        }
+        case NL::Value::Type::ARRAY:
+            return "[array " + std::to_string(v.array().size()) + "]";
+        case NL::Value::Type::MAP:
+            return "{map " + std::to_string(v.map().size()) + "}";
+        default:
+            return "null";
+        }
+    }
+
+    static std::string trace_type_name(const NL::Value & v) {
+        switch (v.type) {
+        case NL::Value::Type::STRING: return "string";
+        case NL::Value::Type::INT: return "int";
+        case NL::Value::Type::DOUBLE: return "double";
+        case NL::Value::Type::ARRAY: return "array";
+        case NL::Value::Type::MAP: return "map";
+        default: return "null";
+        }
+    }
+
+    static nlohmann::json trace_preview(const NL::Value & v) {
+        nlohmann::json out = nlohmann::json::object();
+        out["type"] = trace_type_name(v);
+        if (v.type == NL::Value::Type::ARRAY) {
+            std::string text = "[";
+            const auto & items = v.array();
+            for (size_t i = 0; i < items.size() && i < 4; ++i) {
+                if (i) text += ", ";
+                text += trace_scalar(items[i], 50);
+            }
+            if (items.size() > 4) text += ", …";
+            text += "]";
+            out["preview"] = trace_clip(text, 300);
+        } else if (v.type == NL::Value::Type::MAP) {
+            std::string text = "{";
+            size_t n = 0;
+            for (const auto & kv : v.map()) {
+                if (n >= 4) { text += ", …"; break; }
+                if (n) text += ", ";
+                text += kv.first + ": " + trace_scalar(kv.second, 45);
+                ++n;
+            }
+            text += "}";
+            out["preview"] = trace_clip(text, 300);
+        } else {
+            out["preview"] = trace_scalar(v, 280);
+        }
+        return out;
+    }
+
+    // Builds the live execution trace (call stack + variable previews) for an
+    // agent while it is running inside this runtime (called on the script
+    // thread, usually while AgentState::mu is held).
+    nlohmann::json trace_snapshot(AgentState & state) {
+        nlohmann::json trace = nlohmann::json::object();
+        nlohmann::json stack = nlohmann::json::array();
+        nlohmann::json vars = nlohmann::json::array();
+        auto ctx = state.script.ctx;
+        if (ctx) {
+            for (const auto & f : ctx->callStack) {
+                const bool is_start = f.name == "__start__";
+                const std::string name = is_start ? std::string("start") : f.name;
+                stack.push_back({{"name", name},
+                                 {"call_line", is_start ? 0 : f.call_line},
+                                 {"def_line", f.def_line > 0 ? f.def_line
+                                                             : (is_start ? 1 : 0)}});
+            }
+            trace["current_line"] = ctx->currentStatementLine;
+        }
+        trace["stack"] = stack;
+        // Environment variables (env_set/env_get) first, then lexical scopes
+        // from innermost to the global entry scope. Values are clipped so the
+        // polled blueprint snapshot stays small even for large prompts/reports.
+        const size_t kMaxVars = 160;
+        try {
+            for (const auto & name : state.env.GetAttrNames()) {
+                if (vars.size() >= kMaxVars) break;
+                nlohmann::json pv;
+                try {
+                    pv = trace_preview(state.env.GetAttrValue(name));
+                } catch (...) {
+                    continue;
+                }
+                vars.push_back({{"scope", "env"},
+                                {"name", name},
+                                {"type", pv.value("type", "")},
+                                {"preview", pv.value("preview", "")}});
+            }
+        } catch (...) {
+        }
+        if (ctx) {
+            for (auto it = ctx->scopes.rbegin();
+                 it != ctx->scopes.rend() && vars.size() < kMaxVars; ++it) {
+                const int idx =
+                    static_cast<int>(ctx->scopes.size() - 1 -
+                                     (it - ctx->scopes.rbegin()));
+                const std::string scope =
+                    idx == 0 ? std::string("global")
+                             : ("local " + std::to_string(idx));
+                for (const auto & kv : *it) {
+                    if (vars.size() >= kMaxVars) break;
+                    nlohmann::json pv = trace_preview(kv.second);
+                    vars.push_back({{"scope", scope},
+                                    {"name", kv.first},
+                                    {"type", pv.value("type", "")},
+                                    {"preview", pv.value("preview", "")}});
+                }
+            }
+        }
+        trace["variables"] = vars;
+        return trace;
+    }
+
     NL::Value run_slot(const std::string & agent_id, const std::string & context,
                        const std::string & preferred, const std::string & prompt,
                        bool strict = false,
@@ -593,10 +732,18 @@ struct Runtime::Impl {
             script.ctx->statementObserver = [this, &state](int line) {
                 if (line <= 0 || line == state.last_step_line) return;
                 state.last_step_line = line;
-                emit({{"type", "step"},
-                      {"agent_id", state.id},
-                      {"context", state.active_context},
-                      {"line", line}});
+                nlohmann::json ev = {{"type", "step"},
+                                     {"agent_id", state.id},
+                                     {"context", state.active_context},
+                                     {"line", line}};
+                try {
+                    nlohmann::json trace = trace_snapshot(state);
+                    ev["stack"] = std::move(trace["stack"]);
+                    ev["variables"] = std::move(trace["variables"]);
+                    ev["current_line"] = trace.value("current_line", line);
+                } catch (...) {
+                }
+                emit(ev);
             };
         }
         script.bind("agent_task", [this, &state, agent_id, preferred](
@@ -946,21 +1093,41 @@ struct Runtime::Impl {
             // Live blueprint telemetry: every host call marks the current
             // operation of the calling agent (git worktree/commit, pair wait,
             // review, mainline promotion, verification...).
-            emit({{"type", "host_op"},
-                  {"agent_id", agent_id},
-                  {"name", name},
-                  {"phase", "start"},
-                  {"args", brief_args}});
+            nlohmann::json trace_before;
+            try {
+                trace_before = trace_snapshot(state);
+            } catch (...) {
+                trace_before = nlohmann::json::object();
+            }
+            nlohmann::json host_start = {{"type", "host_op"},
+                                         {"agent_id", agent_id},
+                                         {"name", name},
+                                         {"phase", "start"},
+                                         {"args", brief_args}};
+            if (trace_before.contains("stack")) {
+                host_start["stack"] = trace_before["stack"];
+                host_start["variables"] = trace_before["variables"];
+                host_start["current_line"] =
+                    trace_before.value("current_line", 0);
+            }
+            emit(host_start);
             nlohmann::json result;
             try {
                 result = fn(argv);
             } catch (const std::exception & e) {
-                emit({{"type", "host_op"},
-                      {"agent_id", agent_id},
-                      {"name", name},
-                      {"phase", "done"},
-                      {"ok", false},
-                      {"error", e.what()}});
+                nlohmann::json host_err = {{"type", "host_op"},
+                                           {"agent_id", agent_id},
+                                           {"name", name},
+                                           {"phase", "done"},
+                                           {"ok", false},
+                                           {"error", e.what()}};
+                try {
+                    nlohmann::json tr = trace_snapshot(state);
+                    host_err["stack"] = tr["stack"];
+                    host_err["variables"] = tr["variables"];
+                } catch (...) {
+                }
+                emit(host_err);
                 throw;
             } catch (...) {
                 emit({{"type", "host_op"},
@@ -1008,12 +1175,20 @@ struct Runtime::Impl {
             } else if (result.is_array()) {
                 summary["count"] = result.size();
             }
-            emit({{"type", "host_op"},
-                  {"agent_id", agent_id},
-                  {"name", name},
-                  {"phase", "done"},
-                  {"ok", ok},
-                  {"summary", summary}});
+            nlohmann::json host_done = {{"type", "host_op"},
+                                        {"agent_id", agent_id},
+                                        {"name", name},
+                                        {"phase", "done"},
+                                        {"ok", ok},
+                                        {"summary", summary}};
+            try {
+                nlohmann::json tr = trace_snapshot(state);
+                host_done["stack"] = tr["stack"];
+                host_done["variables"] = tr["variables"];
+                host_done["current_line"] = tr.value("current_line", 0);
+            } catch (...) {
+            }
+            emit(host_done);
             return json_to_value(result);
         });
         script.bind("emit", [this, agent_id](NL::RuntimeInspector &,

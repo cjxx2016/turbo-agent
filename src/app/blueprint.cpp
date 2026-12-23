@@ -1666,6 +1666,20 @@ struct BlueprintServer::Impl {
             if (id.empty()) id = str_field(event, "agent", "");
             if (id == "default") id = "assistant";
 
+            auto apply_trace = [&](nlohmann::json & a) {
+                if (event.contains("stack") && event["stack"].is_array()) {
+                    a["stack"] = event["stack"];
+                }
+                if (event.contains("variables") &&
+                    event["variables"].is_array()) {
+                    a["variables"] = event["variables"];
+                }
+                if (event.contains("current_line") &&
+                    event["current_line"].is_number_integer()) {
+                    a["current_line"] = event["current_line"].get<int>();
+                }
+            };
+
             if (type == "slot_start") {
                 auto & a = agent_locked(id);
                 a["status"] = "thinking";
@@ -1701,6 +1715,7 @@ struct BlueprintServer::Impl {
                     auto & a = agent_locked(id);
                     a["active_line"] = int_field(event, "line", 0);
                     a["context"] = str_field(event, "context", "default");
+                    apply_trace(a);
                 }
             } else if (type == "agent_created" ||
                        type == "agent_updated") {
@@ -1741,6 +1756,7 @@ struct BlueprintServer::Impl {
                     if (phase == "start") {
                         a["current_op"] = name;
                         a["current_op_args"] = args;
+                        apply_trace(a);
                         const std::string st = op_stage(name);
                         if (!st.empty()) a["stage"] = st;
                         if (name == "duel_pair_wait" ||
@@ -1755,6 +1771,7 @@ struct BlueprintServer::Impl {
                                  {"phase", "start"},
                                  {"text", clip_text(call, 800)}});
                     } else if (phase == "done") {
+                        apply_trace(a);
                         if (str_field(a, "current_op", "") == name) {
                             a["current_op"] = "";
                         }
@@ -2059,6 +2076,7 @@ struct BlueprintServer::Impl {
                         a["status"] = "idle";
                         a["stage"] = "idle";
                         a["active_line"] = 0;
+                        a["stack"] = nlohmann::json::array();
                     } else if (text.find("verdict=") != std::string::npos) {
                         a["stage"] = "reviewing";
                     } else if (text.find("merge") != std::string::npos) {
