@@ -43,6 +43,15 @@ start(input)
         return nodes
     end
 
+    func sync_all_workspaces()
+        let nodes = host_call("blueprint_nodes")
+        forin(node, nodes)
+            if node["enabled"] != 0
+                host_call("workspace_reset", node["id"])
+            end
+        end
+    end
+
     func ask_slot(prompt_text, ctx_name)
         context_create(ctx_name)
         context_switch(ctx_name)
@@ -83,6 +92,26 @@ start(input)
         return out
     end
 
+    func strategy_prompt(task_text)
+        return "ROLE: User-goal quality strategist (assistant thinking step before development).\n" +
+            "OBJECTIVE: Convert TASK + USER_GOAL + USER_REQUIREMENTS into a task-specific quality strategy that guides developers, the synthesis evaluator, and later iterations. Derive everything ONLY from this task's user goal/requirements; do not import checklists or assumptions from other task types (do not assume visual/UI/performance unless this task's goal implies them).\n" +
+            "TASK:\n" + task_text + "\n" +
+            "USER_GOAL:\n" + env_get("user_goal") + "\n" +
+            "USER_REQUIREMENTS (HARD):\n" + host_call("requirements_digest_all") + "\n" +
+            "OUTPUT exactly these labels on separate lines (concise, total <=700 words):\n" +
+            "GOAL_DIMENSIONS=<the 3-5 concrete quality dimensions that define success for this user goal>\n" +
+            "EXCELLENCE_BAR=<what a demanding user would rate as clearly strong/excellent vs merely functional>\n" +
+            "EVALUATION_GUIDE=<how to compare two versions against the goal dimensions, what evidence counts, what regressions to reject>\n" +
+            "MERGE_GUIDE=<how to combine complementary strengths safely while preserving achieved qualities>\n" +
+            "ITERATION_GUIDE=<what a substantive next-version improvement should change; avoid tiny patches or goal drift>\n" +
+            "ARCHITECTURE_GUIDE=<task-appropriate module/layer boundaries and public interface/extension conventions all developers follow so versions align and port cleanly>\n" +
+            "VERIFICATION_PLAN=<what acceptance/quality evidence each role must collect for this task; for visual/UI tasks require rendered observation where possible and objective metrics when the model lacks vision; for performance-sensitive tasks require measured metrics; for logic/service tasks require direct tests>"
+    end
+
+    func engineering_policy()
+        return "ENGINEERING & MODULARITY STANDARD: follow ARCHITECTURE_GUIDE strictly; keep clear module/layer boundaries and stable documented interfaces; isolate new capabilities behind clean interfaces; preserve existing working features; update tests modularly; include MODULE_MAP in your report so capabilities can be compared and ported cleanly."
+    end
+
     func plan_prompt(task_text, nodes)
         return "ROLE: Planner for the competing developer agents.\n" +
             "OBJECTIVE: Produce one compact shared plan for the single user-visible deliverable. Every agent targets the same deliverable and acceptance criteria with a distinct implementation perspective; never split the deliverable or assign verification-only roles. Respect explicit file/layout/test constraints in TASK.\n" +
@@ -115,7 +144,7 @@ start(input)
         end
         let goal_block = ""
         if has_main
-            goal_block = "GOAL FOR THIS ITERATION: produce a substantially improved complete new version of the deliverable in your worktree (a full new version, not a tiny patch), advancing USER_GOAL from your perspective and applying the previous round's evaluation/advice. Preserve all existing working features and HARD requirements; fix weaknesses and add or improve meaningful user-visible capabilities across relevant dimensions (robustness, presentation, gameplay/behavior, etc.). Keep the deliverable complete, runnable, and self-contained as TASK requires. Make substantive improvements; never return only analysis or no-op edits.\n"
+            goal_block = "GOAL FOR THIS ITERATION: produce a substantially improved complete new version of the deliverable in your worktree (a full new version, not a tiny patch), advancing USER_GOAL and GOAL_QUALITY_STRATEGY/ITERATION_GUIDE from your perspective and applying the previous round's evaluation/advice. Preserve all existing working features and HARD requirements; fix weaknesses and make high-impact improvements across relevant goal dimensions; follow ARCHITECTURE_GUIDE and keep module interfaces clean. Make substantive improvements; never return only analysis or no-op edits.\n"
         else
             goal_block = "GOAL FOR THIS ITERATION: build a complete, self-contained first version of the deliverable in your worktree meeting TASK, USER_GOAL and HARD requirements from your perspective. Make it substantive and user-visible; never return only analysis or a stub.\n"
         end
@@ -132,7 +161,9 @@ start(input)
             "TASK:\n" + task_text + "\n" +
             "USER_GOAL:\n" + env_get("user_goal") + "\n" +
             "USER_REQUIREMENTS (HARD):\n" + host_call("requirements_digest", id) + "\n" +
-            "SHARED_PLAN (secondary, adjustable):\n" + clip(plan, 1200) + "\n" +
+            "GOAL_QUALITY_STRATEGY (task-specific; apply relevant sections):\n" + clip(env_get("goal_strategy"), 1400) + "\n" +
+            engineering_policy() + "\n" +
+            "SHARED_PLAN (secondary, adjustable):\n" + clip(plan, 900) + "\n" +
             focus_block + fb +
             "BASELINE: current mainline commit " + main_commit + ". Your worktree " + ws + " has been reset to this baseline; build directly on it. Do not run git reset/checkout/restore/clean/stash and do not git commit (the host commits).\n" +
             goal_block +
@@ -140,10 +171,12 @@ start(input)
             validation_block +
             "- For HTML/browser deliverables run the provided smoke check: node \"" + smoke_tool + "\" \"<absolute deliverable path>\" and ensure ok:true with no exceptions/console errors/canvas_blank. If tests/features.json exists, keep its active probes valid.\n" +
             "- Keep temp artifacts only in %TEMP% or .turbo-agent/dev/" + id + "/; do not add node_modules/browser profiles/logs to the worktree.\n" +
-            "EFFICIENCY: Work in a small number of tool calls. Read the current deliverable once, write the complete improved deliverable and updated tests in a few large tool calls (prefer write_file or a few large block edits over dozens of micro-edits), run tests and smoke once, fix concrete failures once, then stop. Do not spend turns on lengthy analysis, repeated reads, broad refactors, or unrelated exploration. If a tool call fails or returns an identical-call warning, change approach immediately; never resend identical arguments. Do not call web tools or add external resources for a local/offline task.\n" +
+            "EFFICIENCY: Work in a small number of tool calls. Read the current deliverable once, compose the final complete improved deliverable carefully, and write it ONCE with write_file (do not draft and then rewrite the whole file a second time); update tests with a small edit/write. Run tests and smoke once, fix concrete failures once, then stop. Do not spend turns on lengthy analysis, repeated reads, broad refactors, or unrelated exploration. If a tool call fails or returns an identical-call warning, change approach immediately; never resend identical arguments. Do not call web tools or add external resources for a local/offline task.\n" +
             "TEST HYGIENE: Keep the fast suite small and reliable (typically one tests/run.cmd plus one small direct-logic test file; simple deterministic stubs; no browser automation). If a test fails because the test harness/assertion is wrong, fix that test once rather than looping on the same edit.\n" +
-            "OUTPUT (concise, <=220 words):\n" +
+            "OUTPUT (concise, <=240 words):\n" +
             "IMPROVEMENTS=<main improvements in this new version>\n" +
+            "GOAL_PROGRESS=<which USER_GOAL/GOAL_DIMENSIONS gaps this version closes>\n" +
+            "MODULE_MAP=<modules/sections + public interfaces/extension points + changes>\n" +
             "SUMMARY=<what changed and why it improves USER_GOAL>\n" +
             "CHANGES=<files/features changed>\n" +
             "EVIDENCE=<tests + smoke result>\n" +
@@ -210,19 +243,21 @@ start(input)
             "TASK:\n" + clip(task_text, 900) + "\n" +
             "USER_GOAL:\n" + env_get("user_goal") + "\n" +
             "USER_REQUIREMENTS (HARD):\n" + host_call("requirements_digest_all") + "\n" +
-            "SHARED_PLAN:\n" + clip(plan, 1000) + "\n" +
-            "PREVIOUS DIGEST:\n" + clip(feedback, 1000) + "\n" +
+            "GOAL_QUALITY_STRATEGY (task-specific; use as primary lens):\n" + clip(env_get("goal_strategy"), 1400) + "\n" +
+            engineering_policy() + "\n" +
+            "SHARED_PLAN (secondary):\n" + clip(plan, 800) + "\n" +
+            "PREVIOUS DIGEST:\n" + clip(feedback, 900) + "\n" +
             failed_block + cand +
             "\nJOB:\n" +
-            "1) Evaluate each candidate against current mainline and USER_GOAL/HARD requirements: strengths, weaknesses, regressions. Do not run their tests; gate results are already known.\n" +
-            "2) Produce ONE synthesized version in your current staging worktree that is clearly stronger than current mainline and both candidates: preserve every existing working mainline feature; adopt the best features/implementation from candidates; fix their weaknesses/regressions; update tests to cover the merged result. Do not replace the deliverable with a test harness.\n" +
+            "1) Evaluate each candidate against current mainline on USER_GOAL, GOAL_DIMENSIONS/EXCELLENCE_BAR and HARD requirements: strengths, weaknesses, regressions, modularity/portability. Do not run their tests; gate results are already known.\n" +
+            "2) Produce ONE synthesized version in your current staging worktree that is clearly stronger than current mainline and both candidates: preserve every existing working mainline feature; adopt the best features/implementation from candidates using MERGE_GUIDE/ARCHITECTURE_GUIDE; fix their weaknesses/regressions; keep module interfaces clean; update tests to cover the merged result. Do not replace the deliverable with a test harness.\n" +
             "3) If no candidate adds real net value over mainline, leave staging unchanged and answer SYNTHESIS=MAINLINE.\n" +
-            "EFFICIENCY: Work in few tool calls. Read each candidate deliverable once (do not re-read whole files). Prefer copying the stronger candidate's deliverable into your staging worktree as the base (e.g. run_command `copy /Y \"<candidate file>\" \"<staging file>\"`), then apply targeted edit_file patches to port the other candidate's unique strengths and preserve mainline features; do not rewrite the whole file from scratch unless truly necessary. Merge tests similarly. Run tests and smoke once, fix concrete failures once, then stop. No web tools or external dependencies.\n" +
+            "EFFICIENCY: Work in few tool calls. Read each candidate deliverable once (do not re-read whole files). Prefer copying the stronger candidate's deliverable into your staging worktree as the base (e.g. run_command `copy /Y \"<candidate file>\" \"<staging file>\"`), then apply targeted edit_file patches to port the other candidate's unique strengths and preserve mainline features; do not rewrite the whole file from scratch unless truly necessary. Batch related changes into a few larger edit_file patches instead of 10+ micro-edits; if merging needs broad changes, write the complete merged deliverable once. Merge tests similarly. Run tests and smoke once, fix concrete failures once, then stop. No web tools or external dependencies.\n" +
             "VALIDATION (required): run `cmd /d /c tests\\run.cmd` from the staging worktree root (exit 0); for HTML deliverables run node \"" + smoke_tool + "\" \"<absolute staging deliverable path>\" and ensure ok:true with no exceptions/console errors/canvas_blank. If tests/features.json exists, preserve active probes.\n" +
             "OUTPUT (concise <=250 words):\n" +
-            "EVAL_A=<candidate A strengths/weaknesses vs mainline>\n" +
-            "EVAL_B=<candidate B strengths/weaknesses vs mainline, or N/A>\n" +
-            "MERGED=<what changed in staging and which strengths were combined>\n" +
+            "EVAL_A=<candidate A strengths/weaknesses vs mainline on goal dimensions>\n" +
+            "EVAL_B=<candidate B strengths/weaknesses vs mainline on goal dimensions, or N/A>\n" +
+            "MERGED=<what changed in staging, which strengths were combined, module map/interface impact>\n" +
             "ADVICE=<2-4 concise high-impact suggestions for next round>\n" +
             "final line exactly: SYNTHESIS=READY (staging changed and verified) or SYNTHESIS=MAINLINE (no net improvement) or SYNTHESIS=FAILED (could not produce verified merge)"
     end
@@ -271,6 +306,14 @@ start(input)
     if req_res["count"] == 0 && req_res["error"] != ""
         emit("requirements_error", {"error": req_res["error"]})
     end
+
+    log("planning goal quality strategy...")
+    let goal_strategy = ask_slot(strategy_prompt(input), "strategy-" + sid)
+    if !host_call("str_contains", goal_strategy, "GOAL_DIMENSIONS=") || !host_call("str_contains", goal_strategy, "ARCHITECTURE_GUIDE=") || !host_call("str_contains", goal_strategy, "ITERATION_GUIDE=")
+        goal_strategy = ask_slot("PROTOCOL COMPLETION ONLY. Do not call tools. Re-emit the complete task-specific quality strategy using exactly these labels on separate lines: GOAL_DIMENSIONS=..., EXCELLENCE_BAR=..., EVALUATION_GUIDE=..., MERGE_GUIDE=..., ITERATION_GUIDE=..., ARCHITECTURE_GUIDE=..., VERIFICATION_PLAN=... . Keep concrete and bounded (<=700 words).", "strategy2-" + sid)
+    end
+    env_set("goal_strategy", goal_strategy)
+    log("goal strategy ready")
 
     let round = 0
     let cursor = 0
@@ -411,6 +454,7 @@ start(input)
                                         wi2 = wi2 + 1
                                     end
                                     mainline_report = clip(wr, 1100)
+                                    sync_all_workspaces()
                                     log("round " + round + " mainline adopted " + winner + " mainline=" + ad["after"])
                                 else
                                     let rb = host_call("project_rollback", ad["after"], ad["before"])
@@ -450,6 +494,7 @@ start(input)
                                             adopted = 1
                                             outcome_tag = "SYNTHESIS_READY"
                                             mainline_report = clip(sout, 1100)
+                                            sync_all_workspaces()
                                             log("round " + round + " mainline adopted synthesis mainline=" + fin["after"])
                                         else
                                             log("round " + round + " finalize failed: " + clip(fin["error"], 200) + " reason=" + fin["reason"])
