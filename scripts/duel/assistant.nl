@@ -100,7 +100,7 @@ start(input)
             "OUTPUT: ONLY a JSON array of objects {kind, text, hard, scope, agents, source}; use [] if the user stated no hard constraints."
     end
 
-    func dev_job(node, round, task_text, plan, feedback, main_commit, ws)
+    func dev_job(node, round, task_text, plan, feedback, main_commit, ws, has_main)
         let id = node["id"]
         let role = node["role"]
         let focus = host_call("node_prompt", id)
@@ -113,22 +113,37 @@ start(input)
         if host_call("str_len", focus) > 0
             focus_block = "\nNODE_FOCUS:\n" + focus + "\n"
         end
+        let goal_block = ""
+        if has_main
+            goal_block = "GOAL FOR THIS ITERATION: produce a substantially improved complete new version of the deliverable in your worktree (a full new version, not a tiny patch), advancing USER_GOAL from your perspective and applying the previous round's evaluation/advice. Preserve all existing working features and HARD requirements; fix weaknesses and add or improve meaningful user-visible capabilities across relevant dimensions (robustness, presentation, gameplay/behavior, etc.). Keep the deliverable complete, runnable, and self-contained as TASK requires. Make substantive improvements; never return only analysis or no-op edits.\n"
+        else
+            goal_block = "GOAL FOR THIS ITERATION: build a complete, self-contained first version of the deliverable in your worktree meeting TASK, USER_GOAL and HARD requirements from your perspective. Make it substantive and user-visible; never return only analysis or a stub.\n"
+        end
+        let validation_block = ""
+        if has_main
+            validation_block = "- Keep the existing fast direct tests under tests/ with entry tests/run.cmd passing (deterministic, local, <30s; call implementation functions/interfaces; no screenshots/browser automation). Add/update only focused cases for your change; never delete or weaken failing tests to fake a pass. Honor any user-specified test plan first.\n" +
+                "- Run `cmd /d /c tests\\run.cmd` from the worktree root; it must exist and exit 0.\n"
+        else
+            validation_block = "- Create a small fast direct test suite under tests/ with entry tests/run.cmd (deterministic, local, <30s; call implementation functions/interfaces; no screenshots/browser automation). Cover the main behaviors; honor any user-specified test plan first.\n" +
+                "- Run `cmd /d /c tests\\run.cmd` from the worktree root; it must exist and exit 0.\n"
+        end
         return "ROLE: Developer agent " + id + " (" + role + " perspective).\n" +
             "AGENT=" + id + " ITERATION_ROUND=" + round + "\n" +
             "TASK:\n" + task_text + "\n" +
             "USER_GOAL:\n" + env_get("user_goal") + "\n" +
             "USER_REQUIREMENTS (HARD):\n" + host_call("requirements_digest", id) + "\n" +
-            "SHARED_PLAN (secondary, adjustable):\n" + clip(plan, 1500) + "\n" +
+            "SHARED_PLAN (secondary, adjustable):\n" + clip(plan, 1200) + "\n" +
             focus_block + fb +
             "BASELINE: current mainline commit " + main_commit + ". Your worktree " + ws + " has been reset to this baseline; build directly on it. Do not run git reset/checkout/restore/clean/stash and do not git commit (the host commits).\n" +
-            "GOAL FOR THIS ITERATION: produce one complete, self-contained, improved version of the deliverable in your worktree that preserves all existing working features and hard requirements and advances USER_GOAL from your perspective. Make substantive user-visible improvements; never return only analysis or no-op edits.\n" +
+            goal_block +
             "VALIDATION (required):\n" +
-            "- Maintain fast direct tests under tests/ with entry tests/run.cmd (deterministic, local, <30s; call implementation functions/interfaces; no screenshots/browser automation). Update/add cases for your changes; never delete or weaken failing tests to fake a pass. Honor any user-specified test plan first.\n" +
-            "- Run `cmd /d /c tests\\run.cmd` from the worktree root; it must exist and exit 0.\n" +
+            validation_block +
             "- For HTML/browser deliverables run the provided smoke check: node \"" + smoke_tool + "\" \"<absolute deliverable path>\" and ensure ok:true with no exceptions/console errors/canvas_blank. If tests/features.json exists, keep its active probes valid.\n" +
             "- Keep temp artifacts only in %TEMP% or .turbo-agent/dev/" + id + "/; do not add node_modules/browser profiles/logs to the worktree.\n" +
-            "EFFICIENCY: Work in a small number of tool calls. Inspect the current deliverable once, write the complete improved deliverable and compact tests (prefer write_file/whole-block edits over dozens of micro-edits), run tests and smoke once, fix concrete failures once, then stop. Do not spend turns on lengthy analysis, repeated reads, or unrelated exploration.\n" +
+            "EFFICIENCY: Work in a small number of tool calls. Read the current deliverable once, write the complete improved deliverable and updated tests in a few large tool calls (prefer write_file or a few large block edits over dozens of micro-edits), run tests and smoke once, fix concrete failures once, then stop. Do not spend turns on lengthy analysis, repeated reads, broad refactors, or unrelated exploration. If a tool call fails or returns an identical-call warning, change approach immediately; never resend identical arguments. Do not call web tools or add external resources for a local/offline task.\n" +
+            "TEST HYGIENE: Keep the fast suite small and reliable (typically one tests/run.cmd plus one small direct-logic test file; simple deterministic stubs; no browser automation). If a test fails because the test harness/assertion is wrong, fix that test once rather than looping on the same edit.\n" +
             "OUTPUT (concise, <=220 words):\n" +
+            "IMPROVEMENTS=<main improvements in this new version>\n" +
             "SUMMARY=<what changed and why it improves USER_GOAL>\n" +
             "CHANGES=<files/features changed>\n" +
             "EVIDENCE=<tests + smoke result>\n" +
@@ -160,15 +175,56 @@ start(input)
             "USER_REQUIREMENTS (HARD):\n" + host_call("requirements_digest_all") + "\n" +
             "BASELINE:\n" + base + "\n" + failed_block + cand +
             "\nRULES:\n" +
-            "- Compare each candidate against BASELINE on USER_GOAL and HARD requirements. Adopt a candidate only if it is a clear net improvement, preserves existing working features, and shows no regression; treat missing/failing gates or unverified claims as negative.\n" +
+            "- Compare each candidate against BASELINE on USER_GOAL and HARD requirements. A candidate is a net improvement if it clearly advances USER_GOAL or fixes a real weakness, preserves existing working features, and shows no regression; treat missing/failing gates or unverified claims as negative.\n" +
             "- Choose at most ONE candidate per round: the strongest overall net improvement. Other good ideas can be applied in later rounds.\n" +
-            "- If BASELINE is EMPTY and any candidate passed gates, ADOPT the strongest candidate.\n" +
-            "- Otherwise KEEP current mainline unless a candidate is clearly better.\n" +
+            "- If BASELINE is EMPTY and any candidate passed gates, DECISION=ADOPT with the strongest candidate.\n" +
+            "- If one candidate is a clear net improvement over BASELINE, DECISION=ADOPT with that candidate as WINNER. Use DECISION=KEEP and WINNER=NONE only when NO candidate is a clear net improvement. Do not output KEEP while recommending a candidate to adopt.\n" +
+            "- Prefer focused, low-risk improvements that clearly advance USER_GOAL; weigh regression risk when a candidate's diff is broad.\n" +
             "OUTPUT exactly these lines:\n" +
             "DECISION=ADOPT|KEEP\n" +
             "WINNER=<candidate id or NONE>\n" +
             "REASON=<concise evidence-based comparison>\n" +
             "ADVICE=<2-4 concise high-impact suggestions for the next iteration>"
+    end
+
+    func synthesis_prompt(round, task_text, plan, feedback, main_commit, p_ids, p_texts, p_stats, npass, failed_note)
+        let smoke_tool = host_call("duel_tool_path", "web_smoke.cjs")
+        let cand = ""
+        let i = 0
+        while i < npass
+            let cid = p_ids[i]
+            let st = host_call("project_status")
+            let cws = st["workspaces"][cid]
+            cand = cand + "\nCANDIDATE " + cid + ":\n" +
+                "- worktree (read-only source): " + cws + "\n" +
+                "- report:\n" + clip(p_texts[i], 900) + "\n" +
+                "- diffstat:\n" + clip(p_stats[i], 400) + "\n" +
+                "- gates: tests/run.cmd PASS; web_smoke PASS (if applicable)\n"
+            i = i + 1
+        end
+        let failed_block = ""
+        if host_call("str_len", failed_note) > 0
+            failed_block = "\nSKIPPED CANDIDATES (failed host gates or no changes): " + clip(failed_note, 400) + "\n"
+        end
+        return "ROLE: Synthesis evaluator for round " + round + ". Your current worktree is the mainline staging tree (already reset to current mainline " + main_commit + "). You may edit ONLY files in your current worktree; candidate worktrees are read-only sources. Do not git commit.\n" +
+            "TASK:\n" + clip(task_text, 900) + "\n" +
+            "USER_GOAL:\n" + env_get("user_goal") + "\n" +
+            "USER_REQUIREMENTS (HARD):\n" + host_call("requirements_digest_all") + "\n" +
+            "SHARED_PLAN:\n" + clip(plan, 1000) + "\n" +
+            "PREVIOUS DIGEST:\n" + clip(feedback, 1000) + "\n" +
+            failed_block + cand +
+            "\nJOB:\n" +
+            "1) Evaluate each candidate against current mainline and USER_GOAL/HARD requirements: strengths, weaknesses, regressions. Do not run their tests; gate results are already known.\n" +
+            "2) Produce ONE synthesized version in your current staging worktree that is clearly stronger than current mainline and both candidates: preserve every existing working mainline feature; adopt the best features/implementation from candidates; fix their weaknesses/regressions; update tests to cover the merged result. Do not replace the deliverable with a test harness.\n" +
+            "3) If no candidate adds real net value over mainline, leave staging unchanged and answer SYNTHESIS=MAINLINE.\n" +
+            "EFFICIENCY: Work in few tool calls. Read each candidate deliverable once (do not re-read whole files). Prefer copying the stronger candidate's deliverable into your staging worktree as the base (e.g. run_command `copy /Y \"<candidate file>\" \"<staging file>\"`), then apply targeted edit_file patches to port the other candidate's unique strengths and preserve mainline features; do not rewrite the whole file from scratch unless truly necessary. Merge tests similarly. Run tests and smoke once, fix concrete failures once, then stop. No web tools or external dependencies.\n" +
+            "VALIDATION (required): run `cmd /d /c tests\\run.cmd` from the staging worktree root (exit 0); for HTML deliverables run node \"" + smoke_tool + "\" \"<absolute staging deliverable path>\" and ensure ok:true with no exceptions/console errors/canvas_blank. If tests/features.json exists, preserve active probes.\n" +
+            "OUTPUT (concise <=250 words):\n" +
+            "EVAL_A=<candidate A strengths/weaknesses vs mainline>\n" +
+            "EVAL_B=<candidate B strengths/weaknesses vs mainline, or N/A>\n" +
+            "MERGED=<what changed in staging and which strengths were combined>\n" +
+            "ADVICE=<2-4 concise high-impact suggestions for next round>\n" +
+            "final line exactly: SYNTHESIS=READY (staging changed and verified) or SYNTHESIS=MAINLINE (no net improvement) or SYNTHESIS=FAILED (could not produce verified merge)"
     end
 
     if input == "__tick__"
@@ -236,15 +292,22 @@ start(input)
                 if slots_n < 1
                     slots_n = 1
                 end
-                if slots_n > total
-                    slots_n = total
+                // Leave one slot as coordination headroom and keep per-stream
+                // decode speed high: 3 slots -> 2 parallel candidates, 1 slot -> 1.
+                let parallel_n = slots_n - 1
+                if parallel_n < 1
+                    parallel_n = 1
+                end
+                if parallel_n > total
+                    parallel_n = total
                 end
                 let st0 = host_call("project_status")
                 let main_c = st0["mainline_commit"]
+                let has_main = host_call("project_mainline_exists")
                 let ids = array_new()
                 let prompts = array_new()
                 let picked = 0
-                while picked < slots_n
+                while picked < parallel_n
                     let idx = cursor
                     if idx >= total
                         idx = idx - total
@@ -254,7 +317,7 @@ start(input)
                     host_call("workspace_reset", id)
                     let ws = st0["workspaces"][id]
                     ids = array_push(ids, id)
-                    prompts = array_push(prompts, dev_job(node, round, input, plan, feedback, main_c, ws))
+                    prompts = array_push(prompts, dev_job(node, round, input, plan, feedback, main_c, ws, has_main))
                     cursor = cursor + 1
                     if cursor >= total
                         cursor = 0
@@ -268,7 +331,7 @@ start(input)
                 let p_texts = array_new()
                 let p_stats = array_new()
                 let failed_note = ""
-                let remaining = slots_n
+                let remaining = parallel_n
                 while remaining > 0
                     let item = task_next(token)
                     if item["done"] == 1
@@ -298,78 +361,129 @@ start(input)
                 task_release(token)
 
                 let npass = array_len(p_ids)
-                let decision = "KEEP"
-                let winner = ""
-                let judge_out = ""
-                if npass > 0
-                    let m_exists = host_call("project_mainline_exists")
-                    if npass == 1 && !m_exists
-                        winner = p_ids[0]
-                        decision = "ADOPT"
-                        judge_out = "DECISION=ADOPT\nWINNER=" + winner + "\nREASON=Only passing candidate in the initial round; establishes the mainline.\nADVICE=Build on this baseline next round with focused user-visible improvements."
-                    else
-                        log("round " + round + ": judging " + npass + " candidate(s)")
-                        let jctx = "judge-" + sid + "-r" + round
-                        judge_out = ask_slot(judge_prompt(round, input, p_ids, p_texts, p_stats, npass, m_exists, mainline_report, failed_note), jctx)
-                        decision = host_call("str_token_after_last", judge_out, "DECISION=")
-                        winner = host_call("str_token_after_last", judge_out, "WINNER=")
-                    end
-                else
-                    judge_out = "DECISION=KEEP\nREASON=No candidate passed the host gates this round.\nADVICE=Make the deliverable plus tests/run.cmd and smoke pass next round."
-                end
                 let adopted = 0
-                if decision == "ADOPT" && winner != "" && winner != "NONE"
-                    let valid = 0
-                    let wi = 0
-                    while wi < npass
-                        if p_ids[wi] == winner
-                            valid = 1
+                let outcome_tag = "KEEP"
+                let digest_out = ""
+                if npass == 0
+                    digest_out = "DECISION=KEEP\nREASON=No candidate passed the host gates this round.\nADVICE=Make the deliverable plus tests/run.cmd and smoke pass next round."
+                    host_call("duel_note_no_update")
+                    log("round " + round + " done: no passing candidates")
+                else
+                    let m_exists = host_call("project_mainline_exists")
+                    if !m_exists
+                        let decision = "ADOPT"
+                        let winner = p_ids[0]
+                        let judge_out = ""
+                        if npass > 1
+                            log("round " + round + ": initial judging " + npass + " candidate(s)")
+                            let jctx = "judge-" + sid + "-r" + round
+                            judge_out = ask_slot(judge_prompt(round, input, p_ids, p_texts, p_stats, npass, m_exists, mainline_report, failed_note), jctx)
+                            let dj = host_call("str_token_after_last", judge_out, "DECISION=")
+                            let wj = host_call("str_token_after_last", judge_out, "WINNER=")
+                            if dj == "ADOPT" && wj != "" && wj != "NONE"
+                                winner = wj
+                            end
+                        else
+                            judge_out = "DECISION=ADOPT\nWINNER=" + winner + "\nREASON=Only passing candidate in initial round.\nADVICE=Next rounds synthesize full-version improvements into mainline."
                         end
-                        wi = wi + 1
-                    end
-                    if valid == 1
-                        host_call("duel_note_attempt", winner)
-                        let ad = host_call("project_adopt", winner, round, "round " + round + " adopt " + winner)
-                        if ad["ok"]
-                            let sm = host_call("project_run_smoke", winner)
-                            if sm["ok"]
-                                adopted = 1
-                                let wr = ""
-                                let wi2 = 0
-                                while wi2 < npass
-                                    if p_ids[wi2] == winner
-                                        wr = p_texts[wi2]
+                        let valid = 0
+                        let wi = 0
+                        while wi < npass
+                            if p_ids[wi] == winner
+                                valid = 1
+                            end
+                            wi = wi + 1
+                        end
+                        if valid == 1
+                            host_call("duel_note_attempt", winner)
+                            let ad = host_call("project_adopt", winner, round, "round " + round + " initial adopt " + winner)
+                            if ad["ok"]
+                                let sm = host_call("project_run_smoke", winner)
+                                if sm["ok"]
+                                    adopted = 1
+                                    outcome_tag = "ADOPT"
+                                    let wr = ""
+                                    let wi2 = 0
+                                    while wi2 < npass
+                                        if p_ids[wi2] == winner
+                                            wr = p_texts[wi2]
+                                        end
+                                        wi2 = wi2 + 1
                                     end
-                                    wi2 = wi2 + 1
+                                    mainline_report = clip(wr, 1100)
+                                    log("round " + round + " mainline adopted " + winner + " mainline=" + ad["after"])
+                                else
+                                    let rb = host_call("project_rollback", ad["after"], ad["before"])
+                                    log("round " + round + " post-adopt smoke failed; rolled back ok=" + rb["ok"])
+                                    host_call("duel_note_no_update")
                                 end
-                                mainline_report = clip(wr, 1100)
-                                log("round " + round + " mainline adopted " + winner + " mainline=" + ad["after"])
                             else
-                                let rb = host_call("project_rollback", ad["after"], ad["before"])
-                                log("round " + round + " post-adopt smoke failed; rolled back ok=" + rb["ok"])
+                                log("round " + round + " adopt failed: " + clip(ad["error"], 200))
                                 host_call("duel_note_no_update")
                             end
                         else
-                            log("round " + round + " adopt failed: " + clip(ad["error"], 200))
+                            log("round " + round + " initial judge selected unknown winner")
                             host_call("duel_note_no_update")
                         end
+                        digest_out = judge_out
                     else
-                        log("round " + round + " judge selected an unknown winner; keeping mainline")
-                        host_call("duel_note_no_update")
+                        let prep = host_call("project_synthesis_prepare")
+                        if !prep["ok"]
+                            log("round " + round + " synthesis prepare failed: " + clip(prep["error"], 200))
+                            host_call("duel_note_no_update")
+                            digest_out = "SYNTHESIS=FAILED prepare: " + clip(prep["error"], 400)
+                        else
+                            log("round " + round + ": synthesizing " + npass + " candidate(s)")
+                            let sctx = "synthesize-" + sid + "-r" + round
+                            let sout = ask_slot(synthesis_prompt(round, input, plan, feedback, prep["before"], p_ids, p_texts, p_stats, npass, failed_note), sctx)
+                            let sverdict = host_call("str_token_after_last", sout, "SYNTHESIS=")
+                            digest_out = sout
+                            if sverdict == "READY"
+                                host_call("duel_note_attempt", "synthesis")
+                                let trs = host_call("project_run_tests", "@synthesis")
+                                let sms = host_call("project_run_smoke", "@synthesis")
+                                if trs["ok"] && sms["ok"]
+                                    let sc = host_call("project_synthesis_commit", prep["before"], round, "round " + round + " synthesis")
+                                    if sc["ok"]
+                                        let fin = host_call("project_finalize", prep["before"], sc["commit"], round, "synthesis")
+                                        if fin["ok"]
+                                            adopted = 1
+                                            outcome_tag = "SYNTHESIS_READY"
+                                            mainline_report = clip(sout, 1100)
+                                            log("round " + round + " mainline adopted synthesis mainline=" + fin["after"])
+                                        else
+                                            log("round " + round + " finalize failed: " + clip(fin["error"], 200) + " reason=" + fin["reason"])
+                                            host_call("duel_note_no_update")
+                                        end
+                                    else
+                                        log("round " + round + " synthesis commit failed: " + clip(sc["error"], 200) + " reason=" + sc["reason"])
+                                        host_call("duel_note_no_update")
+                                    end
+                                else
+                                    log("round " + round + " synthesis gate failed: tests=" + trs["ok"] + " smoke=" + sms["ok"] + " " + clip(trs["output"] + "\n" + sms["output"], 400))
+                                    host_call("duel_note_no_update")
+                                end
+                            else
+                                if sverdict == "MAINLINE"
+                                    log("round " + round + " synthesis: mainline kept")
+                                else
+                                    log("round " + round + " synthesis: " + sverdict)
+                                end
+                                host_call("duel_note_no_update")
+                            end
+                        end
                     end
-                else
-                    host_call("duel_note_no_update")
                 end
-                let outcome = "ROUND " + round + " OUTCOME: " + decision
+                let outcome = "ROUND " + round + " OUTCOME: " + outcome_tag
                 if adopted == 1
                     outcome = outcome + " (mainline updated)"
                 end
-                let fb = outcome + "\n" + judge_out
+                let fb = outcome + "\n" + digest_out
                 if host_call("str_len", failed_note) > 0
                     fb = fb + "\nGATE_FAILURES: " + failed_note
                 end
-                feedback = clip(fb, 1200)
-                log("round " + round + " done: decision=" + decision + " winner=" + winner + " adopted=" + adopted)
+                feedback = clip(fb, 1500)
+                log("round " + round + " done: outcome=" + outcome_tag + " adopted=" + adopted)
                 round = round + 1
             end
         end

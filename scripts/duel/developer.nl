@@ -39,7 +39,7 @@ start(job)
             "Observed gate results:\nTEST GATE:\n" + clip(tr["output"], 1200) + "\nSMOKE GATE:\n" + clip(sm["output"], 1200) + "\n" +
             "Fix only these concrete failures in your worktree without deleting or weakening tests. " +
             "Run `cmd /d /c tests\\run.cmd` from the worktree root (exit 0) and, for HTML deliverables, `node \"" + smoke_tool + "\" \"<absolute deliverable path>\"` (ok:true, no exceptions/console errors/canvas_blank). " +
-            "Keep edits minimal and finish with a concise SUMMARY/CHANGES/EVIDENCE and final line IMPL_DONE."
+            "Keep edits minimal; if a test/harness assertion is wrong, fix it once instead of looping; never resend an identical failing tool call. Finish with a concise SUMMARY/CHANGES/EVIDENCE and final line IMPL_DONE."
         out = slot_run(lease, repair)
         tr = host_call("project_run_tests", agent)
         sm = host_call("project_run_smoke", agent)
