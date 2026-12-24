@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -1379,14 +1380,46 @@ bool DuelProject::read_mainline_file(const std::string & rel_path,
     }
     const std::string mainline = impl_->mainline_locked(err);
     if (mainline.empty()) return false;
-    workspace::GitRepo git(impl_->config.repo);
-    const workspace::GitResult r =
-        git.run({"show", mainline + ":" + rel_path}, 30000);
-    if (!r.ok) {
-        err = "not found in mainline: " + rel_path;
+    // Read the blob directly to a temp file instead of going through the
+    // command-output pipe: tools::run_command_cap() converts captured bytes
+    // from the OEM code page, which corrupts UTF-8 JSON manifests (e.g.
+    // Chinese feature descriptions) and can break JSON parsing.
+    std::error_code ec;
+    const auto tmp_dir = std::filesystem::temp_directory_path(ec);
+    const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch())
+                           .count();
+    const auto tmp = (ec ? impl_->run_dir : tmp_dir) /
+                     ("ta_mainline_" + std::to_string(stamp) + "_" +
+                      std::to_string(reinterpret_cast<uintptr_t>(&out)) +
+                      ".tmp");
+    auto quote_cmd = [](const std::string & s) {
+        return "\"" + s + "\"";
+    };
+    const std::string command =
+        "git -C " + quote_cmd(impl_->config.repo) + " show " +
+        quote_cmd(mainline + ":" + rel_path) + " > " +
+        quote_cmd(tmp.u8string()) + " 2>nul";
+    tools::Context ctx(impl_->config.repo);
+    const std::string result =
+        tools::run_command_cap(ctx, command, 30000, 1024 * 1024);
+    const bool cmd_ok = result.find("[exit code 0]") != std::string::npos;
+    if (!cmd_ok) {
+        std::filesystem::remove(tmp, ec);
+        err = body(result);
+        if (err.empty()) err = "not found in mainline: " + rel_path;
         return false;
     }
-    out = body(r.output);
+    std::ifstream in(tmp, std::ios::binary);
+    if (!in) {
+        std::filesystem::remove(tmp, ec);
+        err = "cannot read temporary mainline file: " + tmp.u8string();
+        return false;
+    }
+    out.assign(std::istreambuf_iterator<char>(in),
+               std::istreambuf_iterator<char>());
+    in.close();
+    std::filesystem::remove(tmp, ec);
     err.clear();
     return true;
 }

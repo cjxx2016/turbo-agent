@@ -75,6 +75,12 @@ nlohmann::json Agent::chat(bool with_tools, std::string & err, bool quiet, bool 
         };
         if (!cfg.remote_api) {
             payload["cache_prompt"] = true; // llama-server only; remote APIs may reject it
+            if (cfg.server_slot >= 0) {
+                // Pin logical slots to physical llama-server slots so each
+                // conversation reuses its own KV cache instead of triggering
+                // large prompt re-prefills when requests interleave.
+                payload["id_slot"] = cfg.server_slot;
+            }
         }
         msgs.push_back(nlohmann::json{{"role", "system"}, {"content", sys}});
         for (const auto & m : view.messages) {

@@ -76,13 +76,9 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
         cfg.wrapup_hint =
             "This is a procedural mainline merge task. End with exactly "
             "MERGE=SUCCESS or MERGE=FAILED.";
-        // Merge is bounded procedural work. Keep thinking low so the model
-        // starts calling tools instead of exhausting completion budget on a
-        // long analysis before any edit. Merge cost is instead controlled by
-        // shared architecture/interface conventions, synchronized baselines,
-        // and mergeability-gated verdicts in the scripts; the global task time
-        // budget still applies here.
-        cfg.reasoning_effort = "low";
+        // Respect the configured reasoning effort for merge tasks; on local
+        // CPU slots an aggressive override made merges generate too many
+        // tokens and exhaust their time budget before verification.
     } else if (context.rfind("verify-decision", 0) == 0) {
         cfg.tools_enabled = false;
         cfg.wrapup_hint =

@@ -178,8 +178,8 @@ struct SayDuelService::Impl {
         }
         const nlohmann::json parsed = nlohmann::json::parse(text, nullptr, false);
         if (parsed.is_discarded()) {
-            err.clear();
-            return true; // smoke reports the invalid manifest
+            err = "invalid tests/features.json in " + scope;
+            return false;
         }
         nlohmann::json list = nlohmann::json::array();
         if (parsed.is_array()) {

@@ -39,12 +39,13 @@ struct AgentConfig {
     int max_tokens = 8192;
     bool max_tokens_explicit = false; // CLI/user override; otherwise derive from remote n_ctx
     int max_iters = 0;        // optional explicit tool-call cap; 0 = no count limit (time budget still applies)
-    int max_task_seconds = 1800; // high time-cost safety limit; wrap up with feedback when reached (0 = unlimited)
+    int max_task_seconds = 3600; // high time-cost safety limit; wrap up with feedback when reached (0 = unlimited)
     int max_resumes = 4;      // auto-continue rounds after a max_tokens truncation
     int token_budget = 16000; // compress history above this estimate
     bool token_budget_explicit = false; // CLI/user override; otherwise derive from remote n_ctx
     int keep_recent = 6;      // messages kept intact during compression
     int n_ctx = 0;            // per-slot context from /props, 0 = unknown
+    int server_slot = -1;     // optional llama-server slot id to pin requests (KV cache reuse)
     ServerCaps caps;          // model/template capabilities from /props
     int cmd_timeout_s = 120;
     int harness_k = 1;

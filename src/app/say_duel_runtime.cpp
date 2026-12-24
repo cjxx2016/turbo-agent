@@ -177,8 +177,10 @@ struct SayDuelRuntime::Impl {
         group->signature = slot_signature(info, total);
         const bool local = info.spec.is_local();
         for (int i = 0; i < total; ++i) {
+            AgentConfig slot_cfg = base;
+            if (local) slot_cfg.server_slot = i;
             auto slot = std::make_unique<LocalAgentSlot>(
-                base, workspace_resolver());
+                slot_cfg, workspace_resolver());
             LocalAgentSlot * raw = slot.get();
             group->slots.push_back(std::move(slot));
             std::string sid =

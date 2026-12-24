@@ -214,7 +214,7 @@ void print_help() {
         "  --budget N        context token budget  (default: n_ctx - max_tokens - 1024)\n"
         "  --keep N          recent msgs kept on compact (default 6)\n"
         "  --max-iters N     optional explicit tool-call cap   (default 0 = unlimited; prompt-guided)\n"
-        "  --task-time-limit N  task wall-clock budget seconds  (default 1800; 0 = unlimited)\n"
+        "  --task-time-limit N  task wall-clock budget seconds  (default 3600; 0 = unlimited)\n"
         "  --flow NAME       deprecated; the flow kernel is always used (single)\n"
         "  --harness2        recursive harness refinement for one-shot tasks\n"
         "  --harness-k N     task-level recursion budget (default 1, max 5)\n"
