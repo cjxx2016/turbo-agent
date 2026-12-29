@@ -356,6 +356,19 @@ std::string Agent::run_task(const std::string & user_text) {
     }
     const auto task_started = std::chrono::steady_clock::now();
     bool stagnant = false; // model stuck re-issuing the same calls until wrap-up
+    int todo_only_streak = 0;   // consecutive assistant turns using only todo tools
+    int noop_write_streak = 0;  // consecutive no-change/failed write/edit attempts
+    int passive_streak = 0;     // consecutive turns with only read/list/todo tools
+    bool cycle_stagnant = false; // file content returned to an earlier state
+    std::map<std::string, std::vector<size_t>> file_hash_history;
+    auto hash_content = [](const std::string & s) {
+        size_t h = 1469598103934665603ull;
+        for (unsigned char c : s) {
+            h ^= c;
+            h *= 1099511628211ull;
+        }
+        return h;
+    };
     for (int it = 0;; ++it) {
         if (cancel_flag_.load() || fast_stop_.load()) {
             break;
@@ -495,6 +508,8 @@ std::string Agent::run_task(const std::string & user_text) {
         if (show) {
             observer->on_tool_round_start();
         }
+        bool turn_only_todo = true;
+        bool turn_has_progress = false;
         for (const auto & tc : msg["tool_calls"]) {
             if (cancel_flag_.load() || fast_stop_.load()) {
                 break;
@@ -504,11 +519,23 @@ std::string Agent::run_task(const std::string & user_text) {
                 ? tc["function"] : nlohmann::json::object();
             std::string name = get_str(fn_obj, "name");
             std::string argstr = get_str(fn_obj, "arguments");
+            if (name != "todo_write" && name != "todo_read") {
+                turn_only_todo = false;
+            }
+            if (name == "write_file" || name == "append_file" ||
+                name == "edit_file" || name == "run_command" ||
+                name == "web_fetch" || name == "web_search") {
+                turn_has_progress = true;
+            }
             if (show) {
                 observer->on_tool_call(name, brief(argstr, 160));
             }
 
             nlohmann::json args = nlohmann::json::parse(argstr, nullptr, false);
+            if (name == "git" && args.is_object() &&
+                get_str(args, "action") == "commit") {
+                turn_has_progress = true;
+            }
             std::string result;
             const bool diff_tool = show && args.is_object() &&
                 (name == "write_file" || name == "append_file" || name == "edit_file");
@@ -570,6 +597,13 @@ std::string Agent::run_task(const std::string & user_text) {
                             const bool bad = result.find("INCOMPLETE") != std::string::npos ||
                                              result.find("syntax error") != std::string::npos;
                             write_gate = bad ? result : std::string();
+                            if (!tool_result_failed(result)) {
+                                // The workspace changed, so earlier identical-call
+                                // failures (e.g. re-running a test after an edit) are
+                                // stale; let the model retry the same command.
+                                failed_tool_calls.clear();
+                                identical_tool_calls.clear();
+                            }
                         }
                     }
                     if (tool_result_failed(result)) {
@@ -601,12 +635,86 @@ std::string Agent::run_task(const std::string & user_text) {
                     observer->on_todos(todo_render());
                 }
             }
+            if (name == "write_file" || name == "append_file" || name == "edit_file") {
+                const bool noop =
+                    result.find("had no effect") != std::string::npos ||
+                    result.find("content unchanged") != std::string::npos;
+                if (noop || tool_result_failed(result)) {
+                    ++noop_write_streak;
+                } else {
+                    noop_write_streak = 0;
+                    if (args.is_object()) {
+                        std::string ep = get_str(args, "path");
+                        for (char & ch : ep) {
+                            if (ch == '\\') ch = '/';
+                        }
+                        std::string content_after;
+                        if (!ep.empty() &&
+                            tools::read_text_for_diff(tool_ctx_, ep, 2 * 1024 * 1024,
+                                                      content_after)) {
+                            auto & hist = file_hash_history[ep];
+                            const size_t h = hash_content(content_after);
+                            if (hist.size() >= 2 && hist[hist.size() - 2] == h) {
+                                cycle_stagnant = true;
+                            }
+                            hist.push_back(h);
+                            if (hist.size() > 8) {
+                                hist.erase(hist.begin());
+                            }
+                        }
+                    }
+                }
+            }
 
             history.push_back({
                 {"role", "tool"},
                 {"tool_call_id", id},
                 {"content", result},
             });
+        }
+        if (noop_write_streak >= 3) {
+            stagnant = true;
+            if (show) {
+                observer->on_notice(NoticeLevel::Warn,
+                    "[stagnation] repeated no-op writes; concluding the task");
+            }
+        }
+        if (cycle_stagnant) {
+            stagnant = true;
+            if (show) {
+                observer->on_notice(NoticeLevel::Warn,
+                    "[stagnation] file content oscillation detected; concluding the task");
+            }
+        }
+        if (turn_only_todo) {
+            ++todo_only_streak;
+        } else {
+            todo_only_streak = 0;
+        }
+        if (todo_only_streak >= 4) {
+            stagnant = true;
+            if (show) {
+                observer->on_notice(NoticeLevel::Warn,
+                    "[stagnation] repeated todo-only turns; concluding the task");
+            }
+        } else if (todo_only_streak >= 2) {
+            history.push_back({{"role", "user"},
+                {"content", "You have only updated the task plan for multiple consecutive turns; todo tools are bookkeeping, not progress. Stop calling todo_write/todo_read now and perform the next concrete action or give your final answer immediately."}});
+        }
+        if (turn_has_progress) {
+            passive_streak = 0;
+        } else {
+            ++passive_streak;
+        }
+        if (passive_streak >= 16) {
+            stagnant = true;
+            if (show) {
+                observer->on_notice(NoticeLevel::Warn,
+                    "[stagnation] no concrete action for many turns; concluding the task");
+            }
+        } else if (passive_streak == 10) {
+            history.push_back({{"role", "user"},
+                {"content", "No file changes or concrete actions have happened in the last 10 turns. Stop reading/planning/todo bookkeeping and either take the needed action now or give your final answer based on the evidence gathered."}});
         }
         if (!cancel_flag_.load() && !tool_images_.empty()) {
             // Tool result messages cannot carry images in the OpenAI schema.

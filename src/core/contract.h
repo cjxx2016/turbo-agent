@@ -28,6 +28,7 @@ using SlotId = std::string;
 // tools so a model does not waste a round discovering the restriction.
 struct ToolPolicy {
     bool allow_write = true;
+    bool allow_edit = true;
     bool allow_run = true;
     bool allow_web = true;
     bool allow_git_write = true;

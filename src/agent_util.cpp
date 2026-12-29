@@ -321,9 +321,11 @@ nlohmann::json build_tools_schema(bool include_vision,
         if (policy) {
             const bool write_tool = name == "write_file" || name == "append_file" ||
                                     name == "edit_file";
+            const bool edit_tool = name == "append_file" || name == "edit_file";
             const bool run_tool = name == "run_command";
             const bool web_tool = name == "web_fetch" || name == "web_search";
             if (write_tool && !policy->allow_write) continue;
+            if (edit_tool && !policy->allow_edit) continue;
             if (run_tool && !policy->allow_run) continue;
             if (web_tool && !policy->allow_web) continue;
         }

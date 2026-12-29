@@ -2,8 +2,9 @@
 // selected developer each round. Each job:
 //   1. runs one implementation/improvement task in a fresh context and on the
 //      agent's worktree (already reset to the current mainline by assistant);
-//   2. checks host gates (tests/run.cmd + web_smoke when applicable) and gives
-//      one focused repair turn if a gate fails;
+//   2. checks the host test gate (tests/run.cmd, the task-specific executable
+//      suite assigned by the assistant) and gives one focused repair stage if
+//      it fails;
 //   3. commits the candidate and returns a compact result/report to assistant.
 
 start(job)
@@ -31,23 +32,26 @@ start(job)
     let lease = slot_acquire(1)
     let out = slot_run(lease, job)
     let tr = host_call("project_run_tests", agent)
-    let sm = host_call("project_run_smoke", agent)
-    if !tr["ok"] || !sm["ok"]
-        log(agent + ": iteration " + round + " gate failed (tests=" + tr["ok"] + " smoke=" + sm["ok"] + "); focused repair")
-        let smoke_tool = host_call("duel_tool_path", "web_smoke.cjs")
-        let repair = "ITERATION GATE REPAIR for " + agent + " (round " + round + ").\n" +
-            "Observed gate results:\nTEST GATE:\n" + clip(tr["output"], 1200) + "\nSMOKE GATE:\n" + clip(sm["output"], 1200) + "\n" +
-            "Fix only these concrete failures in your worktree without deleting or weakening tests. " +
-            "Run `cmd /d /c tests\\run.cmd` from the worktree root (exit 0) and, for HTML deliverables, `node \"" + smoke_tool + "\" \"<absolute deliverable path>\"` (ok:true, no exceptions/console errors/canvas_blank). " +
-            "Keep edits minimal; if a test/harness assertion is wrong, fix it once instead of looping; never resend an identical failing tool call. Finish with a concise SUMMARY/CHANGES/EVIDENCE and final line IMPL_DONE."
+    if !tr["ok"]
+        log(agent + ": iteration " + round + " test gate failed; repair stage")
+        let rctx = host_call("duel_unique", "repair-" + agent)
+        context_create(rctx)
+        context_switch(rctx)
+        let repair = "STAGE: REPAIR (single focused fix stage; host will re-run tests/run.cmd after you finish).\n" +
+            "Agent " + agent + " round " + round + " previous implementation report:\n" + clip(out, 1000) + "\n" +
+            "Host test gate failure (tests/run.cmd):\n" + clip(tr["output"], 1800) + "\n" +
+            "The worktree contains the previous implementation. Fix the concrete failures without deleting or weakening core test coverage. " +
+            "First determine whether the failure is in the deliverable/implementation or in a wrong test assertion; if a newly written test assertion contradicts correct deliverable behavior, correct or simplify that assertion. " +
+            "Read only the files you need, apply the fix, and finish with concise SUMMARY/CHANGES/EVIDENCE and final line IMPL_DONE. " +
+            "Do not re-run the gate or enter a verify/fix loop; host verification runs next."
         out = slot_run(lease, repair)
+        context_switch("default")
         tr = host_call("project_run_tests", agent)
-        sm = host_call("project_run_smoke", agent)
     end
     slot_release(lease)
-    if !tr["ok"] || !sm["ok"]
-        log(agent + ": iteration " + round + " gates still failing; candidate skipped")
-        return "RESULT=FAILED\nAGENT=" + agent + "\nROUND=" + round + "\nDETAIL=" + clip(tr["output"] + "\n" + sm["output"], 1000)
+    if !tr["ok"]
+        log(agent + ": iteration " + round + " tests still failing; candidate skipped")
+        return "RESULT=FAILED\nAGENT=" + agent + "\nROUND=" + round + "\nDETAIL=" + clip(tr["output"], 1000)
     end
     let dc = host_call("dev_commit", agent, round)
     if !dc["ok"]

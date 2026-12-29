@@ -4,7 +4,7 @@
 //   1. pick up to (number of available slots) enabled developer nodes in
 //      round-robin order; reset their worktrees to the current mainline;
 //   2. run them in parallel, each producing one improved candidate version
-//      and passing host gates (tests/run.cmd + web_smoke when applicable);
+//      and passing the host test gate (tests/run.cmd, task-specific suite);
 //   3. one blank-context judge compares the passing candidates against the
 //      current mainline using compact evidence (reports + diffstat + gate
 //      results) and either adopts one candidate or keeps mainline;
@@ -108,8 +108,26 @@ start(input)
             "VERIFICATION_PLAN=<what acceptance/quality evidence each role must collect for this task; for visual/UI tasks require rendered observation where possible and objective metrics when the model lacks vision; for performance-sensitive tasks require measured metrics; for logic/service tasks require direct tests>"
     end
 
+    func test_plan_prompt(task_text)
+        return "ROLE: Acceptance test planner (assistant stage; no tools).\n" +
+            "OBJECTIVE: Derive a task-appropriate executable acceptance test plan ONLY from TASK, USER_GOAL, USER_REQUIREMENTS and GOAL_QUALITY_STRATEGY. Do not import checks from unrelated task types.\n" +
+            "TASK:\n" + task_text + "\n" +
+            "USER_GOAL:\n" + env_get("user_goal") + "\n" +
+            "USER_REQUIREMENTS (HARD):\n" + host_call("requirements_digest_all") + "\n" +
+            "GOAL_QUALITY_STRATEGY:\n" + clip(env_get("goal_strategy"), 1600) + "\n" +
+            "RULES:\n" +
+            "- The plan is implemented as the project's test suite under tests/ with entry tests/run.cmd; tests must run locally and deterministically using runtimes/tools available in the environment.\n" +
+            "- Prioritize real behavior, execution paths and observable state transitions over static source-text checks.\n" +
+            "- Cover the primary end-to-end user flow/lifecycle (for interactive/game/UI deliverables: entry/start -> active through multiple update ticks/steps -> expected end/restart, plus controls/inputs/state persistence when relevant; for CLI/API/service/library deliverables: real invocation/end-to-end paths), critical edge/failure cases, and likely regression risks.\n" +
+            "- Choose the verification harness appropriate to the deliverable type (unit/integration/runtime/DOM-stub/CLI etc.); do not assume every task is a web page or game.\n" +
+            "- Each case must state a concrete observable assertion an automated test can check.\n" +
+            "OUTPUT exactly:\n" +
+            "ACCEPTANCE_TESTS:\n<numbered concrete test cases, <=300 words>"
+    end
+
     func engineering_policy()
-        return "ENGINEERING & MODULARITY STANDARD: follow ARCHITECTURE_GUIDE strictly; keep clear module/layer boundaries and stable documented interfaces; isolate new capabilities behind clean interfaces; preserve existing working features; update tests modularly; include MODULE_MAP in your report so capabilities can be compared and ported cleanly."
+        return "ENGINEERING & MODULARITY STANDARD: follow ARCHITECTURE_GUIDE strictly; keep clear module/layer boundaries and stable documented interfaces; isolate new capabilities behind clean interfaces; preserve existing working features; update tests modularly; include MODULE_MAP in your report so capabilities can be compared and ported cleanly.\n" +
+            "INTERACTIVE UX ENTRY RULE (when the deliverable has a UI/screen): the initial screen must show an obvious visible clickable primary control (e.g., a Start/Play button or click-anywhere start overlay) AND support a keyboard shortcut; clicking/tapping it must start the primary flow and dismiss the start overlay. Pause/game-over/restart states must also be dismissible by click/tap as well as keyboard. Never ship a start screen that only responds to a hidden keyboard key."
     end
 
     func plan_prompt(task_text, nodes)
@@ -133,7 +151,6 @@ start(input)
         let id = node["id"]
         let role = node["role"]
         let focus = host_call("node_prompt", id)
-        let smoke_tool = host_call("duel_tool_path", "web_smoke.cjs")
         let fb = ""
         if host_call("str_len", feedback) > 0
             fb = "\nPREVIOUS ROUND DIGEST (guidance only; verify against current files):\n" + clip(feedback, 1200) + "\n"
@@ -144,17 +161,17 @@ start(input)
         end
         let goal_block = ""
         if has_main
-            goal_block = "GOAL FOR THIS ITERATION: produce a substantially improved complete new version of the deliverable in your worktree (a full new version, not a tiny patch), advancing USER_GOAL and GOAL_QUALITY_STRATEGY/ITERATION_GUIDE from your perspective and applying the previous round's evaluation/advice. Preserve all existing working features and HARD requirements; fix weaknesses and make high-impact improvements across relevant goal dimensions; follow ARCHITECTURE_GUIDE and keep module interfaces clean. Make substantive improvements; never return only analysis or no-op edits.\n"
+            goal_block = "STAGE: IMPLEMENTATION. This stage ends after you write the deliverable and tests; host verification runs next, and a separate repair stage handles any concrete gate failure.\n" +
+                "GOAL FOR THIS ITERATION: produce a substantive, coherently integrated improved version in your worktree that clearly advances USER_GOAL and GOAL_QUALITY_STRATEGY/ITERATION_GUIDE from your perspective and applies the previous round's evaluation/advice. Preserve all existing working features and HARD requirements; fix weaknesses; follow ARCHITECTURE_GUIDE and keep module interfaces clean. Read the current mainline once. You may either write the complete improved version once with write_file (including all planned changes) or apply targeted edit_file patches—whichever fits the change; avoid re-reading the full file after editing. Aim for multiple visible high-impact improvements; never return only analysis or no-op edits.\n"
         else
-            goal_block = "GOAL FOR THIS ITERATION: build a complete, self-contained first version of the deliverable in your worktree meeting TASK, USER_GOAL and HARD requirements from your perspective. Make it substantive and user-visible; never return only analysis or a stub.\n"
+            goal_block = "STAGE: IMPLEMENTATION. This stage ends after you write the deliverable and tests; host verification runs next, and a separate repair stage handles any concrete gate failure.\n" +
+                "GOAL FOR THIS ITERATION: build a complete, self-contained first version of the deliverable in your worktree meeting TASK, USER_GOAL and HARD requirements from your perspective. Write it once with write_file and make it substantive and user-visible; write tests; never return only analysis or a stub.\n"
         end
         let validation_block = ""
         if has_main
-            validation_block = "- Keep the existing fast direct tests under tests/ with entry tests/run.cmd passing (deterministic, local, <30s; call implementation functions/interfaces; no screenshots/browser automation). Add/update only focused cases for your change; never delete or weaken failing tests to fake a pass. Honor any user-specified test plan first.\n" +
-                "- Run `cmd /d /c tests\\run.cmd` from the worktree root; it must exist and exit 0.\n"
+            validation_block = "- Maintain and extend the executable tests under tests/ with entry tests/run.cmd so they cover the ACCEPTANCE TEST PLAN and your changes (deterministic, local; call real implementation/execution paths, not only static source-text checks). Never delete or weaken core tests to fake a pass. Honor any user-specified test plan first.\n"
         else
-            validation_block = "- Create a small fast direct test suite under tests/ with entry tests/run.cmd (deterministic, local, <30s; call implementation functions/interfaces; no screenshots/browser automation). Cover the main behaviors; honor any user-specified test plan first.\n" +
-                "- Run `cmd /d /c tests\\run.cmd` from the worktree root; it must exist and exit 0.\n"
+            validation_block = "- Create an executable test suite under tests/ with entry tests/run.cmd covering the ACCEPTANCE TEST PLAN and core deliverable behaviors (deterministic, local; exercise real behavior/runtime paths, not only static source-text checks). Honor any user-specified test plan first.\n"
         end
         return "ROLE: Developer agent " + id + " (" + role + " perspective).\n" +
             "AGENT=" + id + " ITERATION_ROUND=" + round + "\n" +
@@ -164,22 +181,22 @@ start(input)
             "GOAL_QUALITY_STRATEGY (task-specific; apply relevant sections):\n" + clip(env_get("goal_strategy"), 1400) + "\n" +
             engineering_policy() + "\n" +
             "SHARED_PLAN (secondary, adjustable):\n" + clip(plan, 900) + "\n" +
+            "TASK-SPECIFIC ACCEPTANCE TEST PLAN (assigned by assistant for this task; tests/run.cmd must cover these observable behaviors):\n" + clip(env_get("test_plan"), 1300) + "\n" +
             focus_block + fb +
             "BASELINE: current mainline commit " + main_commit + ". Your worktree " + ws + " has been reset to this baseline; build directly on it. Do not run git reset/checkout/restore/clean/stash and do not git commit (the host commits).\n" +
             goal_block +
-            "VALIDATION (required):\n" +
+            "DELIVERABLE & TEST REQUIREMENTS (host will execute tests/run.cmd after this stage; do NOT run it yourself in this stage):\n" +
             validation_block +
-            "- For HTML/browser deliverables run the provided smoke check: node \"" + smoke_tool + "\" \"<absolute deliverable path>\" and ensure ok:true with no exceptions/console errors/canvas_blank. If tests/features.json exists, keep its active probes valid.\n" +
             "- Keep temp artifacts only in %TEMP% or .turbo-agent/dev/" + id + "/; do not add node_modules/browser profiles/logs to the worktree.\n" +
-            "EFFICIENCY: Work in a small number of tool calls. Read the current deliverable once, compose the final complete improved deliverable carefully, and write it ONCE with write_file (do not draft and then rewrite the whole file a second time); update tests with a small edit/write. Run tests and smoke once, fix concrete failures once, then stop. Do not spend turns on lengthy analysis, repeated reads, broad refactors, or unrelated exploration. If a tool call fails or returns an identical-call warning, change approach immediately; never resend identical arguments. Do not call web tools or add external resources for a local/offline task.\n" +
-            "TEST HYGIENE: Keep the fast suite small and reliable (typically one tests/run.cmd plus one small direct-logic test file; simple deterministic stubs; no browser automation). If a test fails because the test harness/assertion is wrong, fix that test once rather than looping on the same edit.\n" +
+            "STAGE EFFICIENCY: Finish the implementation stage in as few tool calls as possible. Read the current deliverable/tests once; implement the improvements (one complete write_file or targeted edit_file patches); update tests; then stop and report. Do not call read_file on the full deliverable again after editing—you already have its content, so finish and report. Do not enter a verify/fix loop here—the host runs tests/run.cmd next and a separate repair stage handles concrete failures. Do not spend turns on todo bookkeeping or unrelated exploration. Do not call web tools or add external resources for a local/offline task.\n" +
+            "TEST HYGIENE: Keep the suite executable and reliable; tests must exercise the actual behavior/execution paths described in the ACCEPTANCE TEST PLAN (not just static source-text checks) and assert clearly correct core behavior. Avoid brittle assertions on floating-point boundaries, random probabilities, timings, or internal implementation details; use clear deterministic inputs.\n" +
             "OUTPUT (concise, <=240 words):\n" +
             "IMPROVEMENTS=<main improvements in this new version>\n" +
             "GOAL_PROGRESS=<which USER_GOAL/GOAL_DIMENSIONS gaps this version closes>\n" +
             "MODULE_MAP=<modules/sections + public interfaces/extension points + changes>\n" +
             "SUMMARY=<what changed and why it improves USER_GOAL>\n" +
             "CHANGES=<files/features changed>\n" +
-            "EVIDENCE=<tests + smoke result>\n" +
+            "EVIDENCE=<files/tests updated and any risks; host gates run separately>\n" +
             "final line: IMPL_DONE"
     end
 
@@ -191,7 +208,7 @@ start(input)
             cand = cand + "\nCANDIDATE " + cid + ":\n" +
                 "REPORT:\n" + clip(p_texts[i], 1000) + "\n" +
                 "DIFF_STAT:\n" + clip(p_stats[i], 400) + "\n" +
-                "GATES: tests/run.cmd PASS; web_smoke PASS (when applicable)\n"
+                "GATES: tests/run.cmd PASS\n"
             i = i + 1
         end
         let base = "EMPTY (initial round; mainline has no deliverable yet)"
@@ -206,9 +223,11 @@ start(input)
             "TASK:\n" + clip(task_text, 900) + "\n" +
             "USER_GOAL:\n" + env_get("user_goal") + "\n" +
             "USER_REQUIREMENTS (HARD):\n" + host_call("requirements_digest_all") + "\n" +
+            "TASK-SPECIFIC ACCEPTANCE TEST PLAN:\n" + clip(env_get("test_plan"), 900) + "\n" +
             "BASELINE:\n" + base + "\n" + failed_block + cand +
             "\nRULES:\n" +
             "- Compare each candidate against BASELINE on USER_GOAL and HARD requirements. A candidate is a net improvement if it clearly advances USER_GOAL or fixes a real weakness, preserves existing working features, and shows no regression; treat missing/failing gates or unverified claims as negative.\n" +
+            "- Prefer candidates whose tests exercise the acceptance test plan's behavioral cases and real execution paths; treat static-only or weakened tests as a weakness.\n" +
             "- Choose at most ONE candidate per round: the strongest overall net improvement. Other good ideas can be applied in later rounds.\n" +
             "- If BASELINE is EMPTY and any candidate passed gates, DECISION=ADOPT with the strongest candidate.\n" +
             "- If one candidate is a clear net improvement over BASELINE, DECISION=ADOPT with that candidate as WINNER. Use DECISION=KEEP and WINNER=NONE only when NO candidate is a clear net improvement. Do not output KEEP while recommending a candidate to adopt.\n" +
@@ -221,18 +240,19 @@ start(input)
     end
 
     func synthesis_prompt(round, task_text, plan, feedback, main_commit, p_ids, p_texts, p_stats, npass, failed_note)
-        let smoke_tool = host_call("duel_tool_path", "web_smoke.cjs")
         let cand = ""
         let i = 0
         while i < npass
             let cid = p_ids[i]
             let st = host_call("project_status")
             let cws = st["workspaces"][cid]
+            let cdiff = host_call("project_diff", cid)
             cand = cand + "\nCANDIDATE " + cid + ":\n" +
                 "- worktree (read-only source): " + cws + "\n" +
                 "- report:\n" + clip(p_texts[i], 900) + "\n" +
                 "- diffstat:\n" + clip(p_stats[i], 400) + "\n" +
-                "- gates: tests/run.cmd PASS; web_smoke PASS (if applicable)\n"
+                "- complete diff vs mainline (clipped only if very large):\n" + clip(cdiff, 12000) + "\n" +
+                "- gates: tests/run.cmd PASS\n"
             i = i + 1
         end
         let failed_block = ""
@@ -244,17 +264,18 @@ start(input)
             "USER_GOAL:\n" + env_get("user_goal") + "\n" +
             "USER_REQUIREMENTS (HARD):\n" + host_call("requirements_digest_all") + "\n" +
             "GOAL_QUALITY_STRATEGY (task-specific; use as primary lens):\n" + clip(env_get("goal_strategy"), 1400) + "\n" +
+            "TASK-SPECIFIC ACCEPTANCE TEST PLAN:\n" + clip(env_get("test_plan"), 1000) + "\n" +
             engineering_policy() + "\n" +
             "SHARED_PLAN (secondary):\n" + clip(plan, 800) + "\n" +
             "PREVIOUS DIGEST:\n" + clip(feedback, 900) + "\n" +
             failed_block + cand +
             "\nJOB:\n" +
-            "1) Evaluate each candidate against current mainline on USER_GOAL, GOAL_DIMENSIONS/EXCELLENCE_BAR and HARD requirements: strengths, weaknesses, regressions, modularity/portability. Do not run their tests; gate results are already known.\n" +
-            "2) Produce ONE synthesized version in your current staging worktree that is clearly stronger than current mainline and both candidates: preserve every existing working mainline feature; adopt the best features/implementation from candidates using MERGE_GUIDE/ARCHITECTURE_GUIDE; fix their weaknesses/regressions; keep module interfaces clean; update tests to cover the merged result. Do not replace the deliverable with a test harness.\n" +
+            "1) Evaluate each candidate against current mainline on USER_GOAL, GOAL_DIMENSIONS/EXCELLENCE_BAR and HARD requirements: strengths, weaknesses, regressions, modularity/portability, and test quality (do tests exercise the acceptance test plan's real behavior paths or only static checks?). Do not run their tests; gate results are already known.\n" +
+            "2) Produce ONE synthesized version in your current staging worktree that is clearly stronger than current mainline and both candidates: preserve every existing working mainline feature; adopt the best features/implementation from candidates using MERGE_GUIDE/ARCHITECTURE_GUIDE; fix their weaknesses/regressions; keep module interfaces clean; preserve and extend tests/run.cmd to cover the merged result and the ACCEPTANCE TEST PLAN using real behavioral assertions. Do not replace the deliverable with a test harness.\n" +
             "3) If no candidate adds real net value over mainline, leave staging unchanged and answer SYNTHESIS=MAINLINE.\n" +
-            "EFFICIENCY: Work in few tool calls. Read each candidate deliverable once (do not re-read whole files). Prefer copying the stronger candidate's deliverable into your staging worktree as the base (e.g. run_command `copy /Y \"<candidate file>\" \"<staging file>\"`), then apply targeted edit_file patches to port the other candidate's unique strengths and preserve mainline features; do not rewrite the whole file from scratch unless truly necessary. Batch related changes into a few larger edit_file patches instead of 10+ micro-edits; if merging needs broad changes, write the complete merged deliverable once. Merge tests similarly. Run tests and smoke once, fix concrete failures once, then stop. No web tools or external dependencies.\n" +
-            "VALIDATION (required): run `cmd /d /c tests\\run.cmd` from the staging worktree root (exit 0); for HTML deliverables run node \"" + smoke_tool + "\" \"<absolute staging deliverable path>\" and ensure ok:true with no exceptions/console errors/canvas_blank. If tests/features.json exists, preserve active probes.\n" +
-            "OUTPUT (concise <=250 words):\n" +
+            "EFFICIENCY: Work in very few tool calls. Complete candidate diffs vs mainline are provided above—use them to evaluate and merge; do NOT call read_file on the full deliverable/test files. Prefer copying the stronger candidate's deliverable into your staging worktree as the base via run_command (`copy /Y \"<candidate file>\" \"<staging file>\"`), then apply a few targeted edit_file patches to port the other candidate's unique strengths and preserve mainline features; do not rewrite the whole file from scratch. Merge tests similarly. Do not call todo_write more than once (prefer zero); it is bookkeeping, not progress. Run tests/run.cmd once, fix concrete failures once, then stop. No web tools or external dependencies.\n" +
+            "VALIDATION (required): run `cmd /d /c tests\\run.cmd` from the staging worktree root (exit 0). Task-appropriate acceptance coverage lives in tests/run.cmd.\n" +
+            "OUTPUT (concise <=220 words):\n" +
             "EVAL_A=<candidate A strengths/weaknesses vs mainline on goal dimensions>\n" +
             "EVAL_B=<candidate B strengths/weaknesses vs mainline on goal dimensions, or N/A>\n" +
             "MERGED=<what changed in staging, which strengths were combined, module map/interface impact>\n" +
@@ -314,6 +335,14 @@ start(input)
     end
     env_set("goal_strategy", goal_strategy)
     log("goal strategy ready")
+
+    log("planning task-specific acceptance test suite...")
+    let test_plan = ask_slot(test_plan_prompt(input), "plan-tests-" + sid)
+    if host_call("str_len", test_plan) == 0
+        test_plan = "tests/run.cmd must verify the task's primary user flow/lifecycle, key actions, edge/failure cases and regressions through real behavior, not only static checks."
+    end
+    env_set("test_plan", test_plan)
+    log("acceptance test plan ready")
 
     let round = 0
     let cursor = 0
@@ -408,7 +437,7 @@ start(input)
                 let outcome_tag = "KEEP"
                 let digest_out = ""
                 if npass == 0
-                    digest_out = "DECISION=KEEP\nREASON=No candidate passed the host gates this round.\nADVICE=Make the deliverable plus tests/run.cmd and smoke pass next round."
+                    digest_out = "DECISION=KEEP\nREASON=No candidate passed the host tests/run.cmd gate this round.\nADVICE=Make the deliverable and tests/run.cmd pass next round, covering the acceptance test plan with real behavioral assertions."
                     host_call("duel_note_no_update")
                     log("round " + round + " done: no passing candidates")
                 else
@@ -441,26 +470,19 @@ start(input)
                             host_call("duel_note_attempt", winner)
                             let ad = host_call("project_adopt", winner, round, "round " + round + " initial adopt " + winner)
                             if ad["ok"]
-                                let sm = host_call("project_run_smoke", winner)
-                                if sm["ok"]
-                                    adopted = 1
-                                    outcome_tag = "ADOPT"
-                                    let wr = ""
-                                    let wi2 = 0
-                                    while wi2 < npass
-                                        if p_ids[wi2] == winner
-                                            wr = p_texts[wi2]
-                                        end
-                                        wi2 = wi2 + 1
+                                adopted = 1
+                                outcome_tag = "ADOPT"
+                                let wr = ""
+                                let wi2 = 0
+                                while wi2 < npass
+                                    if p_ids[wi2] == winner
+                                        wr = p_texts[wi2]
                                     end
-                                    mainline_report = clip(wr, 1100)
-                                    sync_all_workspaces()
-                                    log("round " + round + " mainline adopted " + winner + " mainline=" + ad["after"])
-                                else
-                                    let rb = host_call("project_rollback", ad["after"], ad["before"])
-                                    log("round " + round + " post-adopt smoke failed; rolled back ok=" + rb["ok"])
-                                    host_call("duel_note_no_update")
+                                    wi2 = wi2 + 1
                                 end
+                                mainline_report = clip(wr, 1100)
+                                sync_all_workspaces()
+                                log("round " + round + " mainline adopted " + winner + " mainline=" + ad["after"])
                             else
                                 log("round " + round + " adopt failed: " + clip(ad["error"], 200))
                                 host_call("duel_note_no_update")
@@ -471,7 +493,24 @@ start(input)
                         end
                         digest_out = judge_out
                     else
-                        let prep = host_call("project_synthesis_prepare")
+                        if npass == 1
+                            let solo = p_ids[0]
+                            host_call("duel_note_attempt", solo)
+                            let ad1 = host_call("project_adopt", solo, round, "round " + round + " single-candidate adopt " + solo)
+                            if ad1["ok"]
+                                adopted = 1
+                                outcome_tag = "ADOPT"
+                                mainline_report = clip(p_texts[0], 1100)
+                                sync_all_workspaces()
+                                log("round " + round + " single candidate adopted " + solo + " mainline=" + ad1["after"])
+                                digest_out = "DECISION=ADOPT\nWINNER=" + solo + "\nREASON=Only gate-passing candidate; fast-forwarded into mainline.\nADVICE=Next round build on the new mainline with another substantive improvement."
+                            else
+                                log("round " + round + " single candidate adopt failed: " + clip(ad1["error"], 200))
+                                host_call("duel_note_no_update")
+                                digest_out = "DECISION=KEEP\nREASON=Adopt failed: " + clip(ad1["error"], 200) + "\nADVICE=Fix the failure before promoting."
+                            end
+                        else
+                            let prep = host_call("project_synthesis_prepare")
                         if !prep["ok"]
                             log("round " + round + " synthesis prepare failed: " + clip(prep["error"], 200))
                             host_call("duel_note_no_update")
@@ -485,8 +524,7 @@ start(input)
                             if sverdict == "READY"
                                 host_call("duel_note_attempt", "synthesis")
                                 let trs = host_call("project_run_tests", "@synthesis")
-                                let sms = host_call("project_run_smoke", "@synthesis")
-                                if trs["ok"] && sms["ok"]
+                                if trs["ok"]
                                     let sc = host_call("project_synthesis_commit", prep["before"], round, "round " + round + " synthesis")
                                     if sc["ok"]
                                         let fin = host_call("project_finalize", prep["before"], sc["commit"], round, "synthesis")
@@ -505,7 +543,7 @@ start(input)
                                         host_call("duel_note_no_update")
                                     end
                                 else
-                                    log("round " + round + " synthesis gate failed: tests=" + trs["ok"] + " smoke=" + sms["ok"] + " " + clip(trs["output"] + "\n" + sms["output"], 400))
+                                    log("round " + round + " synthesis gate failed: tests=" + trs["ok"] + " " + clip(trs["output"], 400))
                                     host_call("duel_note_no_update")
                                 end
                             else
@@ -516,6 +554,7 @@ start(input)
                                 end
                                 host_call("duel_note_no_update")
                             end
+                        end
                         end
                     end
                 end

@@ -69,11 +69,54 @@ std::string wu8(const std::wstring & w) {
     return s;
 }
 
-// console programs on Windows emit output in the OEM codepage (e.g. cp936);
-// convert to UTF-8 so the result survives JSON serialization
+bool is_valid_utf8(const std::string & s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            ++i;
+            continue;
+        }
+        size_t n = 0;
+        if ((c & 0xE0) == 0xC0) n = 1;
+        else if ((c & 0xF0) == 0xE0) n = 2;
+        else if ((c & 0xF8) == 0xF0) n = 3;
+        else return false;
+        if (i + n >= s.size()) return false;
+        for (size_t k = 1; k <= n; ++k) {
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        }
+        const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+        if (n == 1 && c < 0xC2) return false;
+        if (n == 2) {
+            if (c == 0xE0 && c1 < 0xA0) return false;
+            if (c == 0xED && c1 >= 0xA0) return false;
+        }
+        if (n == 3) {
+            if (c == 0xF0 && c1 < 0x90) return false;
+            if (c > 0xF4) return false;
+        }
+        i += n + 1;
+    }
+    return true;
+}
+
+// Console programs on Windows emit output in the OEM codepage (e.g. cp936),
+// while Node/Python tools usually emit UTF-8. Keep valid UTF-8 output intact
+// and only convert OEM bytes when they are not valid UTF-8.
 std::string oem_to_utf8(const std::string & s) {
     if (s.empty()) {
         return {};
+    }
+    bool has_high = false;
+    for (unsigned char c : s) {
+        if (c >= 0x80) {
+            has_high = true;
+            break;
+        }
+    }
+    if (has_high && is_valid_utf8(s)) {
+        return s;
     }
     int w = MultiByteToWideChar(CP_OEMCP, 0, s.data(), (int) s.size(), nullptr, 0);
     if (w <= 0) {
@@ -388,6 +431,11 @@ bool write_file(Context & ctx, const std::string & path, const std::string & con
         return false;
     }
     std::wstring wpath = abs_path(ctx.workspace, path);
+    std::string existing;
+    if (read_whole_file(wpath, existing) && existing == content) {
+        err = "file content unchanged: write_file had no effect; the file already contains this exact content. Do not repeat this write; use edit_file for remaining changes or finish.";
+        return false;
+    }
     create_parent_dirs(wpath);
     if (ctx.checkpoint) {
         backup_before_write(*ctx.checkpoint, ctx.workspace, path);
@@ -433,6 +481,10 @@ bool write_file(Context & ctx, const std::string & path, const std::string & con
 
 bool append_file(Context & ctx, const std::string & path, const std::string & content,
                  std::string & err) {
+    if (!ctx.tool_policy.allow_edit) {
+        err = "append_file is disabled in this stage; write the complete file with write_file";
+        return false;
+    }
     if (!write_allowed(ctx, err) || !path_allowed(ctx, path, true, err)) {
         return false;
     }
@@ -465,6 +517,10 @@ bool append_file(Context & ctx, const std::string & path, const std::string & co
 std::string edit_file(Context & ctx, const std::string & path,
                       const std::string & old_text, const std::string & new_text,
                       bool replace_all, std::string & err) {
+    if (!ctx.tool_policy.allow_edit) {
+        err = "edit_file is disabled in this stage; write the complete file with write_file";
+        return "";
+    }
     if (!write_allowed(ctx, err) || !path_allowed(ctx, path, true, err) ||
         !path_allowed(ctx, path, false, err)) {
         return "";
@@ -556,6 +612,10 @@ std::string edit_file(Context & ctx, const std::string & path,
     out.append(base, last, std::string::npos);
     if (data_crlf) {
         out = to_crlf(out);
+    }
+    if (out == data) {
+        err = "edit had no effect: replacement text is identical to existing text; file unchanged. Do not repeat this edit.";
+        return "";
     }
     if (!write_file(ctx, path, out, err)) {
         return "";

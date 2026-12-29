@@ -46,6 +46,23 @@ std::string LocalAgentSlot::run(const std::string & agent_id,
     cfg.fast_reply_enabled = false;
     cfg.quiet = true;
     cfg.tools_enabled = base_.tools_enabled;
+    if (context.rfind("plan-", 0) == 0 ||
+        context.rfind("requirements-", 0) == 0 ||
+        context.rfind("strategy-", 0) == 0 ||
+        context.rfind("strategy2-", 0) == 0 ||
+        context.rfind("judge-", 0) == 0) {
+        // Pure reasoning/selection steps: no tools are needed, and omitting
+        // the tool schema cuts prompt prefill and prevents tool-call loops.
+        cfg.tools_enabled = false;
+    }
+    if (context.rfind("work-", 0) == 0 || context.rfind("repair-", 0) == 0) {
+        // Implementation and repair stages only edit the worktree; the host
+        // runs tests/smoke afterwards. Scoping away command/web tools enforces
+        // the stage boundary without any edit-count or repair-count limits.
+        cfg.tool_policy.allow_run = false;
+        cfg.tool_policy.allow_web = false;
+        cfg.tool_policy.allow_git_write = false;
+    }
     if (context.rfind("compliance", 0) == 0 &&
         context.find("retry") != std::string::npos) {
         cfg.tools_enabled = false;

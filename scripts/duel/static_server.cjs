@@ -1,5 +1,5 @@
 'use strict';
-// Tiny loopback static file server shared by web_smoke.cjs / web_shot.cjs.
+// Tiny loopback static file server shared by web_shot.cjs.
 //
 // Why: a multi-file web deliverable (ES modules, importmap, fetch() of local
 // assets, textures, workers) cannot be loaded from file:// in Chromium/Edge:

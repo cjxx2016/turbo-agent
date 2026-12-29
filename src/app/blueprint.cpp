@@ -1603,7 +1603,7 @@ struct BlueprintServer::Impl {
         if (name == "workspace_alloc") return "workspace";
         if (name == "dev_commit") return "git_commit";
         if (name == "project_bootstrap") return "bootstrap";
-        if (name == "project_run_tests" || name == "project_run_smoke" ||
+        if (name == "project_run_tests" ||
             name == "project_features_check") {
             return "verifying";
         }
